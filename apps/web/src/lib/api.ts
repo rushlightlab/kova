@@ -809,6 +809,7 @@ export const activityApi = {
     sortBy?: string;
     sortDir?: "asc" | "desc";
     cursor?: string;
+    action?: string;
     category?: string;
     status?: string;
     window?: string;
@@ -827,6 +828,8 @@ export const activityApi = {
 
     if (params.cursor) qs.set("cursor", params.cursor);
 
+    if (params.action) qs.set("action", params.action);
+
     if (params.category && params.category !== "all") qs.set("category", params.category);
 
     if (params.status) qs.set("status", params.status);
@@ -841,6 +844,7 @@ export const activityApi = {
       items: ActivityLogDto[];
       nextCursor: string | null;
       pagination?: TablePaginationDto;
+      availableActions?: string[];
     }>(`/api/activity?${qs.toString()}`);
   },
   getPolicy: () => apiFetch<{ policy: AuditPolicyDto }>("/api/settings/activity"),

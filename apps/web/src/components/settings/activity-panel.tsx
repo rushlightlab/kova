@@ -27,7 +27,26 @@ import {
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const ACTIVITY_FILTERS: FacetedFilterConfig[] = [
+const KNOWN_ACTIVITY_ACTIONS = [
+  "object.upload",
+  "object.edit",
+  "object.delete",
+  "object.metadata",
+  "object.folder_create",
+  "bucket.reindex",
+  "share.create",
+  "share.download",
+  "share.upload",
+  "share.revoke",
+  "share.unlock_failed",
+  "user.create",
+  "user.update_role",
+  "user.reset_password",
+  "user.delete",
+  "settings.audit_policy",
+] as const;
+
+const STATIC_ACTIVITY_FILTERS: FacetedFilterConfig[] = [
   {
     id: "category",
     title: "Category",
@@ -49,6 +68,39 @@ const ACTIVITY_FILTERS: FacetedFilterConfig[] = [
   },
 ];
 
+function buildActivityFilters(
+  availableActions: readonly string[] | undefined,
+  actionCsv: string | undefined,
+): FacetedFilterConfig[] {
+  const merged = new Set<string>(KNOWN_ACTIVITY_ACTIONS);
+
+  if (availableActions) {
+    for (const act of availableActions) merged.add(act);
+  }
+
+  if (actionCsv) {
+    for (const act of actionCsv.split(",")) {
+      if (act.trim()) merged.add(act.trim());
+    }
+  }
+
+  const actionOptions = Array.from(merged)
+    .sort()
+    .map((act) => ({
+      label: act.toUpperCase(),
+      value: act,
+    }));
+
+  return [
+    {
+      id: "action",
+      title: "Action",
+      options: actionOptions,
+    },
+    ...STATIC_ACTIVITY_FILTERS,
+  ];
+}
+
 export function ActivityPanel({ user }: { user: AuthUserDto }) {
   const queryClient = useQueryClient();
   const [windowVal, setWindowVal] = useState("all");
@@ -62,14 +114,24 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
     defaultSortDesc: true,
   });
 
+  const actionCsv = serverState.getFilterCsv("action");
   const categoryCsv = serverState.getFilterCsv("category");
   const statusCsv = serverState.getFilterCsv("status");
 
   const logsQuery = useQuery({
-    queryKey: ["activity", "table", serverState.queryParams, categoryCsv, statusCsv, windowVal],
+    queryKey: [
+      "activity",
+      "table",
+      serverState.queryParams,
+      actionCsv,
+      categoryCsv,
+      statusCsv,
+      windowVal,
+    ],
     queryFn: () =>
       activityApi.list({
         ...serverState.queryParams,
+        action: actionCsv,
         category: categoryCsv,
         status: statusCsv,
         window: windowVal,
@@ -85,11 +147,17 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
   const items = logsQuery.data?.items ?? [];
   const pagination = logsQuery.data?.pagination;
   const policy = policyQuery.data?.policy;
+  const availableActions = logsQuery.data?.availableActions;
+  const facetedFilters = buildActivityFilters(availableActions, actionCsv);
 
   const exportUrl = (format: "csv" | "json") => {
     const qs = new URLSearchParams({ format });
 
+    if (actionCsv) qs.set("action", actionCsv);
+
     if (categoryCsv) qs.set("category", categoryCsv);
+
+    if (statusCsv) qs.set("status", statusCsv);
 
     if (windowVal !== "all") qs.set("window", windowVal);
 
@@ -257,7 +325,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
           loading={logsQuery.isLoading}
           fetching={logsQuery.isFetching}
           searchPlaceholder="Search action, actor, bucket, or key..."
-          facetedFilters={ACTIVITY_FILTERS}
+          facetedFilters={facetedFilters}
           toolbarExtra={
             <select
               aria-label="Time window"

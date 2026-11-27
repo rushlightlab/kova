@@ -62,6 +62,7 @@ export function createActivityRoutes(db: KovaDb) {
     currentUser: { id: string; role: string },
     params: {
       cursor?: string;
+      action?: string;
       category?: string;
       status?: string;
       window?: string;
@@ -79,6 +80,7 @@ export function createActivityRoutes(db: KovaDb) {
       conditions.push(lt(activityLogs.id, params.cursor));
     }
 
+    const actionSet = parseCsvFilter(params.action);
     const categorySet = parseCsvFilter(params.category);
     const statusSet = parseCsvFilter(params.status);
 
@@ -122,16 +124,9 @@ export function createActivityRoutes(db: KovaDb) {
     }
 
     const qLower = params.q?.trim().toLowerCase() ?? "";
+    const availableActionSet = new Set<string>();
 
     const filtered = rawRows.filter((row) => {
-      if (categorySet.size > 0 && !categorySet.has(row.category.toLowerCase())) {
-        return false;
-      }
-
-      if (statusSet.size > 0 && !statusSet.has(row.status.toLowerCase())) {
-        return false;
-      }
-
       if (currentUser.role !== "admin") {
         // Members see own auth/share events or scoped activity:read events
         const isOwnAuthOrShare =
@@ -149,6 +144,20 @@ export function createActivityRoutes(db: KovaDb) {
           );
 
         if (!isOwnAuthOrShare && !matchesScope) return false;
+      }
+
+      if (categorySet.size > 0 && !categorySet.has(row.category.toLowerCase())) {
+        return false;
+      }
+
+      if (statusSet.size > 0 && !statusSet.has(row.status.toLowerCase())) {
+        return false;
+      }
+
+      availableActionSet.add(row.action);
+
+      if (actionSet.size > 0 && !actionSet.has(row.action.toLowerCase())) {
+        return false;
       }
 
       if (qLower) {
@@ -169,6 +178,8 @@ export function createActivityRoutes(db: KovaDb) {
 
       return true;
     });
+
+    const availableActions = Array.from(availableActionSet).sort();
 
     const dir = params.sortDir === "asc" ? 1 : -1;
 
@@ -196,7 +207,7 @@ export function createActivityRoutes(db: KovaDb) {
       const nextCursor =
         pagination.page < pagination.pageCount ? (items[items.length - 1]?.id ?? null) : null;
 
-      return { items, nextCursor, pagination };
+      return { items, nextCursor, pagination, availableActions };
     }
 
     const page = filtered.slice(0, params.limit);
@@ -205,6 +216,7 @@ export function createActivityRoutes(db: KovaDb) {
     return {
       items: page,
       nextCursor,
+      availableActions,
       pagination: {
         page: 1,
         pageSize: params.limit,
@@ -221,8 +233,9 @@ export function createActivityRoutes(db: KovaDb) {
     const limitRaw = Number.parseInt(c.req.query("limit") ?? "50", 10);
     const limit = Number.isNaN(limitRaw) ? 50 : Math.min(Math.max(limitRaw, 1), 200);
 
-    const { items, nextCursor, pagination } = await queryScopedLogs(currentUser, {
+    const { items, nextCursor, pagination, availableActions } = await queryScopedLogs(currentUser, {
       cursor: c.req.query("cursor") || undefined,
+      action: c.req.query("action") || undefined,
       category: c.req.query("category") || undefined,
       status: c.req.query("status") || undefined,
       window: c.req.query("window") || undefined,
@@ -246,6 +259,7 @@ export function createActivityRoutes(db: KovaDb) {
       }),
       nextCursor,
       pagination,
+      availableActions,
     });
   });
 
@@ -255,7 +269,9 @@ export function createActivityRoutes(db: KovaDb) {
     const format = c.req.query("format") === "csv" ? "csv" : "json";
 
     const { items } = await queryScopedLogs(currentUser, {
+      action: c.req.query("action") || undefined,
       category: c.req.query("category") || undefined,
+      status: c.req.query("status") || undefined,
       window: c.req.query("window") || undefined,
       q: c.req.query("q") || undefined,
       limit: 500,
