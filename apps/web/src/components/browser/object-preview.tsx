@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { MarkdownPreview } from "@/components/browser/markdown-preview";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/kbd";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ApiError, objectsApi, type ObjectHeadDto } from "@/lib/api";
@@ -263,11 +264,11 @@ function FullscreenDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[92vh] w-[95vw] max-w-none flex-col sm:max-w-none">
-        <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pr-8">
+        <DialogHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 py-3 pr-12">
           <DialogTitle className="min-w-0 truncate font-mono text-xs font-medium">
             {title}
           </DialogTitle>
-          {headerActions && <div className="flex shrink-0 items-center gap-1">{headerActions}</div>}
+          {headerActions && <div className="flex shrink-0 items-center gap-2">{headerActions}</div>}
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-hidden p-3">{children}</div>
       </DialogContent>
@@ -793,56 +794,76 @@ export function ObjectPreview({
       );
     };
 
+    const segmentBtnClass = (active: boolean) =>
+      `inline-flex h-6 items-center gap-1.5 rounded-sm px-2.5 font-sans text-xs font-medium transition-colors ${
+        active
+          ? "bg-background text-foreground shadow-xs"
+          : "text-muted-foreground hover:text-foreground"
+      }`;
+
     const fullscreenActions = (
       <>
-        <Button
-          variant={!isEditing ? "ink" : "outline"}
-          size="xs"
-          onClick={() => {
-            setIsEditing(false);
-            setFullscreenSplit(false);
-          }}
+        <div
+          role="tablist"
+          aria-label="Preview mode"
+          className="inline-flex h-7 items-center rounded-md border border-border bg-muted/60 p-0.5"
         >
-          <Eye className="h-3 w-3" />
-          <span>Preview</span>
-        </Button>
-        {canEdit && (
-          <Button
-            variant={isEditing && !fullscreenSplit ? "ink" : "outline"}
-            size="xs"
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isEditing}
             onClick={() => {
-              setIsEditing(true);
+              setIsEditing(false);
               setFullscreenSplit(false);
             }}
+            className={segmentBtnClass(!isEditing)}
           >
-            <FileCode2 className="h-3 w-3" />
-            <span>Edit</span>
-          </Button>
-        )}
-        {canSplit && (
-          <Button
-            variant={isEditing && fullscreenSplit ? "ink" : "outline"}
-            size="xs"
-            onClick={() => {
-              setIsEditing(true);
-              setFullscreenSplit(true);
-            }}
-          >
-            <Columns2 className="h-3 w-3" />
-            <span>Split</span>
-          </Button>
-        )}
+            <Eye className="h-3.5 w-3.5" />
+            <span>Preview</span>
+          </button>
+          {canEdit && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isEditing && !fullscreenSplit}
+              onClick={() => {
+                setIsEditing(true);
+                setFullscreenSplit(false);
+              }}
+              className={segmentBtnClass(isEditing && !fullscreenSplit)}
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              <span>Edit</span>
+            </button>
+          )}
+          {canSplit && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isEditing && fullscreenSplit}
+              onClick={() => {
+                setIsEditing(true);
+                setFullscreenSplit(true);
+              }}
+              className={segmentBtnClass(isEditing && fullscreenSplit)}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              <span>Split</span>
+            </button>
+          )}
+        </div>
         {!isEditing && kind === "json" && (
           <HintTooltip content={jsonMode === "tree" ? "Show raw JSON" : "Show interactive tree"}>
             <Button
               variant="outline"
-              size="xs"
+              size="sm"
+              className="h-7 gap-1.5 px-2.5 text-xs"
               onClick={() => setJsonMode((m) => (m === "tree" ? "raw" : "tree"))}
             >
               {jsonMode === "tree" ? (
-                <Code2 className="h-3 w-3" />
+                <Code2 className="h-3.5 w-3.5" />
               ) : (
-                <GitBranch className="h-3 w-3" />
+                <GitBranch className="h-3.5 w-3.5" />
               )}
               <span>{jsonMode === "tree" ? "Raw" : "Tree"}</span>
             </Button>
@@ -854,22 +875,36 @@ export function ObjectPreview({
           >
             <Button
               variant="outline"
-              size="xs"
+              size="sm"
+              className="h-7 gap-1.5 px-2.5 text-xs"
               onClick={() => setHtmlMode((m) => (m === "rendered" ? "source" : "rendered"))}
             >
               {htmlMode === "rendered" ? (
-                <Code2 className="h-3 w-3" />
+                <Code2 className="h-3.5 w-3.5" />
               ) : (
-                <Globe className="h-3 w-3" />
+                <Globe className="h-3.5 w-3.5" />
               )}
               <span>{htmlMode === "rendered" ? "Source" : "Render"}</span>
             </Button>
           </HintTooltip>
         )}
         {isEditing && (
-          <Button variant="signal" size="xs" disabled={saving} onClick={() => void handleSave()}>
-            <Save className="h-3 w-3" />
-            <span>{saving ? "Saving..." : hasUnsavedChanges ? "Save • (⌘S)" : "Save (⌘S)"}</span>
+          <Button
+            variant="default"
+            size="sm"
+            className="h-7 gap-1.5 px-2.5 text-xs"
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{saving ? "Saving..." : "Save"}</span>
+            {hasUnsavedChanges && !saving && (
+              <span
+                aria-label="Unsaved changes"
+                className="size-1.5 rounded-full bg-primary-foreground"
+              />
+            )}
+            {!saving && <ShortcutKbd keys={["⌘", "S"]} inverted className="ml-0.5" />}
           </Button>
         )}
       </>
@@ -878,38 +913,49 @@ export function ObjectPreview({
     return (
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
-            <Button
-              variant={!isEditing ? "ink" : "outline"}
-              size="xs"
-              onClick={() => setIsEditing(false)}
+          <div className="flex items-center gap-1.5">
+            <div
+              role="tablist"
+              aria-label="Preview mode"
+              className="inline-flex h-7 items-center rounded-md border border-border bg-muted/60 p-0.5"
             >
-              <Eye className="h-3 w-3" />
-              <span>Preview</span>
-            </Button>
-            {canEdit && (
-              <Button
-                variant={isEditing ? "ink" : "outline"}
-                size="xs"
-                onClick={() => setIsEditing(true)}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isEditing}
+                onClick={() => setIsEditing(false)}
+                className={segmentBtnClass(!isEditing)}
               >
-                <FileCode2 className="h-3 w-3" />
-                <span>Edit</span>
-              </Button>
-            )}
+                <Eye className="h-3.5 w-3.5" />
+                <span>Preview</span>
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isEditing}
+                  onClick={() => setIsEditing(true)}
+                  className={segmentBtnClass(isEditing)}
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </button>
+              )}
+            </div>
             {!isEditing && kind === "json" && (
               <HintTooltip
                 content={jsonMode === "tree" ? "Show raw JSON" : "Show interactive tree"}
               >
                 <Button
                   variant="outline"
-                  size="xs"
+                  size="sm"
+                  className="h-7 gap-1.5 px-2.5 text-xs"
                   onClick={() => setJsonMode((m) => (m === "tree" ? "raw" : "tree"))}
                 >
                   {jsonMode === "tree" ? (
-                    <Code2 className="h-3 w-3" />
+                    <Code2 className="h-3.5 w-3.5" />
                   ) : (
-                    <GitBranch className="h-3 w-3" />
+                    <GitBranch className="h-3.5 w-3.5" />
                   )}
                   <span>{jsonMode === "tree" ? "Raw" : "Tree"}</span>
                 </Button>
@@ -921,40 +967,50 @@ export function ObjectPreview({
               >
                 <Button
                   variant="outline"
-                  size="xs"
+                  size="sm"
+                  className="h-7 gap-1.5 px-2.5 text-xs"
                   onClick={() => setHtmlMode((m) => (m === "rendered" ? "source" : "rendered"))}
                 >
                   {htmlMode === "rendered" ? (
-                    <Code2 className="h-3 w-3" />
+                    <Code2 className="h-3.5 w-3.5" />
                   ) : (
-                    <Globe className="h-3 w-3" />
+                    <Globe className="h-3.5 w-3.5" />
                   )}
                   <span>{htmlMode === "rendered" ? "Source" : "Render"}</span>
                 </Button>
               </HintTooltip>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             {isEditing && (
               <Button
-                variant="signal"
-                size="xs"
+                variant="default"
+                size="sm"
+                className="h-7 gap-1.5 px-2.5 text-xs"
                 disabled={saving}
                 onClick={() => void handleSave()}
               >
-                <Save className="h-3 w-3" />
-                <span>{saving ? "Saving..." : "Save (⌘S)"}</span>
+                <Save className="h-3.5 w-3.5" />
+                <span>{saving ? "Saving..." : "Save"}</span>
+                {hasUnsavedChanges && !saving && (
+                  <span
+                    aria-label="Unsaved changes"
+                    className="size-1.5 rounded-full bg-primary-foreground"
+                  />
+                )}
+                {!saving && <ShortcutKbd keys={["⌘", "S"]} inverted className="ml-0.5" />}
               </Button>
             )}
             <HintTooltip content="Expand fullscreen">
               <Button
                 type="button"
                 variant="outline"
-                size="icon-xs"
+                size="icon-sm"
+                className="size-7"
                 onClick={() => setFullscreenOpen(true)}
                 aria-label="Expand fullscreen"
               >
-                <Maximize2 className="h-3 w-3" />
+                <Maximize2 className="h-3.5 w-3.5" />
               </Button>
             </HintTooltip>
           </div>

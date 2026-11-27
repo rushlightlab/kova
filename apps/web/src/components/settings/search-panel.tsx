@@ -10,6 +10,7 @@ import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-
 import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/kbd";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { HintTooltip } from "@/components/ui/tooltip";
 import {
@@ -293,9 +294,15 @@ export function SearchPanel() {
                   : "No buckets indexed yet"}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                {serverState.hasActiveFilters
-                  ? "Try clearing your search or filters."
-                  : "Index a bucket to enable instant ⌘K substring search and folder size stats."}
+                {serverState.hasActiveFilters ? (
+                  "Try clearing your search or filters."
+                ) : (
+                  <span className="inline-flex flex-wrap items-center justify-center gap-1">
+                    Index a bucket to enable instant
+                    <ShortcutKbd keys={["⌘", "K"]} />
+                    substring search and folder size stats.
+                  </span>
+                )}
               </p>
             </div>
           }

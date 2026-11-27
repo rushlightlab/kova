@@ -41,6 +41,7 @@ import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/kbd";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -987,9 +988,7 @@ export function BrowserPage() {
             <Button variant="outline" size="toolbar" type="button" onClick={() => setCmdOpen(true)}>
               <Search strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Search</span>
-              <kbd className="hidden rounded bg-secondary px-1 py-0.5 text-[9.5px] sm:inline-block">
-                ⌘K
-              </kbd>
+              <ShortcutKbd keys={["⌘", "K"]} className="hidden sm:inline-flex" />
             </Button>
 
             <ToggleGroup
@@ -1296,7 +1295,7 @@ export function BrowserPage() {
                 <div className="flex shrink-0 items-center gap-1.5">
                   {activeBucket && (
                     <HintTooltip
-                      content="Index bucket into local SQLite FTS5 for instant ⌘K search"
+                      content="Index bucket into local SQLite FTS5 for instant ⌘ + K search"
                       wrapDisabled={reindexing}
                     >
                       <button
