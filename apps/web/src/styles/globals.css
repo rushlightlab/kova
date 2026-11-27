@@ -160,3 +160,206 @@
     transform: none;
   }
 }
+
+/* Rendered document typography for Markdown, MDX, and DOCX previews */
+.kova-prose {
+  color: var(--foreground);
+  font-size: 0.9rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+.kova-prose-compact {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+.kova-prose > :first-child {
+  margin-top: 0;
+}
+.kova-prose > :last-child {
+  margin-bottom: 0;
+}
+.kova-prose h1,
+.kova-prose h2,
+.kova-prose h3,
+.kova-prose h4,
+.kova-prose h5,
+.kova-prose h6 {
+  color: var(--foreground);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+}
+.kova-prose h1 {
+  font-size: 1.45em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+.kova-prose h2 {
+  font-size: 1.22em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border);
+}
+.kova-prose h3 {
+  font-size: 1.08em;
+}
+.kova-prose h4 {
+  font-size: 1em;
+}
+.kova-prose p {
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+}
+.kova-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.kova-prose a:hover {
+  opacity: 0.85;
+}
+.kova-prose strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+.kova-prose em {
+  font-style: italic;
+}
+.kova-prose del {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+.kova-prose ul,
+.kova-prose ol {
+  margin-top: 0.5em;
+  margin-bottom: 0.65em;
+  padding-left: 1.4em;
+}
+.kova-prose ul {
+  list-style-type: disc;
+}
+.kova-prose ul ul {
+  list-style-type: circle;
+  margin-top: 0.25em;
+  margin-bottom: 0.25em;
+}
+.kova-prose ol {
+  list-style-type: decimal;
+}
+.kova-prose li {
+  margin-top: 0.25em;
+  margin-bottom: 0.25em;
+}
+.kova-prose li > input[type="checkbox"] {
+  margin-right: 0.45em;
+  accent-color: var(--primary);
+}
+.kova-prose blockquote {
+  margin: 0.75em 0;
+  padding: 0.4em 0.85em;
+  border-left: 3px solid var(--primary);
+  background: color-mix(in srgb, var(--muted) 65%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--muted-foreground);
+}
+.kova-prose blockquote > :first-child {
+  margin-top: 0;
+}
+.kova-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+.kova-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0.12em 0.35em;
+  border-radius: var(--radius-sm);
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.kova-prose pre {
+  margin: 0.75em 0;
+  padding: 0.75em 0.9em;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.55;
+}
+.kova-prose pre code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
+}
+.kova-prose hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.kova-prose table {
+  width: 100%;
+  margin: 0.75em 0;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.kova-prose th,
+.kova-prose td {
+  border: 1px solid var(--border);
+  padding: 0.4em 0.65em;
+  text-align: left;
+}
+.kova-prose th {
+  background: var(--muted);
+  font-weight: 600;
+}
+.kova-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  margin: 0.5em 0;
+}
+
+/* MDX JSX component & callout blocks */
+.kova-prose .kova-mdx-callout,
+.kova-prose .kova-mdx-component {
+  margin: 0.75em 0;
+  padding: 0.6em 0.85em;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+.kova-prose .kova-mdx-callout {
+  border-left: 3px solid var(--primary);
+}
+.kova-prose .kova-mdx-label {
+  font-family: var(--font-mono);
+  font-size: 0.75em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--primary);
+  margin-bottom: 0.35em;
+}
+.kova-prose .kova-mdx-component .kova-mdx-label {
+  text-transform: none;
+  color: var(--muted-foreground);
+}
+.kova-prose .kova-mdx-body > :first-child {
+  margin-top: 0;
+}
+.kova-prose .kova-mdx-body > :last-child {
+  margin-bottom: 0;
+}
+.kova-prose .kova-mdx-chip {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  padding: 0.1em 0.45em;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}

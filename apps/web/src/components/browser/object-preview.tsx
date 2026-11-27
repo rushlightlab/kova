@@ -1,6 +1,4 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import DOMPurify from "dompurify";
-import { marked } from "marked";
 import Papa from "papaparse";
 import {
   AlertTriangle,
@@ -13,6 +11,7 @@ import {
   Save,
 } from "lucide-react";
 import { toast } from "sonner";
+import { MarkdownPreview } from "@/components/browser/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -731,18 +730,7 @@ export function ObjectPreview({
 
     const renderTextPreview = (expanded: boolean) => {
       if (kind === "markdown") {
-        return (
-          <div
-            className={`prose prose-sm dark:prose-invert ${
-              expanded
-                ? "mx-auto max-w-3xl"
-                : "max-h-72 overflow-auto rounded-lg border border-border bg-card p-3.5 text-xs"
-            }`}
-            dangerouslySetInnerHTML={{
-              __html: DOMPurify.sanitize(marked.parse(textContent, { async: false })),
-            }}
-          />
-        );
+        return <MarkdownPreview content={textContent} isMdx={ext === "mdx"} expanded={expanded} />;
       }
 
       if (kind === "csv") {

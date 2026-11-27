@@ -106,7 +106,7 @@ export default function DocxViewer({
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-4">
         <div
-          className={`prose prose-sm dark:prose-invert ${fullscreen ? "mx-auto max-w-3xl" : "max-w-none text-xs"}`}
+          className={`kova-prose ${fullscreen ? "mx-auto max-w-3xl" : "kova-prose-compact max-w-none"}`}
           dangerouslySetInnerHTML={{ __html: state.html }}
         />
       </div>
