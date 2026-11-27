@@ -3,6 +3,7 @@ import UTIF from "utif2";
 import heic2any from "heic2any";
 import { Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HintTooltip } from "@/components/ui/tooltip";
 
 export default function DecodedImageViewer({
   url,
@@ -112,16 +113,18 @@ export default function DecodedImageViewer({
         } max-w-full rounded object-contain`}
       />
       {!fullscreen && onExpand && (
-        <Button
-          type="button"
-          variant="outline"
-          size="icon-xs"
-          onClick={onExpand}
-          title="View fullscreen"
-          className="absolute top-2 right-2 opacity-80 hover:opacity-100"
-        >
-          <Maximize2 className="h-3 w-3" />
-        </Button>
+        <HintTooltip content="View fullscreen">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-xs"
+            onClick={onExpand}
+            aria-label="View fullscreen"
+            className="absolute top-2 right-2 opacity-80 hover:opacity-100"
+          >
+            <Maximize2 className="h-3 w-3" />
+          </Button>
+        </HintTooltip>
       )}
     </div>
   );

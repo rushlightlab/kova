@@ -261,7 +261,7 @@ export function KovaShell({ user, mode, sidebarContent, headerContent, children 
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset className="m-0 flex h-dvh flex-col overflow-hidden bg-background shadow-none lg:m-0 lg:rounded-none lg:rounded-tl-xl lg:border-l lg:border-t lg:border-border lg:shadow-none">
+      <SidebarInset className="m-0 flex h-dvh flex-col overflow-hidden bg-background shadow-none md:peer-data-[variant=inset]:m-0 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-none md:peer-data-[variant=inset]:shadow-none md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-0 lg:peer-data-[variant=inset]:rounded-tl-xl lg:border-l lg:border-t lg:border-border">
         <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-border px-2.5 sm:gap-2 sm:px-3.5">
           <SidebarTrigger className="h-8 w-8 rounded-md border border-input bg-background hover:bg-muted" />
           <div className="flex min-w-0 flex-1 items-center justify-between gap-2">

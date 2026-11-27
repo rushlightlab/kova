@@ -8,6 +8,7 @@ import { KovaMark } from "@/components/kova-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { authApi } from "@/lib/api";
 
 export function LoginPage() {
@@ -135,20 +136,26 @@ export function LoginPage() {
           </Button>
 
           <div className="space-y-2 border-t border-border pt-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-full font-mono text-xs"
-              disabled={!isSecure}
-              title={isSecure ? "Sign in with a Passkey" : "Passkeys require HTTPS (or localhost)"}
-              onClick={() =>
-                toast.info("Passkey sign-in will prompt once enrolled in Profile & security")
+            <HintTooltip
+              content={
+                isSecure ? "Sign in with a Passkey" : "Passkeys require HTTPS (or localhost)"
               }
+              wrapDisabled={!isSecure}
             >
-              <KeyRound strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>Sign in with Passkey</span>
-            </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full font-mono text-xs"
+                disabled={!isSecure}
+                onClick={() =>
+                  toast.info("Passkey sign-in will prompt once enrolled in Profile & security")
+                }
+              >
+                <KeyRound strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <span>Sign in with Passkey</span>
+              </Button>
+            </HintTooltip>
 
             {providersQuery.data?.oidc.enabled && (
               <Button

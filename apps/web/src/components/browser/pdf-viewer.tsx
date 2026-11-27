@@ -11,6 +11,7 @@ import {
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { Button } from "@/components/ui/button";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 // Bundle worker locally with Vite (works 100% offline / air-gapped)
@@ -163,29 +164,33 @@ export default function PdfViewer({ url, filename, fullscreen = false, onExpand 
         <div className="flex items-center gap-1">
           {scrollMode === "single" && numPages > 1 && (
             <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={pageNum <= 1}
-                onClick={() => setPageNum((p) => Math.max(1, p - 1))}
-                title="Previous page"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </Button>
+              <HintTooltip content="Previous page" wrapDisabled={pageNum <= 1}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={pageNum <= 1}
+                  onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
               <span className="px-1 text-muted-foreground">
                 {pageNum} / {numPages}
               </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={pageNum >= numPages}
-                onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
-                title="Next page"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </Button>
+              <HintTooltip content="Next page" wrapDisabled={pageNum >= numPages}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={pageNum >= numPages}
+                  onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+                  aria-label="Next page"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
             </>
           )}
           {scrollMode === "all" && numPages > 0 && (
@@ -196,84 +201,96 @@ export default function PdfViewer({ url, filename, fullscreen = false, onExpand 
         </div>
 
         <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => {
-              setFitWidth(false);
-              setScale((s) => Math.max(0.4, Number((s - 0.15).toFixed(2))));
-            }}
-            title="Zoom out"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </Button>
-          <button
-            type="button"
-            onClick={() => setFitWidth((v) => !v)}
-            className={cn(
-              "rounded px-1.5 py-0.5 text-[10px] transition-colors",
-              fitWidth
-                ? "bg-foreground text-background"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-            title="Toggle fit width"
-          >
-            {fitWidth ? "Fit" : `${Math.round(scale * 100)}%`}
-          </button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => {
-              setFitWidth(false);
-              setScale((s) => Math.min(3, Number((s + 0.15).toFixed(2))));
-            }}
-            title="Zoom in"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setRotation((r) => (r + 90) % 360)}
-            title="Rotate 90°"
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-          </Button>
-
-          {numPages > 1 && (
-            <button
-              type="button"
-              onClick={() => setScrollMode((m) => (m === "single" ? "all" : "single"))}
-              className="rounded border border-input bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
-              title="Toggle single page / continuous scroll"
-            >
-              {scrollMode === "single" ? "1p" : "All"}
-            </button>
-          )}
-
-          {onExpand && !fullscreen && (
+          <HintTooltip content="Zoom out">
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
-              onClick={onExpand}
-              title="Open fullscreen in Kova"
+              onClick={() => {
+                setFitWidth(false);
+                setScale((s) => Math.max(0.4, Number((s - 0.15).toFixed(2))));
+              }}
+              aria-label="Zoom out"
             >
-              <Maximize2 className="h-3.5 w-3.5 text-primary" />
+              <ZoomOut className="h-3.5 w-3.5" />
             </Button>
+          </HintTooltip>
+          <HintTooltip content="Toggle fit width">
+            <button
+              type="button"
+              onClick={() => setFitWidth((v) => !v)}
+              className={cn(
+                "rounded px-1.5 py-0.5 text-[10px] transition-colors",
+                fitWidth
+                  ? "bg-foreground text-background"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {fitWidth ? "Fit" : `${Math.round(scale * 100)}%`}
+            </button>
+          </HintTooltip>
+          <HintTooltip content="Zoom in">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => {
+                setFitWidth(false);
+                setScale((s) => Math.min(3, Number((s + 0.15).toFixed(2))));
+              }}
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
+          <HintTooltip content="Rotate 90°">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setRotation((r) => (r + 90) % 360)}
+              aria-label="Rotate 90°"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
+
+          {numPages > 1 && (
+            <HintTooltip content="Toggle single page / continuous scroll">
+              <button
+                type="button"
+                onClick={() => setScrollMode((m) => (m === "single" ? "all" : "single"))}
+                className="rounded border border-input bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+              >
+                {scrollMode === "single" ? "1p" : "All"}
+              </button>
+            </HintTooltip>
           )}
-          <a
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            title="Open in new tab"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-          >
-            <ExternalLink className="h-3 w-3" />
-          </a>
+
+          {onExpand && !fullscreen && (
+            <HintTooltip content="Open fullscreen in Kova">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={onExpand}
+                aria-label="Open fullscreen in Kova"
+              >
+                <Maximize2 className="h-3.5 w-3.5 text-primary" />
+              </Button>
+            </HintTooltip>
+          )}
+          <HintTooltip content="Open in new tab">
+            <a
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Open in new tab"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+            >
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </HintTooltip>
         </div>
       </div>
 

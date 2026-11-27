@@ -31,7 +31,7 @@ createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <ErrorBoundary>
-          <TooltipProvider delayDuration={250}>
+          <TooltipProvider delayDuration={600} skipDelayDuration={200}>
             <RouterProvider router={router} />
             <Toaster closeButton />
           </TooltipProvider>

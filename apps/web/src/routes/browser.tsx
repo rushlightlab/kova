@@ -60,6 +60,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { HintTooltip } from "@/components/ui/tooltip";
 import {
   ApiError,
   authApi,
@@ -962,17 +963,19 @@ export function BrowserPage() {
                     </span>
                   );
                 })}
-                <button
-                  type="button"
-                  onClick={() => void togglePinCurrent()}
-                  title={isPinned ? "Unpin folder" : "Pin folder"}
-                  className="ml-1 rounded p-1 text-muted-foreground transition-transform active:scale-125 hover:text-primary"
-                >
-                  <Star
-                    strokeWidth={1.5}
-                    className={cn("h-3.5 w-3.5", isPinned && "fill-primary text-primary")}
-                  />
-                </button>
+                <HintTooltip content={isPinned ? "Unpin folder" : "Pin folder"}>
+                  <button
+                    type="button"
+                    onClick={() => void togglePinCurrent()}
+                    aria-label={isPinned ? "Unpin folder" : "Pin folder"}
+                    className="ml-1 rounded p-1 text-muted-foreground transition-transform active:scale-125 hover:text-primary"
+                  >
+                    <Star
+                      strokeWidth={1.5}
+                      className={cn("h-3.5 w-3.5", isPinned && "fill-primary text-primary")}
+                    />
+                  </button>
+                </HintTooltip>
               </>
             ) : (
               <span className="text-muted-foreground">Workspace</span>
@@ -1024,23 +1027,24 @@ export function BrowserPage() {
                   : "No files in this folder to preview";
 
               return (
-                <Button
-                  variant={inspectedKey ? "ink" : "outline"}
-                  size="icon-sm"
-                  type="button"
-                  disabled={!canInspect}
-                  title={inspectLabel}
-                  aria-label={inspectLabel}
-                  onClick={() => {
-                    if (inspectedKey) {
-                      setInspectedKey(null);
-                    } else if (firstFile) {
-                      setInspectedKey(firstFile.key);
-                    }
-                  }}
-                >
-                  <Eye strokeWidth={1.5} className="h-3.5 w-3.5" />
-                </Button>
+                <HintTooltip content={inspectLabel} wrapDisabled={!canInspect}>
+                  <Button
+                    variant={inspectedKey ? "ink" : "outline"}
+                    size="icon-sm"
+                    type="button"
+                    disabled={!canInspect}
+                    aria-label={inspectLabel}
+                    onClick={() => {
+                      if (inspectedKey) {
+                        setInspectedKey(null);
+                      } else if (firstFile) {
+                        setInspectedKey(firstFile.key);
+                      }
+                    }}
+                  >
+                    <Eye strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
               );
             })()}
 
@@ -1291,33 +1295,37 @@ export function BrowserPage() {
 
                 <div className="flex shrink-0 items-center gap-1.5">
                   {activeBucket && (
-                    <button
-                      type="button"
-                      disabled={reindexing}
-                      onClick={() => void handleReindexBucket()}
-                      title="Index bucket into local SQLite FTS5 for instant ⌘K search"
-                      className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground xl:flex"
+                    <HintTooltip
+                      content="Index bucket into local SQLite FTS5 for instant ⌘K search"
+                      wrapDisabled={reindexing}
                     >
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          (indexStatusQuery.data?.indexedCount ?? 0) > 0
-                            ? "bg-emerald-500"
-                            : "bg-muted-foreground/40",
-                        )}
-                      />
-                      <span>
-                        {reindexing
-                          ? "Indexing..."
-                          : (indexStatusQuery.data?.indexedCount ?? 0) > 0
-                            ? `${indexStatusQuery.data!.indexedCount} indexed`
-                            : "Index search"}
-                      </span>
-                      <RefreshCw
-                        strokeWidth={1.5}
-                        className={cn("h-2.5 w-2.5", reindexing && "animate-spin")}
-                      />
-                    </button>
+                      <button
+                        type="button"
+                        disabled={reindexing}
+                        onClick={() => void handleReindexBucket()}
+                        className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground xl:flex"
+                      >
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            (indexStatusQuery.data?.indexedCount ?? 0) > 0
+                              ? "bg-emerald-500"
+                              : "bg-muted-foreground/40",
+                          )}
+                        />
+                        <span>
+                          {reindexing
+                            ? "Indexing..."
+                            : (indexStatusQuery.data?.indexedCount ?? 0) > 0
+                              ? `${indexStatusQuery.data!.indexedCount} indexed`
+                              : "Index search"}
+                        </span>
+                        <RefreshCw
+                          strokeWidth={1.5}
+                          className={cn("h-2.5 w-2.5", reindexing && "animate-spin")}
+                        />
+                      </button>
+                    </HintTooltip>
                   )}
                   <div className="hidden h-7 items-center gap-0.5 rounded-md border border-input bg-background p-0.5 md:flex">
                     {(["all", "images", "media", "docs", "code"] as const).map((cat) => (
@@ -1346,50 +1354,60 @@ export function BrowserPage() {
                     <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Folder</span>
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    className="h-7 w-7"
-                    disabled={
+                  <HintTooltip
+                    content={
+                      refreshingObjects || objectsQuery.isFetching ? "Refreshing..." : "Refresh"
+                    }
+                    wrapDisabled={
                       !activeConnection ||
                       !activeBucket ||
                       refreshingObjects ||
                       objectsQuery.isFetching
                     }
-                    onClick={() => {
-                      if (!activeConnection || !activeBucket || refreshingObjects) return;
-                      setRefreshingObjects(true);
-
-                      const minSpin = new Promise((resolve) => setTimeout(resolve, 350));
-
-                      void Promise.all([
-                        queryClient.fetchQuery({
-                          queryKey: ["objects", activeConnection.id, activeBucket, prefix],
-                          queryFn: () =>
-                            objectsApi.list({
-                              connectionId: activeConnection.id,
-                              bucket: activeBucket,
-                              prefix,
-                              refresh: true,
-                            }),
-                        }),
-                        minSpin,
-                      ])
-                        .catch(() => {})
-                        .finally(() => setRefreshingObjects(false));
-                    }}
-                    title={
-                      refreshingObjects || objectsQuery.isFetching ? "Refreshing..." : "Refresh"
-                    }
                   >
-                    <RefreshCw
-                      strokeWidth={1.5}
-                      className={cn(
-                        "h-3.5 w-3.5",
-                        (refreshingObjects || objectsQuery.isFetching) && "animate-spin",
-                      )}
-                    />
-                  </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className="h-7 w-7"
+                      aria-label="Refresh"
+                      disabled={
+                        !activeConnection ||
+                        !activeBucket ||
+                        refreshingObjects ||
+                        objectsQuery.isFetching
+                      }
+                      onClick={() => {
+                        if (!activeConnection || !activeBucket || refreshingObjects) return;
+                        setRefreshingObjects(true);
+
+                        const minSpin = new Promise((resolve) => setTimeout(resolve, 350));
+
+                        void Promise.all([
+                          queryClient.fetchQuery({
+                            queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                            queryFn: () =>
+                              objectsApi.list({
+                                connectionId: activeConnection.id,
+                                bucket: activeBucket,
+                                prefix,
+                                refresh: true,
+                              }),
+                          }),
+                          minSpin,
+                        ])
+                          .catch(() => {})
+                          .finally(() => setRefreshingObjects(false));
+                      }}
+                    >
+                      <RefreshCw
+                        strokeWidth={1.5}
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          (refreshingObjects || objectsQuery.isFetching) && "animate-spin",
+                        )}
+                      />
+                    </Button>
+                  </HintTooltip>
                 </div>
               </div>
 
@@ -1577,14 +1595,16 @@ export function BrowserPage() {
                           </div>
                           <div className="w-8 text-right">
                             {item.kind === "file" && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDownloadFile(item.key)}
-                                title="Download"
-                                className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
-                              >
-                                <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
-                              </button>
+                              <HintTooltip content="Download">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadFile(item.key)}
+                                  aria-label="Download"
+                                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                >
+                                  <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                                </button>
+                              </HintTooltip>
                             )}
                           </div>
                         </div>
@@ -1665,40 +1685,41 @@ export function BrowserPage() {
         {/* Desktop Side-by-Side Resizable Inspector (no backdrop!) + Mobile Sheet */}
         {inspectedKey && activeConnection && activeBucket && isDesktop && (
           <>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize inspector panel"
-              title="Drag to resize · Double-click to reset"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                startInspectorResize(e.clientX);
-              }}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                startInspectorResize(e.clientX);
-              }}
-              onDoubleClick={() => {
-                setInspectorWidth(420);
-
-                try {
-                  localStorage.setItem("kova:inspector-width", "420");
-                } catch {
-                  // ignore
-                }
-              }}
-              className={cn(
-                "group relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
-                resizingInspector && "bg-primary/30",
-              )}
-            >
+            <HintTooltip content="Drag to resize · Double-click to reset" side="left">
               <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize inspector panel"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  startInspectorResize(e.clientX);
+                }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  startInspectorResize(e.clientX);
+                }}
+                onDoubleClick={() => {
+                  setInspectorWidth(420);
+
+                  try {
+                    localStorage.setItem("kova:inspector-width", "420");
+                  } catch {
+                    // ignore
+                  }
+                }}
                 className={cn(
-                  "h-8 w-0.5 rounded-full bg-border transition-colors group-hover:bg-primary",
-                  resizingInspector && "bg-primary",
+                  "group relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
+                  resizingInspector && "bg-primary/30",
                 )}
-              />
-            </div>
+              >
+                <div
+                  className={cn(
+                    "h-8 w-0.5 rounded-full bg-border transition-colors group-hover:bg-primary",
+                    resizingInspector && "bg-primary",
+                  )}
+                />
+              </div>
+            </HintTooltip>
             <aside
               style={{ width: `${inspectorWidth}px` }}
               className={cn(

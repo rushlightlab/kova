@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, type ConnectionDto, type ProbeResultDto } from "@/lib/api";
 
 const PROVIDER_FILTER_OPTIONS = Object.entries(PROVIDER_PRESETS).map(([value, p]) => ({
@@ -257,15 +258,17 @@ export function ConnectionsPanel({
                 <Pencil strokeWidth={1.5} className="h-3 w-3" />
                 <span>Edit</span>
               </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                onClick={() => setDeleteTarget(conn)}
-                title="Delete connection"
-              >
-                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              </Button>
+              <HintTooltip content="Delete connection">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  onClick={() => setDeleteTarget(conn)}
+                  aria-label="Delete connection"
+                >
+                  <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
             </div>
           );
         },
@@ -753,24 +756,27 @@ function ConnectionFormDialog({
                       const pinned = allowedBuckets.includes(b);
 
                       return (
-                        <button
+                        <HintTooltip
                           key={b}
-                          type="button"
-                          onClick={() => {
-                            if (pinned) removeBucketTag(b);
-                            else setAllowedBuckets((prev) => [...new Set([...prev, b])]);
-                          }}
-                          title={
+                          content={
                             pinned
                               ? "Click to remove from Allowed buckets"
                               : "Click to add to Allowed buckets"
                           }
-                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:border-primary"
                         >
-                          <Folder className="h-2.5 w-2.5 text-primary" />
-                          <span>{b}</span>
-                          {!pinned && <Plus className="h-2.5 w-2.5 text-muted-foreground" />}
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pinned) removeBucketTag(b);
+                              else setAllowedBuckets((prev) => [...new Set([...prev, b])]);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:border-primary"
+                          >
+                            <Folder className="h-2.5 w-2.5 text-primary" />
+                            <span>{b}</span>
+                            {!pinned && <Plus className="h-2.5 w-2.5 text-muted-foreground" />}
+                          </button>
+                        </HintTooltip>
                       );
                     })}
                   </div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { unzipSync, strFromU8 } from "fflate";
 import { File, Folder, Maximize2, Archive, ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/uploader";
 
 interface ZipEntry {
@@ -138,14 +139,16 @@ export default function ArchiveViewer({
       >
         <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setSelected(null)}
-              title="Back to archive"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-            </Button>
+            <HintTooltip content="Back to archive">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setSelected(null)}
+                aria-label="Back to archive"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </Button>
+            </HintTooltip>
             <span className="truncate font-mono text-[11px]">{activeEntry.path}</span>
           </div>
           <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
@@ -181,9 +184,16 @@ export default function ArchiveViewer({
           </span>
         </div>
         {!fullscreen && onExpand && (
-          <Button variant="ghost" size="icon-xs" onClick={onExpand} title="Expand fullscreen">
-            <Maximize2 className="h-3.5 w-3.5" />
-          </Button>
+          <HintTooltip content="Expand fullscreen">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={onExpand}
+              aria-label="Expand fullscreen"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
         )}
       </div>
       <div className="min-h-0 flex-1 divide-y divide-border/50 overflow-auto">

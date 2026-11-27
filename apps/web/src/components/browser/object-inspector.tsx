@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, objectsApi, sharesApi, type ConnectionDto } from "@/lib/api";
 import { formatBytes } from "@/lib/uploader";
 
@@ -251,9 +252,11 @@ export function ObjectInspector({
               Metadata
             </button>
           </div>
-          <Button variant="ghost" size="icon-sm" onClick={onClose} title="Close inspector">
-            <X strokeWidth={1.5} className="h-3.5 w-3.5" />
-          </Button>
+          <HintTooltip content="Close inspector">
+            <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close inspector">
+              <X strokeWidth={1.5} className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
         </div>
       </div>
 
@@ -304,15 +307,17 @@ export function ObjectInspector({
               <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span>Rename</span>
             </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="ml-auto text-muted-foreground hover:text-destructive"
-              onClick={() => setConfirmDeleteOpen(true)}
-              title="Delete object"
-            >
-              <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-            </Button>
+            <HintTooltip content="Delete object">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="ml-auto text-muted-foreground hover:text-destructive"
+                onClick={() => setConfirmDeleteOpen(true)}
+                aria-label="Delete object"
+              >
+                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </Button>
+            </HintTooltip>
           </div>
 
           {tab === "preview" ? (
@@ -371,24 +376,25 @@ export function ObjectInspector({
                         const { label } = formatMimeBadge(headQuery.data.contentType);
 
                         return (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void navigator.clipboard
-                                .writeText(headQuery.data!.contentType)
-                                .then(() => toast.success("Copied MIME type"))
-                                .catch(() => {});
-                            }}
-                            title={`${headQuery.data.contentType} (click to copy)`}
-                            className="inline-flex max-w-full min-w-0 items-center overflow-hidden"
-                          >
-                            <Badge
-                              variant="concrete"
-                              className="max-w-full min-w-0 justify-start overflow-hidden"
+                          <HintTooltip content={`${headQuery.data.contentType} (click to copy)`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard
+                                  .writeText(headQuery.data!.contentType)
+                                  .then(() => toast.success("Copied MIME type"))
+                                  .catch(() => {});
+                              }}
+                              className="inline-flex max-w-full min-w-0 items-center overflow-hidden"
                             >
-                              <span className="block truncate">{label}</span>
-                            </Badge>
-                          </button>
+                              <Badge
+                                variant="concrete"
+                                className="max-w-full min-w-0 justify-start overflow-hidden"
+                              >
+                                <span className="block truncate">{label}</span>
+                              </Badge>
+                            </button>
+                          </HintTooltip>
                         );
                       })()}
                     </div>
@@ -396,9 +402,9 @@ export function ObjectInspector({
                   {headQuery.data.etag && (
                     <div className="grid grid-cols-[56px_minmax(0,1fr)] items-center gap-2">
                       <span className="text-muted-foreground">ETag</span>
-                      <span title={headQuery.data.etag} className="truncate text-right">
-                        {headQuery.data.etag}
-                      </span>
+                      <HintTooltip content={headQuery.data.etag}>
+                        <span className="truncate text-right">{headQuery.data.etag}</span>
+                      </HintTooltip>
                     </div>
                   )}
                 </div>

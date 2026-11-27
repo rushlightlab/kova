@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, sharesApi, type ShareLinkDto } from "@/lib/api";
 
 const SHARE_FILTERS: FacetedFilterConfig[] = [
@@ -185,15 +186,17 @@ export function SharesPanel() {
                 <Copy className="h-3 w-3" />
                 <span>Copy</span>
               </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                title="Revoke share link"
-                onClick={() => setRevokeTarget(s)}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              <HintTooltip content="Revoke share link">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  aria-label="Revoke share link"
+                  onClick={() => setRevokeTarget(s)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
             </div>
           );
         },

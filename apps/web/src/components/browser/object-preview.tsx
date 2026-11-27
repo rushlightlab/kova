@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ApiError, objectsApi, type ObjectHeadDto } from "@/lib/api";
 import { formatBytes } from "@/lib/uploader";
@@ -480,16 +481,18 @@ export function ObjectPreview({
             onClick={() => setFullscreenOpen(true)}
             className="max-h-72 max-w-full cursor-zoom-in rounded object-contain"
           />
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-xs"
-            onClick={() => setFullscreenOpen(true)}
-            title="View fullscreen"
-            className="absolute top-2 right-2 opacity-80 hover:opacity-100"
-          >
-            <Maximize2 className="h-3 w-3" />
-          </Button>
+          <HintTooltip content="View fullscreen">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-xs"
+              onClick={() => setFullscreenOpen(true)}
+              aria-label="View fullscreen"
+              className="absolute top-2 right-2 opacity-80 hover:opacity-100"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </Button>
+          </HintTooltip>
         </div>
 
         <FullscreenDialog open={fullscreenOpen} onOpenChange={setFullscreenOpen} title={modalTitle}>
@@ -809,34 +812,40 @@ export function ObjectPreview({
               </Button>
             )}
             {!isEditing && kind === "json" && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setJsonMode((m) => (m === "tree" ? "raw" : "tree"))}
-                title={jsonMode === "tree" ? "Show raw JSON" : "Show interactive tree"}
+              <HintTooltip
+                content={jsonMode === "tree" ? "Show raw JSON" : "Show interactive tree"}
               >
-                {jsonMode === "tree" ? (
-                  <Code2 className="h-3 w-3" />
-                ) : (
-                  <GitBranch className="h-3 w-3" />
-                )}
-                <span>{jsonMode === "tree" ? "Raw" : "Tree"}</span>
-              </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setJsonMode((m) => (m === "tree" ? "raw" : "tree"))}
+                >
+                  {jsonMode === "tree" ? (
+                    <Code2 className="h-3 w-3" />
+                  ) : (
+                    <GitBranch className="h-3 w-3" />
+                  )}
+                  <span>{jsonMode === "tree" ? "Raw" : "Tree"}</span>
+                </Button>
+              </HintTooltip>
             )}
             {!isEditing && kind === "html" && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setHtmlMode((m) => (m === "rendered" ? "source" : "rendered"))}
-                title={htmlMode === "rendered" ? "Show HTML source" : "Show rendered preview"}
+              <HintTooltip
+                content={htmlMode === "rendered" ? "Show HTML source" : "Show rendered preview"}
               >
-                {htmlMode === "rendered" ? (
-                  <Code2 className="h-3 w-3" />
-                ) : (
-                  <Globe className="h-3 w-3" />
-                )}
-                <span>{htmlMode === "rendered" ? "Source" : "Render"}</span>
-              </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setHtmlMode((m) => (m === "rendered" ? "source" : "rendered"))}
+                >
+                  {htmlMode === "rendered" ? (
+                    <Code2 className="h-3 w-3" />
+                  ) : (
+                    <Globe className="h-3 w-3" />
+                  )}
+                  <span>{htmlMode === "rendered" ? "Source" : "Render"}</span>
+                </Button>
+              </HintTooltip>
             )}
           </div>
           <div className="flex items-center gap-1">
@@ -851,15 +860,17 @@ export function ObjectPreview({
                 <span>{saving ? "Saving..." : "Save (⌘S)"}</span>
               </Button>
             )}
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-xs"
-              onClick={() => setFullscreenOpen(true)}
-              title="Expand fullscreen"
-            >
-              <Maximize2 className="h-3 w-3" />
-            </Button>
+            <HintTooltip content="Expand fullscreen">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-xs"
+                onClick={() => setFullscreenOpen(true)}
+                aria-label="Expand fullscreen"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </Button>
+            </HintTooltip>
           </div>
         </div>
 

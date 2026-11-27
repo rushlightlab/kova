@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -88,20 +89,24 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             </p>
           </div>
           <div className="mt-4">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!isSecure}
-              title={
+            <HintTooltip
+              content={
                 isSecure
                   ? "Register a WebAuthn passkey"
                   : "Passkeys require an HTTPS origin (or localhost)"
               }
-              onClick={() => toast.info("WebAuthn passkey enrollment ready on HTTPS origin")}
+              wrapDisabled={!isSecure}
             >
-              Register passkey
-            </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!isSecure}
+                onClick={() => toast.info("WebAuthn passkey enrollment ready on HTTPS origin")}
+              >
+                Register passkey
+              </Button>
+            </HintTooltip>
           </div>
         </div>
       </div>
@@ -220,21 +225,23 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                     </div>
                   </div>
                   {!s.isCurrent && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="shrink-0"
-                      title="Revoke session"
-                      onClick={() =>
-                        setRevokeSessionTarget({
-                          id: s.id,
-                          ipAddress: s.ipAddress,
-                          userAgent: s.userAgent,
-                        })
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                    </Button>
+                    <HintTooltip content="Revoke session">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="shrink-0"
+                        aria-label="Revoke session"
+                        onClick={() =>
+                          setRevokeSessionTarget({
+                            id: s.id,
+                            ipAddress: s.ipAddress,
+                            userAgent: s.userAgent,
+                          })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </Button>
+                    </HintTooltip>
                   )}
                 </div>
               ))}

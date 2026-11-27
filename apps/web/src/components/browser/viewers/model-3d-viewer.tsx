@@ -6,6 +6,7 @@ import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { Box, Grid3x3, Maximize2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HintTooltip } from "@/components/ui/tooltip";
 
 export default function Model3dViewer({
   url,
@@ -204,21 +205,32 @@ export default function Model3dViewer({
           <span>3D Model ({ext.toUpperCase()})</span>
         </div>
         <div className="flex items-center gap-1">
-          <Button
-            variant={wireframe ? "ink" : "ghost"}
-            size="icon-xs"
-            onClick={() => setWireframe((w) => !w)}
-            title="Toggle wireframe"
-          >
-            <Grid3x3 className="h-3.5 w-3.5" />
-          </Button>
-          <Button variant="ghost" size="icon-xs" onClick={handleReset} title="Reset camera">
-            <RotateCcw className="h-3.5 w-3.5" />
-          </Button>
-          {!fullscreen && onExpand && (
-            <Button variant="ghost" size="icon-xs" onClick={onExpand} title="Expand fullscreen">
-              <Maximize2 className="h-3.5 w-3.5" />
+          <HintTooltip content="Toggle wireframe">
+            <Button
+              variant={wireframe ? "ink" : "ghost"}
+              size="icon-xs"
+              onClick={() => setWireframe((w) => !w)}
+              aria-label="Toggle wireframe"
+            >
+              <Grid3x3 className="h-3.5 w-3.5" />
             </Button>
+          </HintTooltip>
+          <HintTooltip content="Reset camera">
+            <Button variant="ghost" size="icon-xs" onClick={handleReset} aria-label="Reset camera">
+              <RotateCcw className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
+          {!fullscreen && onExpand && (
+            <HintTooltip content="Expand fullscreen">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={onExpand}
+                aria-label="Expand fullscreen"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </Button>
+            </HintTooltip>
           )}
         </div>
       </div>

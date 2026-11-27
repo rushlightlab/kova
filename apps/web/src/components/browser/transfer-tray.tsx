@@ -9,6 +9,7 @@ import {
   Play,
   X,
 } from "lucide-react";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { formatBytes, type UploadTaskState } from "@/lib/uploader";
 import { cn } from "@/lib/utils";
 
@@ -131,27 +132,31 @@ export function TransferTray({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => setExpandedOverride(!expanded)}
-            title={expanded ? "Collapse list" : "Show files"}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            {expanded ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronUp className="h-3.5 w-3.5" />
-            )}
-          </button>
-          {stats.active === 0 && (
+          <HintTooltip content={expanded ? "Collapse list" : "Show files"}>
             <button
               type="button"
-              onClick={onClearFinished}
-              title="Dismiss"
+              onClick={() => setExpandedOverride(!expanded)}
+              aria-label={expanded ? "Collapse list" : "Show files"}
               className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
             >
-              <X className="h-3.5 w-3.5" />
+              {expanded ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronUp className="h-3.5 w-3.5" />
+              )}
             </button>
+          </HintTooltip>
+          {stats.active === 0 && (
+            <HintTooltip content="Dismiss">
+              <button
+                type="button"
+                onClick={onClearFinished}
+                aria-label="Dismiss"
+                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </HintTooltip>
           )}
         </div>
       </div>
@@ -190,9 +195,9 @@ export function TransferTray({
                 className="flex items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10.5px]"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-foreground" title={u.filename}>
-                    {u.filename}
-                  </div>
+                  <HintTooltip content={u.filename}>
+                    <div className="truncate text-foreground">{u.filename}</div>
+                  </HintTooltip>
                   {u.status === "error" && u.error && (
                     <div className="truncate text-[10px] text-destructive">{u.error}</div>
                   )}
@@ -218,22 +223,26 @@ export function TransferTray({
                   </span>
                   {u.status === "uploading" && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => onTogglePause(u.id)}
-                        title={paused ? "Resume" : "Pause"}
-                        className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                      >
-                        {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onCancel(u.id)}
-                        title="Cancel"
-                        className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                      <HintTooltip content={paused ? "Resume" : "Pause"}>
+                        <button
+                          type="button"
+                          onClick={() => onTogglePause(u.id)}
+                          aria-label={paused ? "Resume" : "Pause"}
+                          className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                        >
+                          {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                        </button>
+                      </HintTooltip>
+                      <HintTooltip content="Cancel">
+                        <button
+                          type="button"
+                          onClick={() => onCancel(u.id)}
+                          aria-label="Cancel"
+                          className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </HintTooltip>
                     </>
                   )}
                 </div>

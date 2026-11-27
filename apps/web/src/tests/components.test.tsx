@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError } from "@/lib/api";
 import { toFriendlyError } from "@/lib/errors";
 import { ThemeProvider } from "@/lib/theme";
@@ -20,7 +21,9 @@ describe("Kova Web Component Suite", () => {
 
     render(
       <ThemeProvider>
-        <ThemeToggle />
+        <TooltipProvider>
+          <ThemeToggle />
+        </TooltipProvider>
       </ThemeProvider>,
     );
 

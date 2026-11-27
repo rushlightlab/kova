@@ -36,6 +36,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, usersApi, type UserWithScopesDto } from "@/lib/api";
 
 const USER_FILTERS: FacetedFilterConfig[] = [
@@ -231,16 +232,21 @@ export function UsersPanel() {
                 <KeyRound strokeWidth={1.5} className="h-3 w-3" />
                 <span>Reset</span>
               </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={isSoleAdmin}
-                title={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
-                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                onClick={() => setDeleteTarget(u)}
+              <HintTooltip
+                content={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
+                wrapDisabled={isSoleAdmin}
               >
-                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={isSoleAdmin}
+                  aria-label="Delete user"
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  onClick={() => setDeleteTarget(u)}
+                >
+                  <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
             </div>
           );
         },
@@ -506,38 +512,44 @@ function CreateUserDialog({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={() => setShowPw((v) => !v)}
-                  title="Show/Hide"
-                >
-                  {showPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={() => setPassword(generateStrongPassword())}
-                  title="Generate strong password"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(
-                      `URL: ${window.location.origin}/login\nEmail: ${email}\nPassword: ${password}`,
-                    );
-                    toast.success("Copied login details");
-                  }}
-                  title="Copy login details"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                </Button>
+                <HintTooltip content={showPw ? "Hide password" : "Show password"}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => setShowPw((v) => !v)}
+                    aria-label={showPw ? "Hide password" : "Show password"}
+                  >
+                    {showPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </Button>
+                </HintTooltip>
+                <HintTooltip content="Generate strong password">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => setPassword(generateStrongPassword())}
+                    aria-label="Generate strong password"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
+                <HintTooltip content="Copy login details">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(
+                        `URL: ${window.location.origin}/login\nEmail: ${email}\nPassword: ${password}`,
+                      );
+                      toast.success("Copied login details");
+                    }}
+                    aria-label="Copy login details"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
               </div>
               <label className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
                 <Checkbox checked={mustChange} onCheckedChange={(v) => setMustChange(Boolean(v))} />

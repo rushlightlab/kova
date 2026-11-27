@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import * as XLSX from "xlsx";
 import { Maximize2, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/uploader";
 
 interface SheetData {
@@ -148,9 +149,16 @@ export default function SpreadsheetViewer({
             {active.totalRows} rows
           </span>
           {!fullscreen && onExpand && (
-            <Button variant="ghost" size="icon-xs" onClick={onExpand} title="Expand fullscreen">
-              <Maximize2 className="h-3.5 w-3.5" />
-            </Button>
+            <HintTooltip content="Expand fullscreen">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={onExpand}
+                aria-label="Expand fullscreen"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </Button>
+            </HintTooltip>
           )}
         </div>
       </div>

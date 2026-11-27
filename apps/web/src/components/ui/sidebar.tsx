@@ -129,7 +129,7 @@ function SidebarProvider({
 
   return (
     <SidebarContext.Provider value={contextValue}>
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delayDuration={600} skipDelayDuration={200}>
         <div
           data-slot="sidebar-wrapper"
           style={wrapperStyle}

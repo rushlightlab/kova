@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { HintTooltip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   ApiError,
@@ -250,14 +251,16 @@ export function BrowserSidebar({
                   <Star strokeWidth={1.5} className="h-3 w-3 shrink-0 fill-primary text-primary" />
                   <span className="truncate font-mono text-[11px]">{bm.label}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteBookmark(bm.id)}
-                  className="opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
-                  title="Unpin"
-                >
-                  <X strokeWidth={1.5} className="h-3 w-3" />
-                </button>
+                <HintTooltip content="Unpin">
+                  <button
+                    type="button"
+                    onClick={() => onDeleteBookmark(bm.id)}
+                    aria-label="Unpin"
+                    className="opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                  >
+                    <X strokeWidth={1.5} className="h-3 w-3" />
+                  </button>
+                </HintTooltip>
               </div>
             ))}
           </div>
@@ -271,31 +274,41 @@ export function BrowserSidebar({
             Buckets ({buckets.length})
           </span>
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={bucketsLoading || !activeConnection}
-              onClick={onRefreshBuckets}
-              title={bucketsLoading ? "Refreshing buckets..." : "Refresh buckets"}
-              className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+            <HintTooltip
+              content={bucketsLoading ? "Refreshing buckets..." : "Refresh buckets"}
+              wrapDisabled={bucketsLoading || !activeConnection}
             >
-              <RefreshCw
-                strokeWidth={1.5}
-                className={cn("h-3 w-3", bucketsLoading && "animate-spin")}
-              />
-            </button>
-            <button
-              type="button"
-              disabled={!canCreateBucket}
-              onClick={() => onCreateBucketOpenChange(true)}
-              title={canCreateBucket ? "Create bucket" : "This API key cannot create buckets"}
-              className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+              <button
+                type="button"
+                disabled={bucketsLoading || !activeConnection}
+                onClick={onRefreshBuckets}
+                aria-label="Refresh buckets"
+                className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              >
+                <RefreshCw
+                  strokeWidth={1.5}
+                  className={cn("h-3 w-3", bucketsLoading && "animate-spin")}
+                />
+              </button>
+            </HintTooltip>
+            <HintTooltip
+              content={canCreateBucket ? "Create bucket" : "This API key cannot create buckets"}
+              wrapDisabled={!canCreateBucket}
             >
-              {canCreateBucket ? (
-                <Plus strokeWidth={1.75} className="h-3 w-3" />
-              ) : (
-                <Lock strokeWidth={1.5} className="h-3 w-3" />
-              )}
-            </button>
+              <button
+                type="button"
+                disabled={!canCreateBucket}
+                onClick={() => onCreateBucketOpenChange(true)}
+                aria-label="Create bucket"
+                className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+              >
+                {canCreateBucket ? (
+                  <Plus strokeWidth={1.75} className="h-3 w-3" />
+                ) : (
+                  <Lock strokeWidth={1.5} className="h-3 w-3" />
+                )}
+              </button>
+            </HintTooltip>
           </div>
         </div>
 

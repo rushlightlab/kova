@@ -11,6 +11,7 @@ import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { HintTooltip } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -193,15 +194,17 @@ export function SearchPanel() {
                 )}
                 <span>Reindex</span>
               </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                title="Clear bucket index"
-                onClick={() => setClearTarget(item)}
-              >
-                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              </Button>
+              <HintTooltip content="Clear bucket index">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  aria-label="Clear bucket index"
+                  onClick={() => setClearTarget(item)}
+                >
+                  <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
             </div>
           );
         },
