@@ -75,7 +75,10 @@ export function DataTableFacetedFilter({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-48 p-0" align="start">
+      <PopoverContent
+        className="w-max min-w-48 max-w-[min(22rem,calc(100vw-2rem))] p-0"
+        align="start"
+      >
         <Command>
           <CommandInput placeholder={title} className="h-8 text-xs" />
           <CommandList>
@@ -89,11 +92,11 @@ export function DataTableFacetedFilter({
                     key={option.value}
                     value={option.label}
                     onSelect={() => toggleValue(option.value)}
-                    className="text-xs"
+                    className="pr-3 text-xs"
                   >
                     <div
                       className={cn(
-                        "mr-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-primary",
+                        "mr-1.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border border-primary",
                         isSelected
                           ? "bg-primary text-primary-foreground"
                           : "opacity-50 [&_svg]:invisible",
@@ -101,7 +104,7 @@ export function DataTableFacetedFilter({
                     >
                       <Check className="h-2.5 w-2.5" />
                     </div>
-                    <span>{option.label}</span>
+                    <span className="whitespace-nowrap">{option.label}</span>
                   </CommandItem>
                 );
               })}
