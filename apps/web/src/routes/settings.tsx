@@ -86,9 +86,7 @@ export function SettingsPage() {
       }
     >
       <div className="flex-1 overflow-auto p-4 sm:p-6">
-        <div
-          className={cn("min-w-0", tab === "profile" || tab === "search" ? "max-w-3xl" : "w-full")}
-        >
+        <div className="w-full min-w-0">
           {tab === "connections" ? (
             <ConnectionsPanel autoOpenNew={search.new === "1"} initialProvider={search.provider} />
           ) : tab === "users" ? (
