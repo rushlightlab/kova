@@ -1,0 +1,11 @@
+node_modules
+**/node_modules
+**/dist
+.git
+.env
+.env.*
+data
+*.db
+*.db-shm
+*.db-wal
+e2e

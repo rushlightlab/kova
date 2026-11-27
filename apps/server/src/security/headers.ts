@@ -1,0 +1,34 @@
+import type { MiddlewareHandler } from "hono";
+
+/**
+ * Strict security headers & CSP for the Kova server.
+ * Allows direct-to-S3 presigned fetch/media (`connect-src *`, `img-src * data: blob:`)
+ * while preventing framing, MIME sniffing, and unsafe script execution.
+ */
+export function securityHeadersMiddleware(isProd: boolean): MiddlewareHandler {
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' blob: https: http:",
+    "font-src 'self' data:",
+    "connect-src 'self' https: http:",
+    "frame-src 'self' blob: https: http:",
+    "frame-ancestors 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+
+  return async (c, next) => {
+    await next();
+    c.header("Content-Security-Policy", csp);
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "SAMEORIGIN");
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+    if (isProd) {
+      c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+  };
+}

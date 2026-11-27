@@ -1,0 +1,104 @@
+import { createHmac } from "node:crypto";
+import { passkey } from "@better-auth/passkey";
+import { betterAuth } from "better-auth";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { genericOAuth } from "better-auth/plugins";
+import { PASSWORD_MIN_LENGTH } from "@kova/shared";
+import type { KovaDb } from "../db/client";
+import * as schema from "../db/schema";
+import { isOidcEnabled, type KovaEnv } from "../env";
+
+function deriveAuthSecret(encryptionKey: string): string {
+  return createHmac("sha256", encryptionKey)
+    .update("kova:better-auth:session-secret:v1")
+    .digest("hex");
+}
+
+export function createAuth(db: KovaDb, env: KovaEnv) {
+  const baseUrl = new URL(env.KOVA_BASE_URL);
+  const isHttps = baseUrl.protocol === "https:";
+
+  const plugins = [
+    passkey({
+      rpID: baseUrl.hostname,
+      rpName: "Kova",
+      origin: env.KOVA_BASE_URL,
+    }),
+    ...(isOidcEnabled(env)
+      ? [
+          genericOAuth({
+            config: [
+              {
+                providerId: "oidc",
+                discoveryUrl: `${env.KOVA_OIDC_ISSUER!.replace(/\/+$/, "")}/.well-known/openid-configuration`,
+                clientId: env.KOVA_OIDC_CLIENT_ID!,
+                clientSecret: env.KOVA_OIDC_CLIENT_SECRET!,
+                scopes: ["openid", "profile", "email"],
+                disableImplicitSignUp: !env.KOVA_OIDC_AUTO_PROVISION,
+              },
+            ],
+          }),
+        ]
+      : []),
+  ];
+
+  const trustedOrigins = [
+    env.KOVA_BASE_URL,
+    ...(env.NODE_ENV !== "production"
+      ? [
+          "http://localhost:5173",
+          "http://127.0.0.1:5173",
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+        ]
+      : []),
+  ];
+
+  return betterAuth({
+    secret: deriveAuthSecret(env.KOVA_ENCRYPTION_KEY),
+    baseURL: env.KOVA_BASE_URL,
+    basePath: "/api/auth",
+    trustedOrigins,
+    database: drizzleAdapter(db, {
+      provider: "sqlite",
+      schema,
+    }),
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: PASSWORD_MIN_LENGTH,
+      maxPasswordLength: 128,
+      autoSignIn: true,
+    },
+    user: {
+      additionalFields: {
+        role: {
+          type: "string",
+          required: false,
+          defaultValue: "member",
+          input: false,
+        },
+        mustChangePassword: {
+          type: "boolean",
+          required: false,
+          defaultValue: false,
+          input: false,
+        },
+      },
+    },
+    session: {
+      expiresIn: 60 * 60 * 24 * 7, // 7 days
+      updateAge: 60 * 60 * 24, // refresh daily
+    },
+    advanced: {
+      useSecureCookies: isHttps,
+      defaultCookieAttributes: {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: isHttps,
+      },
+    },
+    plugins,
+  });
+}
+
+export type KovaAuth = ReturnType<typeof createAuth>;

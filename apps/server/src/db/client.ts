@@ -1,0 +1,89 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { Database } from "bun:sqlite";
+import { createClient, type Client as LibsqlClient } from "@libsql/client";
+import { drizzle as drizzleBun } from "drizzle-orm/bun-sqlite";
+import { drizzle as drizzleLibsql, type LibSQLDatabase } from "drizzle-orm/libsql";
+import type { KovaEnv } from "../env";
+import * as schema from "./schema";
+
+export type KovaDb = LibSQLDatabase<typeof schema>;
+
+export interface DatabaseHandle {
+  db: KovaDb;
+  driver: "bun-sqlite" | "libsql";
+  /** Execute raw DDL / pragma statement (used for migrations & FTS5) */
+  execRaw: (sql: string) => Promise<void>;
+  /** Lightweight health probe */
+  ping: () => Promise<boolean>;
+  /** Run WAL checkpoint (local SQLite) and close cleanly */
+  close: () => Promise<void>;
+}
+
+export function createDatabase(env: KovaEnv): DatabaseHandle {
+  if (env.KOVA_TURSO_URL) {
+    const client: LibsqlClient = createClient({
+      url: env.KOVA_TURSO_URL,
+      authToken: env.KOVA_TURSO_AUTH_TOKEN,
+    });
+    const db = drizzleLibsql(client, { schema });
+
+    return {
+      db,
+      driver: "libsql",
+      async execRaw(sql: string) {
+        await client.executeMultiple(sql);
+      },
+      async ping() {
+        try {
+          await client.execute("SELECT 1");
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      async close() {
+        client.close();
+      },
+    };
+  }
+
+  // Local SQLite via bun:sqlite
+  if (env.KOVA_DB_PATH !== ":memory:") {
+    mkdirSync(dirname(env.KOVA_DB_PATH), { recursive: true });
+  }
+
+  const sqlite = new Database(env.KOVA_DB_PATH, { create: true });
+
+  // Startup WAL & concurrency pragmas
+  sqlite.exec("PRAGMA journal_mode = WAL;");
+  sqlite.exec("PRAGMA synchronous = NORMAL;");
+  sqlite.exec("PRAGMA foreign_keys = ON;");
+  sqlite.exec("PRAGMA busy_timeout = 5000;");
+
+  const db = drizzleBun(sqlite, { schema }) as unknown as KovaDb;
+
+  return {
+    db,
+    driver: "bun-sqlite",
+    async execRaw(sql: string) {
+      sqlite.exec(sql);
+    },
+    async ping() {
+      try {
+        sqlite.query("SELECT 1").get();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async close() {
+      try {
+        sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      } catch {
+        // Ignore checkpoint error for :memory: or already-closed DB
+      }
+      sqlite.close(false);
+    },
+  };
+}

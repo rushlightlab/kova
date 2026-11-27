@@ -1,0 +1,162 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-display: "Syne", ui-sans-serif, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--primary);
+  --color-sidebar-primary-foreground: var(--primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--ring);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --background: #ffffff; /* Inset workspace sheet & modals */
+  --foreground: #1a1d1b; /* Ink */
+  --sidebar: #e6e8e6; /* Concrete outer app chrome */
+  --sidebar-foreground: #1a1d1b;
+  --sidebar-accent: rgba(26, 29, 27, 0.08);
+  --sidebar-border: rgba(26, 29, 27, 0.1);
+  --card: #ffffff;
+  --card-foreground: #1a1d1b;
+  --popover: #ffffff;
+  --popover-foreground: #1a1d1b;
+  --primary: #ff5a1f; /* Signal CTA & active accent */
+  --primary-foreground: #ffffff;
+  --secondary: #e6e8e6; /* Concrete pills & muted surfaces */
+  --secondary-foreground: #1a1d1b;
+  --muted: #f4f5f4;
+  --muted-foreground: #595e5a; /* Architectural muted text */
+  --accent: rgba(255, 90, 31, 0.1);
+  --accent-foreground: #1a1d1b;
+  --destructive: #dc2626;
+  --border: rgba(26, 29, 27, 0.1);
+  --input: rgba(26, 29, 27, 0.15);
+  --ring: #ff5a1f;
+  --radius: 0.5rem; /* Crisp architectural corners */
+}
+
+.dark {
+  --background: #181b19; /* Elevated mineral ink inset sheet */
+  --foreground: #ecefec; /* Mineral chalk */
+  --sidebar: #111312; /* Deep obsidian outer app chrome */
+  --sidebar-foreground: #ecefec;
+  --sidebar-accent: rgba(236, 239, 236, 0.08);
+  --sidebar-border: rgba(236, 239, 236, 0.1);
+  --card: #1d211f;
+  --card-foreground: #ecefec;
+  --popover: #1d211f;
+  --popover-foreground: #ecefec;
+  --primary: #ff6730; /* Signal lifted slightly for dark contrast */
+  --primary-foreground: #ffffff;
+  --secondary: #242926; /* Obsidian concrete pills */
+  --secondary-foreground: #ecefec;
+  --muted: #1f2321;
+  --muted-foreground: #969c97; /* Soft mineral muted */
+  --accent: rgba(255, 103, 48, 0.14);
+  --accent-foreground: #ecefec;
+  --destructive: #ef4444;
+  --border: rgba(236, 239, 236, 0.1);
+  --input: rgba(236, 239, 236, 0.16);
+  --ring: #ff6730;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply font-sans bg-sidebar text-foreground;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  /* Clean, theme-aware scrollbars (Chromium/Safari via ::-webkit-scrollbar, Firefox via @supports) */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--muted-foreground) 52%, transparent);
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--muted-foreground) 32%, transparent) transparent;
+    }
+  }
+}
+
+/* Circular View Transition reveal for Light <-> Dark theme switching */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* Origami Core micro-motion on hover */
+.kova-mark-group:hover .kova-facet-right {
+  transform: translate(1px, 0.75px);
+}
+.kova-mark-group:hover .kova-facet-core {
+  transform: translateY(-1px);
+}
+.kova-facet-right,
+.kova-facet-core {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kova-facet-right,
+  .kova-facet-core {
+    transition: none;
+  }
+  .kova-mark-group:hover .kova-facet-right,
+  .kova-mark-group:hover .kova-facet-core {
+    transform: none;
+  }
+}

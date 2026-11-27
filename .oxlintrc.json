@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "react-hooks", "unicorn"],
+  "ignorePatterns": ["**/dist/**", "**/node_modules/**", "**/.turbo/**", "e2e/**"],
+  "rules": {
+    "no-unused-vars": "warn",
+    "react/react-in-jsx-scope": "off",
+    "react/set-state-in-effect": "off",
+    "react/incompatible-library": "off",
+    "react/purity": "off"
+  }
+}

@@ -1,0 +1,62 @@
+import type { MiddlewareHandler } from "hono";
+import { LRUCache } from "lru-cache";
+import type { ClientIpResolver } from "./ip";
+
+export interface RateLimitOptions {
+  windowMs: number;
+  max: number;
+  keyPrefix: string;
+  ipResolver: ClientIpResolver;
+}
+
+interface BucketEntry {
+  count: number;
+  resetAt: number;
+}
+
+/**
+ * In-memory sliding/fixed window rate limiter backed by `lru-cache`.
+ * Zero Redis required.
+ */
+export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler {
+  const store = new LRUCache<string, BucketEntry>({
+    max: 10_000,
+    ttl: options.windowMs,
+  });
+
+  return async (c, next) => {
+    const peerIp = (c.env as { remoteAddress?: string } | undefined)?.remoteAddress;
+    const ip = options.ipResolver.resolve(c.req.raw.headers, peerIp);
+    const key = `${options.keyPrefix}:${ip}`;
+    const now = Date.now();
+
+    const existing = store.get(key);
+    let entry: BucketEntry;
+    if (!existing || existing.resetAt <= now) {
+      entry = { count: 1, resetAt: now + options.windowMs };
+    } else {
+      entry = { count: existing.count + 1, resetAt: existing.resetAt };
+    }
+    store.set(key, entry, { ttl: Math.max(1, entry.resetAt - now) });
+
+    const remaining = Math.max(0, options.max - entry.count);
+    c.header("X-RateLimit-Limit", String(options.max));
+    c.header("X-RateLimit-Remaining", String(remaining));
+    c.header("X-RateLimit-Reset", String(Math.ceil(entry.resetAt / 1000)));
+
+    if (entry.count > options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      c.header("Retry-After", String(retryAfterSec));
+      return c.json(
+        {
+          error: "Too many requests. Please try again shortly.",
+          code: "RATE_LIMITED",
+          retryAfterSec,
+        },
+        429,
+      );
+    }
+
+    await next();
+  };
+}

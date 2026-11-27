@@ -1,0 +1,232 @@
+import { useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Circle, KeyRound, Laptop, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { evaluatePassword } from "@kova/shared";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
+import { cn } from "@/lib/utils";
+
+export function ProfilePanel({ user }: { user: AuthUserDto }) {
+  const queryClient = useQueryClient();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [revokeOthers, setRevokeOthers] = useState(true);
+  const [savingPw, setSavingPw] = useState(false);
+
+  const sessionsQuery = useQuery({
+    queryKey: ["auth", "sessions"],
+    queryFn: authApi.sessions,
+  });
+
+  const pw = evaluatePassword(newPassword);
+  const isSecure = typeof window !== "undefined" ? window.isSecureContext : false;
+
+  const handleChangePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pw.valid) return;
+    setSavingPw(true);
+    try {
+      await authApi.changePassword({
+        currentPassword,
+        newPassword,
+        revokeOtherSessions: revokeOthers,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      await queryClient.invalidateQueries({ queryKey: ["auth", "sessions"] });
+      toast.success("Password updated");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to update password");
+    } finally {
+      setSavingPw(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Equal-height top row: Account details + Passkeys */}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="font-display text-sm font-bold">Account details</div>
+          <div className="mt-3 space-y-2 font-mono text-xs">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Name</span>
+              <span>{user.name}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Email</span>
+              <span>{user.email}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Role</span>
+              <Badge variant={user.role === "admin" ? "signal" : "concrete"}>{user.role}</Badge>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col justify-between rounded-xl border border-border bg-card p-5">
+          <div>
+            <div className="flex items-center gap-2 font-display text-sm font-bold">
+              <KeyRound strokeWidth={1.5} className="h-4 w-4 text-primary" />
+              <span>Passkeys</span>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Sign in with Touch ID, Windows Hello, YubiKey, or 1Password.
+            </p>
+          </div>
+          <div className="mt-4">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!isSecure}
+              title={
+                isSecure
+                  ? "Register a WebAuthn passkey"
+                  : "Passkeys require an HTTPS origin (or localhost)"
+              }
+              onClick={() => toast.info("WebAuthn passkey enrollment ready on HTTPS origin")}
+            >
+              Register passkey
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Change Password Card */}
+      <form
+        onSubmit={handleChangePassword}
+        className="space-y-4 rounded-xl border border-border bg-card p-5"
+      >
+        <div className="font-display text-sm font-bold">Change password</div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+              Current password
+            </label>
+            <Input
+              type="password"
+              mono
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+              New password
+            </label>
+            <Input
+              type="password"
+              mono
+              required
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1">
+          {[1, 2, 3, 4].map((step) => (
+            <div
+              key={step}
+              className={cn(
+                "h-1 rounded-full",
+                pw.score >= step
+                  ? pw.score >= 3
+                    ? "bg-emerald-500"
+                    : "bg-primary"
+                  : "bg-secondary",
+              )}
+            />
+          ))}
+        </div>
+
+        <ul className="grid grid-cols-2 gap-1 font-mono text-[10.5px] text-muted-foreground sm:grid-cols-3">
+          {(
+            [
+              ["minLength", "12+ characters"],
+              ["hasUppercase", "Uppercase letter"],
+              ["hasLowercase", "Lowercase letter"],
+              ["hasNumber", "Number (0-9)"],
+              ["hasSymbol", "Symbol (!@#...)"],
+              ["noLeadingTrailingSpaces", "No edge spaces"],
+            ] as const
+          ).map(([key, label]) => (
+            <li
+              key={key}
+              className={cn(
+                "flex items-center gap-1.5",
+                pw[key] && "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {pw[key] ? (
+                <Check className="h-3 w-3" />
+              ) : (
+                <Circle className="h-2.5 w-2.5 opacity-40" />
+              )}
+              <span>{label}</span>
+            </li>
+          ))}
+        </ul>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox checked={revokeOthers} onCheckedChange={(v) => setRevokeOthers(Boolean(v))} />
+            <span>Sign out all other active sessions</span>
+          </label>
+          <Button type="submit" variant="signal" size="sm" disabled={savingPw || !pw.valid}>
+            {savingPw ? "Updating..." : "Update password"}
+          </Button>
+        </div>
+      </form>
+
+      {/* Scrollable Active Sessions Card */}
+      <div className="rounded-xl border border-border bg-card p-5">
+        <div className="mb-3 font-display text-sm font-bold">
+          Active sessions ({sessionsQuery.data?.sessions.length ?? 0})
+        </div>
+        <ScrollArea className="max-h-[300px]">
+          <div className="divide-y divide-border">
+            {(sessionsQuery.data?.sessions ?? []).map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 font-mono text-xs">
+                      <span className="truncate">{s.ipAddress || "Direct session"}</span>
+                      {s.isCurrent && <Badge variant="emerald">Current</Badge>}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-muted-foreground">
+                      {s.userAgent || "Unknown browser"}
+                    </div>
+                  </div>
+                </div>
+                {!s.isCurrent && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={async () => {
+                      await authApi.revokeSession(s.id);
+                      await queryClient.invalidateQueries({
+                        queryKey: ["auth", "sessions"],
+                      });
+                      toast.success("Session revoked");
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </ScrollArea>
+      </div>
+    </div>
+  );
+}

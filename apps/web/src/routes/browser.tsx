@@ -1,0 +1,1654 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+} from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, Navigate } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Eye,
+  File,
+  FileArchive,
+  FileCode2,
+  FileImage,
+  FileText,
+  FileUp,
+  Film,
+  Folder,
+  FolderPlus,
+  FolderUp,
+  LayoutGrid,
+  Link2,
+  List,
+  Plus,
+  RefreshCw,
+  Search,
+  Star,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { toast } from "sonner";
+import { BrowserSidebar } from "@/components/browser/browser-sidebar";
+import { CommandPalette } from "@/components/browser/command-palette";
+import { ObjectInspector } from "@/components/browser/object-inspector";
+import { TransferTray } from "@/components/browser/transfer-tray";
+import { InlineError } from "@/components/inline-error";
+import { KovaShell } from "@/components/kova-shell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  ApiError,
+  authApi,
+  bookmarksApi,
+  bucketsApi,
+  connectionsApi,
+  objectsApi,
+  sharesApi,
+  type BookmarkDto,
+  type SearchHitDto,
+} from "@/lib/api";
+import {
+  formatBytes,
+  sendAbortMultipartBeacon,
+  uploadFileToBucket,
+  type UploadTaskState,
+} from "@/lib/uploader";
+import { cn } from "@/lib/utils";
+
+type FileCategoryFilter = "all" | "images" | "media" | "docs" | "code";
+
+function extOf(key: string): string {
+  const name = key.split("/").pop() ?? "";
+  const idx = name.lastIndexOf(".");
+  return idx === -1 ? "" : name.slice(idx + 1).toLowerCase();
+}
+
+function matchesCategory(key: string, filter: FileCategoryFilter): boolean {
+  if (filter === "all") return true;
+  const ext = extOf(key);
+  if (filter === "images") {
+    return ["png", "jpg", "jpeg", "webp", "avif", "gif", "svg", "ico", "bmp"].includes(ext);
+  }
+  if (filter === "media") {
+    return ["mp4", "webm", "mov", "mp3", "wav", "ogg", "flac", "m4a", "aac"].includes(ext);
+  }
+  if (filter === "docs") {
+    return ["pdf", "md", "mdx", "txt", "csv", "tsv", "doc", "docx"].includes(ext);
+  }
+  if (filter === "code") {
+    return [
+      "ts",
+      "tsx",
+      "js",
+      "jsx",
+      "json",
+      "jsonc",
+      "html",
+      "css",
+      "scss",
+      "yaml",
+      "yml",
+      "toml",
+      "sql",
+      "py",
+      "go",
+      "rs",
+      "sh",
+      "xml",
+    ].includes(ext);
+  }
+  return true;
+}
+
+function FileIcon({ filename }: { filename: string }) {
+  const ext = extOf(filename);
+  if (["png", "jpg", "jpeg", "webp", "avif", "gif", "svg"].includes(ext)) {
+    return <FileImage strokeWidth={1.5} className="h-4 w-4 text-primary" />;
+  }
+  if (["mp4", "webm", "mov", "mp3", "wav"].includes(ext)) {
+    return <Film strokeWidth={1.5} className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
+  }
+  if (["zip", "tar", "gz", "zst"].includes(ext)) {
+    return <FileArchive strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
+  }
+  if (["ts", "tsx", "js", "json", "yaml", "yml", "sql", "py", "go", "rs"].includes(ext)) {
+    return (
+      <FileCode2 strokeWidth={1.5} className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+    );
+  }
+  if (["pdf", "md", "txt", "csv"].includes(ext)) {
+    return <FileText strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
+  }
+  return <File strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
+}
+
+export function BrowserPage() {
+  const queryClient = useQueryClient();
+  const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
+  const [selectedBucket, setSelectedBucket] = useState<string | null>(null);
+  const [prefix, setPrefix] = useState("");
+  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
+  const [sortBy, setSortBy] = useState<"name" | "size" | "modified">("name");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [typeFilter, setTypeFilter] = useState<FileCategoryFilter>("all");
+  const [quickFilter, setQuickFilter] = useState("");
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
+  const [reindexing, setReindexing] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [createBucketOpen, setCreateBucketOpen] = useState(false);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [draggingOver, setDraggingOver] = useState(false);
+  const [uploads, setUploads] = useState<UploadTaskState[]>([]);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
+  );
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("kova:inspector-width"));
+      return Number.isFinite(saved) && saved >= 300 && saved <= 900 ? saved : 420;
+    } catch {
+      return 420;
+    }
+  });
+  const [resizingInspector, setResizingInspector] = useState(false);
+
+  const startInspectorResize = useCallback(
+    (startX: number) => {
+      setResizingInspector(true);
+      const startWidth = inspectorWidth;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let latestWidth = startWidth;
+      const updateWidth = (clientX: number) => {
+        const maxWidth = Math.max(360, Math.min(880, Math.floor(window.innerWidth * 0.65)));
+        latestWidth = Math.max(300, Math.min(maxWidth, startWidth + (startX - clientX)));
+        setInspectorWidth(latestWidth);
+      };
+      const onPointerMove = (ev: PointerEvent) => updateWidth(ev.clientX);
+      const onMouseMove = (ev: MouseEvent) => updateWidth(ev.clientX);
+      const onEnd = () => {
+        setResizingInspector(false);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("mousemove", onMouseMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("mouseup", onEnd);
+        try {
+          localStorage.setItem("kova:inspector-width", String(Math.round(latestWidth)));
+        } catch {
+          // ignore storage errors
+        }
+      };
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("mouseup", onEnd);
+    },
+    [inspectorWidth],
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const update = () => setIsDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const pausedRef = useRef<Set<string>>(new Set());
+  const cancelledRef = useRef<Set<string>>(new Set());
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const scrollParentRef = useRef<HTMLDivElement>(null);
+
+  const meQuery = useQuery({
+    queryKey: ["auth", "me"],
+    queryFn: authApi.me,
+    retry: false,
+  });
+
+  const isAuthed = Boolean(meQuery.data?.user && !meQuery.data.user.mustChangePassword);
+
+  const connectionsQuery = useQuery({
+    queryKey: ["connections"],
+    queryFn: connectionsApi.list,
+    enabled: isAuthed,
+  });
+
+  const connections = connectionsQuery.data?.connections ?? [];
+  const activeConnection =
+    connections.find((c) => c.id === selectedConnId) ?? connections[0] ?? null;
+
+  const bucketsQuery = useQuery({
+    queryKey: ["buckets", activeConnection?.id],
+    queryFn: () => bucketsApi.list(activeConnection!.id),
+    enabled: Boolean(activeConnection),
+  });
+
+  const buckets = bucketsQuery.data?.buckets ?? [];
+  const activeBucket =
+    buckets.find((b) => b.name === selectedBucket)?.name ?? buckets[0]?.name ?? null;
+
+  const objectsQuery = useQuery({
+    queryKey: ["objects", activeConnection?.id, activeBucket, prefix],
+    queryFn: () =>
+      objectsApi.list({
+        connectionId: activeConnection!.id,
+        bucket: activeBucket!,
+        prefix,
+      }),
+    enabled: Boolean(activeConnection && activeBucket),
+  });
+
+  const bookmarksQuery = useQuery({
+    queryKey: ["bookmarks"],
+    queryFn: bookmarksApi.list,
+    enabled: isAuthed,
+  });
+  const bookmarks = bookmarksQuery.data?.bookmarks ?? [];
+
+  const sharesQuery = useQuery({
+    queryKey: ["shares"],
+    queryFn: sharesApi.list,
+    enabled: isAuthed,
+  });
+
+  const sharedKeysInBucket = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeConnection || !activeBucket) return set;
+    const now = Date.now();
+    for (const s of sharesQuery.data?.shares ?? []) {
+      if (
+        s.connectionId === activeConnection.id &&
+        s.bucket === activeBucket &&
+        (!s.expiresAt || s.expiresAt > now)
+      ) {
+        set.add(s.prefix);
+      }
+    }
+    return set;
+  }, [sharesQuery.data, activeConnection, activeBucket]);
+
+  const indexStatusQuery = useQuery({
+    queryKey: ["index-status", activeConnection?.id, activeBucket],
+    queryFn: () => bucketsApi.indexStatus(activeConnection!.id, activeBucket!),
+    enabled: Boolean(activeConnection && activeBucket),
+  });
+
+  const handleReindexBucket = async () => {
+    if (!activeConnection || !activeBucket) return;
+    setReindexing(true);
+    try {
+      const res = await bucketsApi.reindex(activeConnection.id, activeBucket);
+      toast.success(`Indexed ${res.indexedCount} object(s) in ${res.durationMs}ms`);
+      await queryClient.invalidateQueries({
+        queryKey: ["index-status", activeConnection.id, activeBucket],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["objects", activeConnection.id, activeBucket],
+      });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Reindex failed");
+    } finally {
+      setReindexing(false);
+    }
+  };
+
+  // Abort any active multipart uploads if user closes tab
+  useEffect(() => {
+    const onUnload = () => {
+      for (const task of uploads) {
+        if (task.status === "uploading" && task.uploadId) {
+          sendAbortMultipartBeacon({
+            connectionId: task.connectionId,
+            bucket: task.bucket,
+            key: task.key,
+            uploadId: task.uploadId,
+          });
+        }
+      }
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [uploads]);
+
+  // Keyboard shortcuts: '/' focuses filter, Backspace goes up a folder
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "/") {
+        e.preventDefault();
+        filterInputRef.current?.focus();
+      } else if (e.key === "Backspace" && prefix) {
+        e.preventDefault();
+        const trimmed = prefix.replace(/\/$/, "");
+        const idx = trimmed.lastIndexOf("/");
+        setPrefix(idx === -1 ? "" : trimmed.slice(0, idx + 1));
+        setSelectedKeys(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [prefix]);
+
+  const rows = useMemo(() => {
+    const data = objectsQuery.data;
+    if (!data) return [];
+    const q = quickFilter.trim().toLowerCase();
+
+    const folderRows = data.prefixes
+      .filter((p) => !q || p.toLowerCase().includes(q))
+      .map((p) => {
+        const stat = data.prefixStats?.[p];
+        return {
+          kind: "folder" as const,
+          key: p,
+          name: p.slice(prefix.length).replace(/\/$/, ""),
+          size: stat ? stat.size : null,
+          itemCount: stat ? stat.count : null,
+          lastModified: stat?.lastModified ?? null,
+        };
+      });
+
+    const fileRows = data.objects
+      .filter((o) => matchesCategory(o.key, typeFilter))
+      .filter((o) => !q || o.key.toLowerCase().includes(q))
+      .map((o) => ({
+        kind: "file" as const,
+        key: o.key,
+        name: o.key.slice(prefix.length),
+        size: o.size as number | null,
+        itemCount: null as number | null,
+        lastModified: o.lastModified,
+      }));
+
+    const dir = sortDir === "asc" ? 1 : -1;
+
+    folderRows.sort((a, b) => {
+      if (sortBy === "size") return ((a.size ?? -1) - (b.size ?? -1)) * dir;
+      if (sortBy === "modified") {
+        const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
+        const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+        return (ta - tb) * dir;
+      }
+      return a.name.localeCompare(b.name) * dir;
+    });
+    fileRows.sort((a, b) => {
+      if (sortBy === "size") return ((a.size ?? 0) - (b.size ?? 0)) * dir;
+      if (sortBy === "modified") {
+        const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
+        const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+        return (ta - tb) * dir;
+      }
+      return a.name.localeCompare(b.name) * dir;
+    });
+
+    return [...folderRows, ...fileRows];
+  }, [objectsQuery.data, prefix, quickFilter, typeFilter, sortBy, sortDir]);
+
+  const toggleSort = (col: "name" | "size" | "modified") => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(col);
+      setSortDir(col === "name" ? "asc" : "desc");
+    }
+  };
+
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollParentRef.current,
+    estimateSize: () => 38,
+    overscan: 12,
+  });
+
+  const startUploads = useCallback(
+    async (files: FileList | File[] | Array<{ file: File; relativePath?: string }>) => {
+      if (!activeConnection || !activeBucket) {
+        toast.error("Select a bucket first");
+        return;
+      }
+
+      const items = Array.from(
+        files as ArrayLike<File | { file: File; relativePath?: string }>,
+      ).map((entry) => {
+        if ("file" in entry) {
+          return {
+            file: entry.file,
+            relPath: (entry.relativePath || entry.file.name).replace(/^\/+/, ""),
+          };
+        }
+        const rel =
+          (entry as File & { webkitRelativePath?: string }).webkitRelativePath || entry.name;
+        return { file: entry, relPath: rel.replace(/^\/+/, "") };
+      });
+
+      if (items.length === 0) return;
+
+      const connId = activeConnection.id;
+      const bucketName = activeBucket;
+      const proxyMode = activeConnection.proxyMode;
+      const basePrefix = prefix;
+
+      const queued = items.map(({ file, relPath }) => {
+        const key = `${basePrefix}${relPath}`;
+        const taskId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        return { file, key, taskId };
+      });
+
+      setUploads((prev) => [
+        ...prev,
+        ...queued.map(({ file, key, taskId }) => ({
+          id: taskId,
+          connectionId: connId,
+          bucket: bucketName,
+          key,
+          filename: key.slice(basePrefix.length) || file.name,
+          size: file.size,
+          loaded: 0,
+          status: "queued" as const,
+        })),
+      ]);
+
+      // Upload up to 6 files concurrently so large folders don't flood the browser
+      const CONCURRENCY = 6;
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < queued.length) {
+          const item = queued[cursor++];
+          if (!item || cancelledRef.current.has(item.taskId)) continue;
+          const { file, key, taskId } = item;
+
+          setUploads((prev) =>
+            prev.map((u) => (u.id === taskId ? { ...u, status: "uploading" } : u)),
+          );
+
+          try {
+            await uploadFileToBucket({
+              file,
+              connectionId: connId,
+              bucket: bucketName,
+              key,
+              proxyMode,
+              isPaused: () => pausedRef.current.has(taskId),
+              isCancelled: () => cancelledRef.current.has(taskId),
+              onProgress: (loaded, uploadId) => {
+                setUploads((prev) =>
+                  prev.map((u) =>
+                    u.id === taskId ? { ...u, loaded, uploadId: uploadId ?? u.uploadId } : u,
+                  ),
+                );
+              },
+            });
+            setUploads((prev) =>
+              prev.map((u) =>
+                u.id === taskId
+                  ? {
+                      ...u,
+                      status: cancelledRef.current.has(taskId) ? "cancelled" : "completed",
+                      loaded: u.size,
+                    }
+                  : u,
+              ),
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Upload failed";
+            toast.error(msg);
+            setUploads((prev) =>
+              prev.map((u) => (u.id === taskId ? { ...u, status: "error", error: msg } : u)),
+            );
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, queued.length) }, () => runWorker()),
+      );
+
+      void queryClient.invalidateQueries({
+        queryKey: ["objects", connId, bucketName, basePrefix],
+      });
+    },
+    [activeConnection, activeBucket, prefix, queryClient],
+  );
+
+  // Clipboard paste upload (e.g. screenshots)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+        void startUploads(e.clipboardData.files);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [startUploads]);
+
+  if (meQuery.isLoading) {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-sidebar font-mono text-xs text-muted-foreground">
+        Loading Kova...
+      </div>
+    );
+  }
+  if (meQuery.isError || !meQuery.data?.user) {
+    return <Navigate to="/login" replace />;
+  }
+  const user = meQuery.data.user;
+  if (user.mustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+
+  const isPinned = Boolean(
+    activeConnection &&
+    activeBucket &&
+    bookmarks.some(
+      (b) =>
+        b.connectionId === activeConnection.id && b.bucket === activeBucket && b.prefix === prefix,
+    ),
+  );
+
+  const togglePinCurrent = async () => {
+    if (!activeConnection || !activeBucket) return;
+    const existing = bookmarks.find(
+      (b) =>
+        b.connectionId === activeConnection.id && b.bucket === activeBucket && b.prefix === prefix,
+    );
+    if (existing) {
+      await bookmarksApi.remove(existing.id);
+      toast.success("Unpinned folder");
+    } else {
+      const label = prefix.replace(/\/$/, "").split("/").pop() || activeBucket;
+      await bookmarksApi.create({
+        connectionId: activeConnection.id,
+        bucket: activeBucket,
+        prefix,
+        label,
+      });
+      toast.success(`Pinned ${label}`);
+    }
+    await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
+  };
+
+  const handleCreateFolder = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeConnection || !activeBucket || !newFolderName.trim()) return;
+    try {
+      await objectsApi.createFolder({
+        connectionId: activeConnection.id,
+        bucket: activeBucket,
+        prefix: `${prefix}${newFolderName.trim().replace(/^\/+|\/+$/g, "")}/`,
+      });
+      setNewFolderOpen(false);
+      setNewFolderName("");
+      toast.success("Folder created");
+      await queryClient.invalidateQueries({
+        queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+      });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to create folder");
+    }
+  };
+
+  const handleDownloadFile = async (key: string) => {
+    if (!activeConnection || !activeBucket) return;
+    try {
+      if (activeConnection.proxyMode) {
+        const qs = new URLSearchParams({
+          connectionId: activeConnection.id,
+          bucket: activeBucket,
+          key,
+          download: "1",
+        });
+        window.open(`/api/objects/proxy?${qs.toString()}`, "_blank");
+        return;
+      }
+      const { url } = await objectsApi.presignGet({
+        connectionId: activeConnection.id,
+        bucket: activeBucket,
+        key,
+        download: true,
+      });
+      window.open(url, "_blank");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Download failed");
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (!activeConnection || !activeBucket || selectedKeys.size === 0) return;
+    const keys: string[] = [];
+    const prefixes: string[] = [];
+    for (const k of selectedKeys) {
+      if (k.endsWith("/")) prefixes.push(k);
+      else keys.push(k);
+    }
+    try {
+      const res = await objectsApi.remove({
+        connectionId: activeConnection.id,
+        bucket: activeBucket,
+        keys,
+        prefixes,
+      });
+      toast.success(`Deleted ${res.deleted} item(s)`);
+      setSelectedKeys(new Set());
+      await queryClient.invalidateQueries({
+        queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+      });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Delete failed");
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    if (!activeConnection || !activeBucket) return;
+    const fileKeys = [...selectedKeys].filter((k) => !k.endsWith("/"));
+    if (fileKeys.length === 0) {
+      toast.error("Select at least one file to download as ZIP");
+      return;
+    }
+    try {
+      const res = await fetch("/api/objects/zip", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          connectionId: activeConnection.id,
+          bucket: activeBucket,
+          keys: fileKeys,
+          filename: `${activeBucket}-selection.zip`,
+        }),
+      });
+      if (!res.ok) throw new Error("ZIP download failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeBucket}-selection.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "ZIP download failed");
+    }
+  };
+
+  const handleJumpBookmark = (bm: BookmarkDto) => {
+    setSelectedConnId(bm.connectionId);
+    setSelectedBucket(bm.bucket);
+    setPrefix(bm.prefix);
+    setSelectedKeys(new Set());
+  };
+
+  const handleJumpSearchHit = (hit: SearchHitDto) => {
+    setSelectedConnId(hit.connectionId);
+    setSelectedBucket(hit.bucket);
+    const idx = hit.key.lastIndexOf("/");
+    setPrefix(idx === -1 ? "" : hit.key.slice(0, idx + 1));
+    setSelectedKeys(new Set([hit.key]));
+  };
+
+  const onDragOver = (e: DragEvent) => {
+    e.preventDefault();
+    setDraggingOver(true);
+  };
+  const onDrop = async (e: DragEvent) => {
+    e.preventDefault();
+    setDraggingOver(false);
+
+    const items = e.dataTransfer.items;
+    if (items && items.length > 0 && typeof items[0]?.webkitGetAsEntry === "function") {
+      const entries: FileSystemEntry[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const entry = items[i]?.webkitGetAsEntry();
+        if (entry) entries.push(entry);
+      }
+      if (entries.length > 0) {
+        const collected: Array<{ file: File; relativePath: string }> = [];
+        const walk = async (entry: FileSystemEntry, parentPath: string) => {
+          if (entry.isFile) {
+            const file = await new Promise<File>((resolve, reject) =>
+              (entry as FileSystemFileEntry).file(resolve, reject),
+            );
+            collected.push({
+              file,
+              relativePath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
+            });
+          } else if (entry.isDirectory) {
+            const reader = (entry as FileSystemDirectoryEntry).createReader();
+            const dirPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+            while (true) {
+              const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+                reader.readEntries(resolve, reject),
+              );
+              if (batch.length === 0) break;
+              for (const child of batch) {
+                await walk(child, dirPath);
+              }
+            }
+          }
+        };
+        for (const entry of entries) {
+          await walk(entry, "");
+        }
+        if (collected.length > 0) {
+          void startUploads(collected);
+          return;
+        }
+      }
+    }
+
+    if (e.dataTransfer.files.length > 0) {
+      void startUploads(e.dataTransfer.files);
+    }
+  };
+
+  const breadcrumbs = prefix.split("/").filter(Boolean);
+
+  return (
+    <KovaShell
+      user={user}
+      mode="browser"
+      sidebarContent={
+        <BrowserSidebar
+          user={user}
+          connections={connections}
+          activeConnection={activeConnection}
+          onSelectConnection={(id) => {
+            setSelectedConnId(id);
+            setSelectedBucket(null);
+            setPrefix("");
+            setSelectedKeys(new Set());
+          }}
+          buckets={buckets}
+          bucketsLoading={bucketsQuery.isFetching}
+          activeBucket={activeBucket}
+          onSelectBucket={(b) => {
+            setSelectedBucket(b);
+            setPrefix("");
+            setSelectedKeys(new Set());
+          }}
+          onRefreshBuckets={() => {
+            if (activeConnection) {
+              void queryClient.fetchQuery({
+                queryKey: ["buckets", activeConnection.id],
+                queryFn: () => bucketsApi.list(activeConnection.id, true),
+              });
+            }
+          }}
+          bookmarks={bookmarks}
+          onJumpBookmark={handleJumpBookmark}
+          onDeleteBookmark={async (id) => {
+            await bookmarksApi.remove(id);
+            await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
+          }}
+          createBucketOpen={createBucketOpen}
+          onCreateBucketOpenChange={setCreateBucketOpen}
+        />
+      }
+      headerContent={
+        <>
+          {/* Breadcrumbs + Pin star */}
+          <div className="flex min-w-0 items-center gap-1 font-mono text-xs">
+            {activeBucket ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrefix("");
+                    setSelectedKeys(new Set());
+                  }}
+                  className="truncate font-medium text-foreground hover:text-primary"
+                >
+                  {activeBucket}
+                </button>
+                {breadcrumbs.map((seg, idx) => {
+                  const target = `${breadcrumbs.slice(0, idx + 1).join("/")}/`;
+                  return (
+                    <span key={target} className="flex items-center gap-1">
+                      <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrefix(target);
+                          setSelectedKeys(new Set());
+                        }}
+                        className="truncate text-muted-foreground hover:text-foreground"
+                      >
+                        {seg}
+                      </button>
+                    </span>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => void togglePinCurrent()}
+                  title={isPinned ? "Unpin folder" : "Pin folder"}
+                  className="ml-1 rounded p-1 text-muted-foreground transition-transform active:scale-125 hover:text-primary"
+                >
+                  <Star
+                    strokeWidth={1.5}
+                    className={cn("h-3.5 w-3.5", isPinned && "fill-primary text-primary")}
+                  />
+                </button>
+              </>
+            ) : (
+              <span className="text-muted-foreground">Workspace</span>
+            )}
+          </div>
+
+          {/* Right uniform h-8 controls */}
+          <div className="flex items-center gap-1.5">
+            <Button variant="outline" size="toolbar" type="button" onClick={() => setCmdOpen(true)}>
+              <Search strokeWidth={1.5} className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="rounded bg-secondary px-1 py-0.5 text-[9.5px]">⌘K</kbd>
+            </Button>
+
+            <ToggleGroup
+              type="single"
+              value={viewMode}
+              onValueChange={(v) => {
+                if (v === "list" || v === "grid") setViewMode(v);
+              }}
+              className="h-8 rounded-md border border-input bg-background p-0.5"
+            >
+              <ToggleGroupItem
+                value="list"
+                aria-label="List view"
+                className="h-7 w-7 p-0 data-[state=on]:bg-foreground data-[state=on]:text-background"
+              >
+                <List strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="grid"
+                aria-label="Grid view"
+                className="h-7 w-7 p-0 data-[state=on]:bg-foreground data-[state=on]:text-background"
+              >
+                <LayoutGrid strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </ToggleGroupItem>
+            </ToggleGroup>
+
+            <Button
+              variant={inspectedKey ? "ink" : "outline"}
+              size="icon-sm"
+              type="button"
+              title={inspectedKey ? "Close inspector" : "Open file inspector & preview"}
+              aria-label={inspectedKey ? "Close inspector" : "Open file inspector & preview"}
+              onClick={() => {
+                if (inspectedKey) {
+                  setInspectedKey(null);
+                } else {
+                  const firstFile = rows.find((r) => r.kind === "file");
+                  if (firstFile) setInspectedKey(firstFile.key);
+                }
+              }}
+            >
+              <Eye strokeWidth={1.5} className="h-3.5 w-3.5" />
+            </Button>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="signal" size="sm" type="button" disabled={!activeBucket}>
+                  <Upload strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  <span>Upload</span>
+                  <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-80" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>Upload files</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => folderInputRef.current?.click()}>
+                  <FolderUp className="h-3.5 w-3.5" />
+                  <span>Upload folder</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void startUploads(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void startUploads(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+          </div>
+        </>
+      }
+    >
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+          onDragOver={onDragOver}
+          onDragLeave={() => setDraggingOver(false)}
+          onDrop={onDrop}
+        >
+          {/* Full-sheet drag-and-drop halo */}
+          {draggingOver && activeBucket && (
+            <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
+              <div className="rounded-lg bg-foreground px-4 py-2 font-mono text-xs text-background">
+                Drop files or folders to upload into {activeBucket}/{prefix}
+              </div>
+            </div>
+          )}
+
+          {connectionsQuery.isLoading ||
+          (connections.length > 0 && bucketsQuery.isLoading && !activeBucket) ? (
+            <div className="flex flex-1 flex-col">
+              <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-4 w-4 rounded" />
+                  <Skeleton className="h-7 w-44 rounded-md" />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Skeleton className="hidden h-7 w-24 rounded-md xl:block" />
+                  <Skeleton className="hidden h-7 w-52 rounded-md md:block" />
+                  <Skeleton className="h-7 w-20 rounded-md" />
+                </div>
+              </div>
+              <div className="divide-y divide-border/60">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="flex h-[38px] items-center gap-3 px-3.5">
+                    <Skeleton className="h-4 w-4 rounded" />
+                    <Skeleton className="h-4 w-4 rounded" />
+                    <Skeleton className="h-3.5 flex-1 max-w-[260px]" />
+                    <Skeleton className="ml-auto h-3 w-14" />
+                    <Skeleton className="hidden h-3 w-20 sm:block" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : connectionsQuery.isError ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <InlineError
+                error={connectionsQuery.error}
+                fallback="Could not load storage connections."
+                onRetry={() => void connectionsQuery.refetch()}
+                className="w-full max-w-lg"
+              />
+            </div>
+          ) : connections.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              {user.role === "admin" ? (
+                <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6">
+                  <h2 className="font-display text-lg font-bold tracking-tight">
+                    Connect your first bucket
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Add an S3-compatible storage account to browse, preview, and share objects.
+                  </p>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { label: "Cloudflare R2", provider: "cloudflare-r2" },
+                        { label: "AWS S3", provider: "aws-s3" },
+                        { label: "MinIO / Garage", provider: "minio" },
+                        { label: "Backblaze B2", provider: "backblaze-b2" },
+                      ] as const
+                    ).map(({ label, provider }) => (
+                      <Link
+                        key={provider}
+                        to="/settings/$tab"
+                        params={{ tab: "connections" }}
+                        search={{ new: "1", provider }}
+                        className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5 font-mono text-xs transition-colors hover:border-primary hover:bg-accent"
+                      >
+                        <span>{label}</span>
+                        <Plus strokeWidth={1.5} className="h-3.5 w-3.5 text-primary" />
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="max-w-sm text-center">
+                  <h2 className="font-display text-base font-bold">No buckets assigned yet</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Ask your Kova administrator to grant access to a storage connection or bucket.
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : bucketsQuery.isError ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <InlineError
+                error={bucketsQuery.error}
+                fallback="Could not load buckets for this connection."
+                onRetry={() => void bucketsQuery.refetch()}
+                className="w-full max-w-lg"
+              />
+            </div>
+          ) : !activeBucket ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 text-center">
+                <Folder strokeWidth={1.5} className="mx-auto h-7 w-7 text-primary" />
+                <h2 className="mt-3 font-display text-base font-bold tracking-tight">
+                  {bucketsQuery.isLoading
+                    ? "Checking buckets..."
+                    : `No buckets in ${activeConnection?.name ?? "this connection"} yet`}
+                </h2>
+                {!bucketsQuery.isLoading && (
+                  <>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {activeConnection?.capabilities?.scopedKey
+                        ? "This API key is bucket-scoped and cannot list buckets automatically. Edit the connection to add your allowed bucket name(s)."
+                        : "Create your first bucket to start uploading, previewing, and sharing files."}
+                    </p>
+                    <div className="mt-4 flex justify-center gap-2">
+                      {activeConnection?.capabilities?.scopedKey ||
+                      activeConnection?.capabilities?.createBuckets === "no" ? (
+                        <Link to="/settings/$tab" params={{ tab: "connections" }}>
+                          <Button variant="signal" size="sm" type="button">
+                            Edit connection
+                          </Button>
+                        </Link>
+                      ) : (
+                        <Button
+                          variant="signal"
+                          size="sm"
+                          type="button"
+                          onClick={() => setCreateBucketOpen(true)}
+                        >
+                          <Plus strokeWidth={1.75} className="h-3.5 w-3.5" />
+                          <span>Create your first bucket</span>
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* h-11 File Toolbar */}
+              <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    aria-label="Select all items"
+                    checked={rows.length > 0 && selectedKeys.size === rows.length}
+                    onCheckedChange={(checked) => {
+                      if (checked) {
+                        setSelectedKeys(new Set(rows.map((r) => r.key)));
+                      } else {
+                        setSelectedKeys(new Set());
+                      }
+                    }}
+                  />
+                  {selectedKeys.size > 0 ? (
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="signal" className="h-7 px-2">
+                        {selectedKeys.size} selected
+                      </Badge>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="h-7 px-2.5"
+                        onClick={() => void handleDownloadZip()}
+                      >
+                        <Download strokeWidth={1.5} className="h-3 w-3" />
+                        <span>ZIP</span>
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        size="xs"
+                        className="h-7 px-2.5"
+                        onClick={() => void handleDeleteSelected()}
+                      >
+                        <Trash2 strokeWidth={1.5} className="h-3 w-3" />
+                        <span>Delete</span>
+                      </Button>
+                    </div>
+                  ) : (
+                    <Input
+                      ref={filterInputRef}
+                      mono
+                      value={quickFilter}
+                      onChange={(e) => setQuickFilter(e.target.value)}
+                      placeholder="Filter prefix (/)"
+                      className="h-7 w-44 text-[11px]"
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {activeBucket && (
+                    <button
+                      type="button"
+                      disabled={reindexing}
+                      onClick={() => void handleReindexBucket()}
+                      title="Index bucket into local SQLite FTS5 for instant ⌘K search"
+                      className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground xl:flex"
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          (indexStatusQuery.data?.indexedCount ?? 0) > 0
+                            ? "bg-emerald-500"
+                            : "bg-muted-foreground/40",
+                        )}
+                      />
+                      <span>
+                        {reindexing
+                          ? "Indexing..."
+                          : (indexStatusQuery.data?.indexedCount ?? 0) > 0
+                            ? `${indexStatusQuery.data!.indexedCount} indexed`
+                            : "Index search"}
+                      </span>
+                      <RefreshCw
+                        strokeWidth={1.5}
+                        className={cn("h-2.5 w-2.5", reindexing && "animate-spin")}
+                      />
+                    </button>
+                  )}
+                  <div className="hidden h-7 items-center gap-0.5 rounded-md border border-input bg-background p-0.5 md:flex">
+                    {(["all", "images", "media", "docs", "code"] as const).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setTypeFilter(cat)}
+                        className={cn(
+                          "flex h-full items-center rounded px-2 font-mono text-[10px] capitalize transition-colors",
+                          typeFilter === cat
+                            ? "bg-foreground text-background"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="h-7 px-2.5"
+                    disabled={!activeBucket}
+                    onClick={() => setNewFolderOpen(true)}
+                  >
+                    <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Folder</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className="h-7 w-7"
+                    onClick={() =>
+                      void queryClient.invalidateQueries({
+                        queryKey: ["objects", activeConnection?.id, activeBucket, prefix],
+                      })
+                    }
+                    title="Refresh"
+                  >
+                    <RefreshCw
+                      strokeWidth={1.5}
+                      className={cn("h-3.5 w-3.5", objectsQuery.isFetching && "animate-spin")}
+                    />
+                  </Button>
+                </div>
+              </div>
+
+              {/* List View Column Headers */}
+              {viewMode === "list" && !objectsQuery.isError && rows.length > 0 && (
+                <div className="flex shrink-0 items-center gap-3 border-b border-border bg-muted/35 px-3.5 py-1.5 font-mono text-[10px] font-medium tracking-wider text-muted-foreground uppercase select-none">
+                  <div className="w-4 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("name")}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left transition-colors hover:text-foreground"
+                  >
+                    <span>Name</span>
+                    {sortBy === "name" &&
+                      (sortDir === "asc" ? (
+                        <ArrowUp className="h-3 w-3 text-foreground" />
+                      ) : (
+                        <ArrowDown className="h-3 w-3 text-foreground" />
+                      ))}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("size")}
+                    className="flex w-20 items-center justify-end gap-1 text-right transition-colors hover:text-foreground"
+                  >
+                    {sortBy === "size" &&
+                      (sortDir === "asc" ? (
+                        <ArrowUp className="h-3 w-3 text-foreground" />
+                      ) : (
+                        <ArrowDown className="h-3 w-3 text-foreground" />
+                      ))}
+                    <span>Size</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("modified")}
+                    className="hidden w-32 items-center justify-end gap-1 text-right transition-colors hover:text-foreground sm:flex"
+                  >
+                    {sortBy === "modified" &&
+                      (sortDir === "asc" ? (
+                        <ArrowUp className="h-3 w-3 text-foreground" />
+                      ) : (
+                        <ArrowDown className="h-3 w-3 text-foreground" />
+                      ))}
+                    <span>Modified</span>
+                  </button>
+                  <div className="w-8 shrink-0" />
+                </div>
+              )}
+
+              {/* Virtualized List or Grid Pane */}
+              <div ref={scrollParentRef} className="min-h-0 flex-1 overflow-auto">
+                {objectsQuery.isError ? (
+                  <div className="flex h-full items-center justify-center p-6">
+                    <InlineError
+                      error={objectsQuery.error}
+                      fallback="Could not load objects in this bucket."
+                      onRetry={() => void objectsQuery.refetch()}
+                      className="w-full max-w-lg"
+                    />
+                  </div>
+                ) : objectsQuery.isLoading && rows.length === 0 ? (
+                  viewMode === "list" ? (
+                    <div className="divide-y divide-border/60">
+                      {Array.from({ length: 8 }).map((_, i) => (
+                        <div key={i} className="flex h-[38px] items-center gap-3 px-3.5">
+                          <Skeleton className="h-4 w-4 rounded" />
+                          <Skeleton className="h-4 w-4 rounded" />
+                          <Skeleton
+                            className="h-3.5"
+                            style={{ width: `${140 + ((i * 37) % 160)}px` }}
+                          />
+                          <Skeleton className="ml-auto h-3 w-14" />
+                          <Skeleton className="hidden h-3 w-20 sm:block" />
+                          <div className="w-8 shrink-0" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid content-start auto-rows-max grid-cols-2 gap-2.5 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                      {Array.from({ length: 10 }).map((_, i) => (
+                        <div
+                          key={i}
+                          className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3"
+                        >
+                          <Skeleton className="h-5 w-5 rounded" />
+                          <Skeleton className="h-3.5 w-3/4" />
+                          <Skeleton className="h-3 w-1/2" />
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : rows.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+                    <Upload strokeWidth={1.5} className="h-7 w-7 text-muted-foreground/60" />
+                    <div className="mt-2 font-mono text-xs text-muted-foreground">
+                      Drop files or folders here, or click Upload
+                    </div>
+                  </div>
+                ) : viewMode === "list" ? (
+                  <div
+                    style={{
+                      height: `${rowVirtualizer.getTotalSize()}px`,
+                      position: "relative",
+                      width: "100%",
+                    }}
+                  >
+                    {rowVirtualizer.getVirtualItems().map((vRow) => {
+                      const item = rows[vRow.index]!;
+                      const checked = selectedKeys.has(item.key);
+                      return (
+                        <div
+                          key={item.key}
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            width: "100%",
+                            height: `${vRow.size}px`,
+                            transform: `translateY(${vRow.start}px)`,
+                          }}
+                          className={cn(
+                            "flex items-center gap-3 border-b border-border/60 px-3.5 text-xs hover:bg-muted/60",
+                            checked && "bg-primary/5",
+                          )}
+                        >
+                          <Checkbox
+                            aria-label={`Select ${item.name}`}
+                            checked={checked}
+                            onCheckedChange={(v) => {
+                              const next = new Set(selectedKeys);
+                              if (v) next.add(item.key);
+                              else next.delete(item.key);
+                              setSelectedKeys(next);
+                            }}
+                          />
+                          {item.kind === "folder" ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPrefix(item.key);
+                                setSelectedKeys(new Set());
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left font-mono text-xs font-medium text-foreground hover:text-primary"
+                            >
+                              <Folder strokeWidth={1.5} className="h-4 w-4 shrink-0 text-primary" />
+                              <span className="truncate">{item.name}/</span>
+                              {item.itemCount !== null && (
+                                <span className="shrink-0 font-mono text-[10px] font-normal text-muted-foreground">
+                                  {item.itemCount} {item.itemCount === 1 ? "item" : "items"}
+                                </span>
+                              )}
+                              {sharedKeysInBucket.has(item.key) && (
+                                <Badge variant="signal" className="shrink-0">
+                                  <Link2 className="h-2.5 w-2.5" />
+                                  Shared
+                                </Badge>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setInspectedKey(item.key)}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left font-mono text-xs hover:text-primary"
+                            >
+                              <FileIcon filename={item.name} />
+                              <span className="truncate">{item.name}</span>
+                              {sharedKeysInBucket.has(item.key) && (
+                                <Badge variant="signal" className="shrink-0">
+                                  <Link2 className="h-2.5 w-2.5" />
+                                  Shared
+                                </Badge>
+                              )}
+                            </button>
+                          )}
+                          <div className="w-20 text-right font-mono text-[11px] text-muted-foreground">
+                            {item.size !== null ? formatBytes(item.size) : "—"}
+                          </div>
+                          <div className="hidden w-32 text-right font-mono text-[10.5px] text-muted-foreground sm:block">
+                            {item.lastModified
+                              ? new Date(item.lastModified).toLocaleDateString()
+                              : "—"}
+                          </div>
+                          <div className="w-8 text-right">
+                            {item.kind === "file" && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadFile(item.key)}
+                                title="Download"
+                                className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                              >
+                                <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="grid content-start auto-rows-max grid-cols-2 gap-2.5 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                    {rows.map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          if (item.kind === "folder") {
+                            setPrefix(item.key);
+                            setSelectedKeys(new Set());
+                          } else {
+                            setInspectedKey(item.key);
+                          }
+                        }}
+                        className="flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-primary/60 hover:bg-muted/40"
+                      >
+                        {item.kind === "folder" ? (
+                          <Folder strokeWidth={1.5} className="h-5 w-5 text-primary" />
+                        ) : (
+                          <FileIcon filename={item.name} />
+                        )}
+                        <div className="w-full truncate font-mono text-[11px] font-medium">
+                          {item.name}
+                        </div>
+                        <div className="flex w-full items-center justify-between gap-1 font-mono text-[10px] text-muted-foreground">
+                          <span>
+                            {item.kind === "folder"
+                              ? item.itemCount !== null && item.size !== null
+                                ? `${item.itemCount} ${item.itemCount === 1 ? "item" : "items"} · ${formatBytes(item.size)}`
+                                : "Folder"
+                              : formatBytes(item.size ?? 0)}
+                          </span>
+                          {sharedKeysInBucket.has(item.key) && (
+                            <Badge variant="signal">
+                              <Link2 className="h-2.5 w-2.5" />
+                              Shared
+                            </Badge>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Floating Bottom-Right Transfer Card */}
+              <TransferTray
+                uploads={uploads}
+                isPaused={(id) => pausedRef.current.has(id)}
+                onTogglePause={(id) => {
+                  if (pausedRef.current.has(id)) {
+                    pausedRef.current.delete(id);
+                  } else {
+                    pausedRef.current.add(id);
+                  }
+                  setUploads((prev) => [...prev]);
+                }}
+                onCancel={(id) => {
+                  cancelledRef.current.add(id);
+                }}
+                onClearFinished={() =>
+                  setUploads((prev) =>
+                    prev.filter((u) => u.status === "uploading" || u.status === "queued"),
+                  )
+                }
+              />
+            </>
+          )}
+        </div>
+
+        {/* Desktop Side-by-Side Resizable Inspector (no backdrop!) + Mobile Sheet */}
+        {inspectedKey && activeConnection && activeBucket && isDesktop && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize inspector panel"
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                startInspectorResize(e.clientX);
+              }}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                startInspectorResize(e.clientX);
+              }}
+              onDoubleClick={() => {
+                setInspectorWidth(420);
+                try {
+                  localStorage.setItem("kova:inspector-width", "420");
+                } catch {
+                  // ignore
+                }
+              }}
+              className={cn(
+                "group relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
+                resizingInspector && "bg-primary/30",
+              )}
+            >
+              <div
+                className={cn(
+                  "h-8 w-0.5 rounded-full bg-border transition-colors group-hover:bg-primary",
+                  resizingInspector && "bg-primary",
+                )}
+              />
+            </div>
+            <aside
+              style={{ width: `${inspectorWidth}px` }}
+              className={cn(
+                "relative h-full shrink-0 overflow-hidden bg-background",
+                resizingInspector && "pointer-events-none select-none",
+              )}
+            >
+              <ObjectInspector
+                connection={activeConnection}
+                bucket={activeBucket}
+                objectKey={inspectedKey}
+                onClose={() => setInspectedKey(null)}
+                onDownload={(k) => void handleDownloadFile(k)}
+                onDeleted={() => {
+                  setInspectedKey(null);
+                  void queryClient.invalidateQueries({
+                    queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                  });
+                }}
+                onRenamed={(newKey) => {
+                  setInspectedKey(newKey);
+                  void queryClient.invalidateQueries({
+                    queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                  });
+                }}
+              />
+            </aside>
+          </>
+        )}
+      </div>
+
+      {inspectedKey && activeConnection && activeBucket && !isDesktop && (
+        <Sheet
+          open={Boolean(inspectedKey)}
+          onOpenChange={(o) => {
+            if (!o) setInspectedKey(null);
+          }}
+        >
+          <SheetContent side="right" className="w-full p-0 sm:max-w-md">
+            <ObjectInspector
+              connection={activeConnection}
+              bucket={activeBucket}
+              objectKey={inspectedKey}
+              onClose={() => setInspectedKey(null)}
+              onDownload={(k) => void handleDownloadFile(k)}
+              onDeleted={() => {
+                setInspectedKey(null);
+                void queryClient.invalidateQueries({
+                  queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                });
+              }}
+              onRenamed={(newKey) => {
+                setInspectedKey(newKey);
+                void queryClient.invalidateQueries({
+                  queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                });
+              }}
+            />
+          </SheetContent>
+        </Sheet>
+      )}
+
+      {/* New Folder Dialog */}
+      <Dialog open={newFolderOpen} onOpenChange={setNewFolderOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="font-display text-base font-bold">New folder</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateFolder}>
+            <div className="p-5">
+              <Input
+                mono
+                required
+                autoFocus
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="folder-name"
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setNewFolderOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="signal" size="sm">
+                Create folder
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <CommandPalette
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        user={user}
+        connections={connections}
+        bookmarks={bookmarks}
+        onSelectConnection={(id) => {
+          setSelectedConnId(id);
+          setSelectedBucket(null);
+          setPrefix("");
+        }}
+        onJumpBookmark={handleJumpBookmark}
+        onJumpSearchHit={handleJumpSearchHit}
+        onTriggerUpload={() => fileInputRef.current?.click()}
+      />
+    </KovaShell>
+  );
+}

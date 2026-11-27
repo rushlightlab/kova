@@ -1,0 +1,32 @@
+{
+  "name": "kova",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:server": "turbo run dev --filter=@kova/server",
+    "dev:web": "turbo run dev --filter=@kova/web",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "db:generate": "bun run --filter '@kova/server' db:generate",
+    "cli:reencrypt": "bun run --filter '@kova/server' cli:reencrypt"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "turbo": "^2.11.13",
+    "typescript": "^7.0.2"
+  },
+  "packageManager": "bun@1.4.5"
+}

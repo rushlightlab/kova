@@ -1,0 +1,611 @@
+import { useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Shield,
+  Trash2,
+  UserPlus,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  detectPermissionPreset,
+  PERMISSION_PRESETS,
+  SCOPE_PERMISSIONS,
+  type AccountRole,
+  type ScopePermission,
+} from "@kova/shared";
+import { InlineError } from "@/components/inline-error";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { ApiError, connectionsApi, usersApi, type UserWithScopesDto } from "@/lib/api";
+
+function generateStrongPassword(): string {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghijkmnopqrstuvwxyz";
+  const digits = "23456789";
+  const symbols = "!@#$%^&*-_";
+  const all = upper + lower + digits + symbols;
+  const pick = (chars: string) => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return chars[arr[0]! % chars.length]!;
+  };
+  const base = [
+    pick(upper),
+    pick(lower),
+    pick(digits),
+    pick(symbols),
+    ...Array.from({ length: 12 }, () => pick(all)),
+  ];
+  return base.sort(() => Math.random() - 0.5).join("");
+}
+
+export function UsersPanel() {
+  const queryClient = useQueryClient();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [resetTarget, setResetTarget] = useState<UserWithScopesDto | null>(null);
+
+  const usersQuery = useQuery({
+    queryKey: ["users"],
+    queryFn: usersApi.list,
+  });
+  const connsQuery = useQuery({
+    queryKey: ["connections"],
+    queryFn: connectionsApi.list,
+  });
+
+  const users = usersQuery.data?.users ?? [];
+  const adminCount = usersQuery.data?.adminCount ?? 1;
+  const connections = connsQuery.data?.connections ?? [];
+
+  const handleDelete = async (u: UserWithScopesDto) => {
+    try {
+      await usersApi.remove(u.id);
+      await queryClient.invalidateQueries({ queryKey: ["users"] });
+      toast.success(`Deleted ${u.email}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Delete failed");
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="font-display text-base font-bold tracking-tight">Users &amp; access</h2>
+          <p className="text-xs text-muted-foreground">
+            Admins manage the entire instance. Members start with zero access and receive explicit
+            per-bucket/prefix scope rules.
+          </p>
+        </div>
+        <Button variant="signal" size="sm" onClick={() => setCreateOpen(true)}>
+          <UserPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
+          <span>Add user</span>
+        </Button>
+      </div>
+
+      {/* 2 Account Type summary cards */}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="flex items-center gap-2">
+            <Shield strokeWidth={1.5} className="h-4 w-4 text-primary" />
+            <span className="font-display text-sm font-bold">Admin</span>
+            <Badge variant="signal">{adminCount}</Badge>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Full control over connections, users, audit policy, and all buckets. Last-Admin lock
+            prevents accidental lockout.
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="flex items-center gap-2">
+            <span className="font-display text-sm font-bold">Member</span>
+            <Badge variant="concrete">{users.length - adminCount}</Badge>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Scoped per connection, bucket, and prefix using Viewer, Editor, Manager, or Custom
+            permission rules.
+          </p>
+        </div>
+      </div>
+
+      {usersQuery.isError && (
+        <InlineError
+          error={usersQuery.error}
+          fallback="Could not load users."
+          onRetry={() => void usersQuery.refetch()}
+        />
+      )}
+
+      {/* Users list */}
+      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+        {usersQuery.isLoading
+          ? Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="flex items-center justify-between gap-3 px-4 py-3.5">
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-3.5 w-40" />
+                    <Skeleton className="h-5 w-14 rounded-full" />
+                  </div>
+                  <Skeleton className="h-3 w-48" />
+                </div>
+                <Skeleton className="h-8 w-16 rounded-md" />
+              </div>
+            ))
+          : users.map((u) => {
+              const isSoleAdmin = u.role === "admin" && adminCount <= 1;
+              return (
+                <div
+                  key={u.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium">{u.name}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground">{u.email}</span>
+                      <Badge variant={u.role === "admin" ? "signal" : "concrete"}>{u.role}</Badge>
+                      {u.mustChangePassword && <Badge variant="amber">Reset required</Badge>}
+                    </div>
+                    {u.role === "member" && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {u.scopes.length === 0 ? (
+                          <span className="font-mono text-[10.5px] text-muted-foreground">
+                            No scopes assigned
+                          </span>
+                        ) : (
+                          u.scopes.map((s) => (
+                            <Badge key={s.id} variant="concrete">
+                              {s.bucket ?? "*"}
+                              {s.prefix ? `/${s.prefix}` : ""} · {s.preset}
+                            </Badge>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <Button variant="outline" size="toolbar" onClick={() => setResetTarget(u)}>
+                      <KeyRound strokeWidth={1.5} className="h-3.5 w-3.5" />
+                      <span>Reset password</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={isSoleAdmin}
+                      title={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() => void handleDelete(u)}
+                    >
+                      <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+      </div>
+
+      <CreateUserDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        connections={connections}
+        onCreated={async () => {
+          await queryClient.invalidateQueries({ queryKey: ["users"] });
+        }}
+      />
+
+      {resetTarget && (
+        <ResetPasswordDialog user={resetTarget} onClose={() => setResetTarget(null)} />
+      )}
+    </div>
+  );
+}
+
+function CreateUserDialog({
+  open,
+  onOpenChange,
+  connections,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  connections: Array<{ id: string; name: string }>;
+  onCreated: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<AccountRole>("member");
+  const [password, setPassword] = useState(() => generateStrongPassword());
+  const [showPw, setShowPw] = useState(true);
+  const [mustChange, setMustChange] = useState(true);
+  const [scopes, setScopes] = useState<
+    Array<{
+      connectionId: string;
+      bucket: string;
+      prefix: string;
+      permissions: ScopePermission[];
+    }>
+  >([]);
+  const [saving, setSaving] = useState(false);
+
+  const addScope = () => {
+    if (connections.length === 0) {
+      toast.error("Create a storage connection first");
+      return;
+    }
+    setScopes((prev) => [
+      ...prev,
+      {
+        connectionId: connections[0]!.id,
+        bucket: "",
+        prefix: "",
+        permissions: [...PERMISSION_PRESETS.viewer],
+      },
+    ]);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await usersApi.create({
+        name: name.trim(),
+        email: email.trim(),
+        role,
+        password,
+        mustChangePassword: mustChange,
+        scopes:
+          role === "member"
+            ? scopes.map((s) => ({
+                connectionId: s.connectionId,
+                bucket: s.bucket.trim() || null,
+                prefix: s.prefix.trim() || null,
+                permissions: s.permissions,
+              }))
+            : [],
+      });
+      await onCreated();
+      toast.success(`Created ${email}`);
+      onOpenChange(false);
+      setName("");
+      setEmail("");
+      setPassword(generateStrongPassword());
+      setScopes([]);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to create user");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle className="font-display text-base font-bold">Create user</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit}>
+          <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                  Name
+                </label>
+                <Input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Full name"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                  Email
+                </label>
+                <Input
+                  required
+                  mono
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="member@company.com"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                Account type
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {(["member", "admin"] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRole(r)}
+                    className={`rounded-md border px-3 py-2 text-left font-mono text-xs capitalize ${
+                      role === r
+                        ? "border-primary bg-accent text-foreground"
+                        : "border-input text-muted-foreground"
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                Temporary password
+              </label>
+              <div className="flex gap-1.5">
+                <Input
+                  required
+                  mono
+                  type={showPw ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => setShowPw((v) => !v)}
+                  title="Show/Hide"
+                >
+                  {showPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => setPassword(generateStrongPassword())}
+                  title="Generate strong password"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(
+                      `URL: ${window.location.origin}/login\nEmail: ${email}\nPassword: ${password}`,
+                    );
+                    toast.success("Copied login details");
+                  }}
+                  title="Copy login details"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+              <label className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
+                <Checkbox checked={mustChange} onCheckedChange={(v) => setMustChange(Boolean(v))} />
+                <span>Require password change on next sign-in</span>
+              </label>
+            </div>
+
+            {role === "member" && (
+              <div className="space-y-2 border-t border-border pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                    Per-scope access rules
+                  </span>
+                  <Button type="button" variant="outline" size="xs" onClick={addScope}>
+                    <Plus className="h-3 w-3" />
+                    <span>Add rule</span>
+                  </Button>
+                </div>
+
+                {scopes.map((rule, idx) => {
+                  const preset = detectPermissionPreset(rule.permissions);
+                  return (
+                    <div
+                      key={idx}
+                      className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge variant={preset === "custom" ? "amber" : "signal"}>{preset}</Badge>
+                        <div className="flex gap-1">
+                          {(["viewer", "editor", "manager"] as const).map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() =>
+                                setScopes((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx
+                                      ? { ...r, permissions: [...PERMISSION_PRESETS[p]] }
+                                      : r,
+                                  ),
+                                )
+                              }
+                              className="rounded border border-input bg-background px-1.5 py-0.5 font-mono text-[10px] capitalize hover:border-primary"
+                            >
+                              {p}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        <select
+                          value={rule.connectionId}
+                          onChange={(e) =>
+                            setScopes((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, connectionId: e.target.value } : r,
+                              ),
+                            )
+                          }
+                          className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
+                        >
+                          {connections.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <Input
+                          mono
+                          placeholder="bucket (blank = all)"
+                          value={rule.bucket}
+                          onChange={(e) =>
+                            setScopes((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, bucket: e.target.value } : r,
+                              ),
+                            )
+                          }
+                        />
+                        <Input
+                          mono
+                          placeholder="prefix/ (optional)"
+                          value={rule.prefix}
+                          onChange={(e) =>
+                            setScopes((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, prefix: e.target.value } : r,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
+                        {SCOPE_PERMISSIONS.map((perm) => {
+                          const has = rule.permissions.includes(perm);
+                          return (
+                            <label
+                              key={perm}
+                              className="flex items-center gap-1.5 font-mono text-[10px]"
+                            >
+                              <Checkbox
+                                checked={has}
+                                onCheckedChange={(checked) =>
+                                  setScopes((prev) =>
+                                    prev.map((r, i) => {
+                                      if (i !== idx) return r;
+                                      const next = checked
+                                        ? [...new Set([...r.permissions, perm])]
+                                        : r.permissions.filter((p) => p !== perm);
+                                      return { ...r, permissions: next };
+                                    }),
+                                  )
+                                }
+                              />
+                              <span>{perm}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="signal" size="sm" disabled={saving}>
+              {saving ? "Creating..." : "Create user"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClose: () => void }) {
+  const [password, setPassword] = useState(() => generateStrongPassword());
+  const [mustChange, setMustChange] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await usersApi.resetPassword(user.id, {
+        password,
+        mustChangePassword: mustChange,
+        revokeSessions: true,
+      });
+      toast.success(`Reset password for ${user.email}`);
+      onClose();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Reset failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="font-display text-base font-bold">
+            Reset password · {user.name}
+          </DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit}>
+          <div className="space-y-3 p-5">
+            <div className="flex gap-1.5">
+              <Input mono value={password} onChange={(e) => setPassword(e.target.value)} />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => setPassword(generateStrongPassword())}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => {
+                  void navigator.clipboard.writeText(password);
+                  toast.success("Copied password");
+                }}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox checked={mustChange} onCheckedChange={(v) => setMustChange(Boolean(v))} />
+              <span>Force password update on next sign-in</span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="signal" size="sm" disabled={saving}>
+              {saving ? "Resetting..." : "Reset password"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

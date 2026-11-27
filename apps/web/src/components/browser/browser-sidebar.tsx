@@ -1,0 +1,380 @@
+import { useState, type FormEvent } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  Check,
+  ChevronsUpDown,
+  Folder,
+  HardDrive,
+  Lock,
+  Plus,
+  RefreshCw,
+  Star,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { bucketNameSchema, PROVIDER_PRESETS } from "@kova/shared";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from "@/components/ui/command";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  ApiError,
+  bucketsApi,
+  type AuthUserDto,
+  type BookmarkDto,
+  type BucketDto,
+  type ConnectionDto,
+} from "@/lib/api";
+import { cn } from "@/lib/utils";
+
+export function BrowserSidebar({
+  user,
+  connections,
+  activeConnection,
+  onSelectConnection,
+  buckets,
+  bucketsLoading,
+  activeBucket,
+  onSelectBucket,
+  onRefreshBuckets,
+  bookmarks,
+  onJumpBookmark,
+  onDeleteBookmark,
+  createBucketOpen,
+  onCreateBucketOpenChange,
+}: {
+  user: AuthUserDto;
+  connections: ConnectionDto[];
+  activeConnection: ConnectionDto | null;
+  onSelectConnection: (connId: string) => void;
+  buckets: BucketDto[];
+  bucketsLoading: boolean;
+  activeBucket: string | null;
+  onSelectBucket: (bucket: string) => void;
+  onRefreshBuckets: () => void;
+  bookmarks: BookmarkDto[];
+  onJumpBookmark: (bm: BookmarkDto) => void;
+  onDeleteBookmark: (id: string) => void;
+  createBucketOpen: boolean;
+  onCreateBucketOpenChange: (open: boolean) => void;
+}) {
+  const navigate = useNavigate();
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [bucketFilter, setBucketFilter] = useState("");
+  const [newBucketName, setNewBucketName] = useState("");
+  const [configureCors, setConfigureCors] = useState(true);
+  const [creatingBucket, setCreatingBucket] = useState(false);
+
+  const filteredBuckets = buckets.filter((b) =>
+    b.name.toLowerCase().includes(bucketFilter.trim().toLowerCase()),
+  );
+
+  const canCreateBucket =
+    activeConnection !== null &&
+    activeConnection.capabilities?.createBuckets !== "no" &&
+    !activeConnection.capabilities?.scopedKey;
+
+  const handleCreateBucket = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeConnection) return;
+    const valid = bucketNameSchema.safeParse(newBucketName.trim());
+    if (!valid.success) {
+      toast.error(valid.error.issues[0]?.message ?? "Invalid bucket name");
+      return;
+    }
+    setCreatingBucket(true);
+    try {
+      const res = await bucketsApi.create({
+        connectionId: activeConnection.id,
+        bucket: valid.data,
+        configureCors,
+      });
+      toast.success(res.corsWarning ? res.corsWarning : `Created bucket ${res.bucket}`);
+      onCreateBucketOpenChange(false);
+      setNewBucketName("");
+      onRefreshBuckets();
+      onSelectBucket(res.bucket);
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError
+          ? err.hint
+            ? `${err.message} — ${err.hint}`
+            : err.message
+          : "Failed to create bucket",
+      );
+    } finally {
+      setCreatingBucket(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-3 pt-1">
+      {/* Searchable Connection Switcher */}
+      <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-sidebar-border bg-background/80 px-2.5 py-2 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:border-ring"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-secondary font-mono text-[10px] font-medium text-foreground">
+                {activeConnection ? (
+                  activeConnection.iconKind === "image" && activeConnection.iconValue ? (
+                    <img
+                      src={`/api/connections/${activeConnection.id}/icon?v=${activeConnection.iconValue}`}
+                      alt={activeConnection.name}
+                      className="h-full w-full rounded object-cover"
+                    />
+                  ) : (
+                    activeConnection.iconValue || activeConnection.name.slice(0, 2).toUpperCase()
+                  )
+                ) : (
+                  <HardDrive strokeWidth={1.5} className="h-3.5 w-3.5" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="truncate font-mono text-xs font-medium text-foreground">
+                  {activeConnection?.name ?? "Select connection"}
+                </div>
+                {activeConnection && (
+                  <div className="truncate font-mono text-[9.5px] text-muted-foreground">
+                    {PROVIDER_PRESETS[activeConnection.provider]?.label ??
+                      activeConnection.provider}
+                  </div>
+                )}
+              </div>
+            </div>
+            <ChevronsUpDown
+              strokeWidth={1.5}
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+            />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          className="w-[230px] rounded-xl border-input p-0 shadow-[0_18px_45px_-16px_rgba(26,29,27,0.35)]"
+        >
+          <Command>
+            <CommandInput placeholder="Filter connections..." />
+            <CommandList>
+              <CommandEmpty className="py-4 text-center font-mono text-xs text-muted-foreground">
+                No matching connection
+              </CommandEmpty>
+              <CommandGroup heading="Connections">
+                {connections.map((conn) => (
+                  <CommandItem
+                    key={conn.id}
+                    value={`${conn.name} ${conn.provider}`}
+                    onSelect={() => {
+                      onSelectConnection(conn.id);
+                      setSwitcherOpen(false);
+                    }}
+                  >
+                    <Check
+                      className={cn(
+                        "h-3.5 w-3.5",
+                        activeConnection?.id === conn.id ? "opacity-100 text-primary" : "opacity-0",
+                      )}
+                    />
+                    <span className="truncate font-mono text-xs">{conn.name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+              {user.role === "admin" && (
+                <>
+                  <CommandSeparator />
+                  <CommandGroup>
+                    <CommandItem
+                      onSelect={() => {
+                        setSwitcherOpen(false);
+                        void navigate({
+                          to: "/settings/$tab",
+                          params: { tab: "connections" },
+                          search: { new: "1", provider: undefined },
+                        });
+                      }}
+                    >
+                      <Plus strokeWidth={1.5} className="h-3.5 w-3.5 text-primary" />
+                      <span className="text-xs font-medium">Add connection</span>
+                    </CommandItem>
+                  </CommandGroup>
+                </>
+              )}
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+
+      {/* Pinned Folders */}
+      {bookmarks.length > 0 && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            <span>Pinned</span>
+          </div>
+          <div className="space-y-0.5">
+            {bookmarks.map((bm) => (
+              <div
+                key={bm.id}
+                className="group flex items-center justify-between rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+              >
+                <button
+                  type="button"
+                  onClick={() => onJumpBookmark(bm)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  <Star strokeWidth={1.5} className="h-3 w-3 shrink-0 fill-primary text-primary" />
+                  <span className="truncate font-mono text-[11px]">{bm.label}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteBookmark(bm.id)}
+                  className="opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                  title="Unpin"
+                >
+                  <X strokeWidth={1.5} className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Buckets List */}
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+        <div className="flex items-center justify-between px-1.5">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Buckets ({buckets.length})
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onRefreshBuckets}
+              title="Refresh buckets"
+              className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+            >
+              <RefreshCw
+                strokeWidth={1.5}
+                className={cn("h-3 w-3", bucketsLoading && "animate-spin")}
+              />
+            </button>
+            <button
+              type="button"
+              disabled={!canCreateBucket}
+              onClick={() => onCreateBucketOpenChange(true)}
+              title={canCreateBucket ? "Create bucket" : "This API key cannot create buckets"}
+              className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+            >
+              {canCreateBucket ? (
+                <Plus strokeWidth={1.75} className="h-3 w-3" />
+              ) : (
+                <Lock strokeWidth={1.5} className="h-3 w-3" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {buckets.length > 5 && (
+          <Input
+            mono
+            value={bucketFilter}
+            onChange={(e) => setBucketFilter(e.target.value)}
+            placeholder="Filter buckets..."
+            className="h-7 bg-background/70 text-[11px]"
+          />
+        )}
+
+        <ScrollArea className="flex-1">
+          <div className="space-y-0.5 pr-1">
+            {filteredBuckets.map((b) => (
+              <button
+                key={b.name}
+                type="button"
+                onClick={() => onSelectBucket(b.name)}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-[11.5px] transition-colors",
+                  activeBucket === b.name
+                    ? "bg-foreground text-background"
+                    : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
+                )}
+              >
+                <Folder strokeWidth={1.5} className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{b.name}</span>
+              </button>
+            ))}
+            {!bucketsLoading && filteredBuckets.length === 0 && (
+              <div className="px-2 py-3 font-mono text-[11px] text-muted-foreground">
+                No buckets found
+              </div>
+            )}
+          </div>
+        </ScrollArea>
+      </div>
+
+      {/* Create Bucket Dialog */}
+      <Dialog open={createBucketOpen} onOpenChange={onCreateBucketOpenChange}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-display text-base font-bold">Create bucket</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateBucket}>
+            <div className="space-y-4 p-5">
+              <div className="space-y-1.5">
+                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                  Bucket name (DNS-compliant)
+                </label>
+                <Input
+                  mono
+                  required
+                  autoFocus
+                  value={newBucketName}
+                  onChange={(e) => setNewBucketName(e.target.value.toLowerCase())}
+                  placeholder="production-assets"
+                />
+                <p className="font-mono text-[10px] text-muted-foreground">
+                  Lowercase letters, numbers, and hyphens (3–63 chars).
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs">
+                <Checkbox
+                  checked={configureCors}
+                  onCheckedChange={(v) => setConfigureCors(Boolean(v))}
+                />
+                <span>Configure CORS automatically for direct browser uploads</span>
+              </label>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => onCreateBucketOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="signal" size="sm" disabled={creatingBucket}>
+                {creatingBucket ? "Creating..." : "Create bucket"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,122 @@
+import { useEffect, useState } from "react";
+import UTIF from "utif2";
+import heic2any from "heic2any";
+import { Maximize2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+export default function DecodedImageViewer({
+  url,
+  format,
+  alt,
+  fullscreen = false,
+  onExpand,
+}: {
+  url: string;
+  format: "heic" | "tiff";
+  alt: string;
+  fullscreen?: boolean;
+  onExpand?: () => void;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setLoading(true);
+    setError(null);
+    setSrc(null);
+
+    async function decode() {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      if (format === "heic") {
+        const blob = await res.blob();
+        const converted = await heic2any({ blob, toType: "image/png" });
+        const outBlob = Array.isArray(converted) ? converted[0]! : converted;
+        objectUrl = URL.createObjectURL(outBlob);
+        if (!cancelled) setSrc(objectUrl);
+      } else {
+        const buf = await res.arrayBuffer();
+        const ifds = UTIF.decode(buf);
+        if (ifds.length === 0) throw new Error("Empty TIFF image");
+        UTIF.decodeImage(buf, ifds[0]!);
+        const rgba = UTIF.toRGBA8(ifds[0]!);
+        const canvas = document.createElement("canvas");
+        canvas.width = ifds[0]!.width;
+        canvas.height = ifds[0]!.height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas context unavailable");
+        const imgData = ctx.createImageData(canvas.width, canvas.height);
+        imgData.data.set(rgba);
+        ctx.putImageData(imgData, 0, 0);
+        const dataUrl = canvas.toDataURL("image/png");
+        if (!cancelled) setSrc(dataUrl);
+      }
+    }
+
+    decode()
+      .catch((err) => {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : `Failed to decode ${format.toUpperCase()} image`,
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, format]);
+
+  if (loading) {
+    return (
+      <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+        Decoding {format.toUpperCase()} image...
+      </div>
+    );
+  }
+
+  if (error || !src) {
+    return (
+      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
+        {error ?? `Unable to decode ${format.toUpperCase()} image`}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`group relative flex items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40 p-2 ${
+        fullscreen ? "h-full" : ""
+      }`}
+    >
+      <img
+        src={src}
+        alt={alt}
+        onClick={() => !fullscreen && onExpand?.()}
+        className={`${
+          fullscreen ? "max-h-full" : "max-h-72 cursor-zoom-in"
+        } max-w-full rounded object-contain`}
+      />
+      {!fullscreen && onExpand && (
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-xs"
+          onClick={onExpand}
+          title="View fullscreen"
+          className="absolute top-2 right-2 opacity-80 hover:opacity-100"
+        >
+          <Maximize2 className="h-3 w-3" />
+        </Button>
+      )}
+    </div>
+  );
+}

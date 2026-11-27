@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react";
+import mammoth from "mammoth/mammoth.browser";
+import DOMPurify from "dompurify";
+import { FileText, Maximize2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { formatBytes } from "@/lib/uploader";
+
+const MAX_DOCX_BYTES = 20 * 1024 * 1024;
+
+export default function DocxViewer({
+  url,
+  size,
+  fullscreen = false,
+  onExpand,
+}: {
+  url: string;
+  size: number;
+  fullscreen?: boolean;
+  onExpand?: () => void;
+}) {
+  const [html, setHtml] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    if (size > MAX_DOCX_BYTES) {
+      setError(`Document is ${formatBytes(size)} (inline preview is capped at 20 MB).`);
+      setLoading(false);
+      return;
+    }
+
+    fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((arrayBuffer) => mammoth.convertToHtml({ arrayBuffer }))
+      .then((result) => {
+        if (!cancelled) {
+          setHtml(DOMPurify.sanitize(result.value));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to render DOCX");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [url, size]);
+
+  if (loading) {
+    return (
+      <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+        Rendering document...
+      </div>
+    );
+  }
+
+  if (error || html === null) {
+    return (
+      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
+        {error ?? "Unable to preview document"}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`flex flex-col overflow-hidden rounded-lg border border-border bg-card ${fullscreen ? "h-full" : "max-h-80"}`}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
+        <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+          <FileText className="h-3.5 w-3.5 text-foreground" />
+          <span>Word Document</span>
+        </div>
+        {!fullscreen && onExpand && (
+          <Button variant="ghost" size="icon-xs" onClick={onExpand} title="Expand fullscreen">
+            <Maximize2 className="h-3.5 w-3.5" />
+          </Button>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        <div
+          className={`prose prose-sm dark:prose-invert ${fullscreen ? "mx-auto max-w-3xl" : "max-w-none text-xs"}`}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      </div>
+    </div>
+  );
+}

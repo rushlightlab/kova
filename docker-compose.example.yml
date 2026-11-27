@@ -1,0 +1,20 @@
+services:
+  kova:
+    image: ghcr.io/rushlightlab/kova:latest
+    container_name: kova
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Generate with: openssl rand -hex 32
+      KOVA_ENCRYPTION_KEY: "replace-with-64-hex-char-key"
+      KOVA_BASE_URL: "https://kova.example.com"
+      # Set true if connecting to local LAN/Docker MinIO, Garage, or RustFS
+      KOVA_ALLOW_PRIVATE_ENDPOINTS: "false"
+      # Set if behind Caddy, Nginx, Traefik, or Cloudflare
+      # KOVA_TRUSTED_PROXIES: "127.0.0.1,10.0.0.0/8,172.16.0.0/12"
+    volumes:
+      - kova_data:/data
+
+volumes:
+  kova_data:
