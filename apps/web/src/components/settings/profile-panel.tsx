@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -200,13 +199,13 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
         <div className="mb-3 font-display text-sm font-bold">
           Active sessions ({sessionsQuery.data?.sessions.length ?? 0})
         </div>
-        <ScrollArea className="max-h-[300px]">
+        <div className="max-h-[300px] overflow-y-auto">
           <div className="divide-y divide-border">
             {(sessionsQuery.data?.sessions ?? []).map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-3 py-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 font-mono text-xs">
                       <span className="truncate">{s.ipAddress || "Direct session"}</span>
                       {s.isCurrent && <Badge variant="emerald">Current</Badge>}
@@ -220,6 +219,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                   <Button
                     variant="ghost"
                     size="icon-sm"
+                    className="shrink-0"
                     title="Revoke session"
                     onClick={() =>
                       setRevokeSessionTarget({
@@ -235,7 +235,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
               </div>
             ))}
           </div>
-        </ScrollArea>
+        </div>
       </div>
 
       <ConfirmDialog

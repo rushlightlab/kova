@@ -251,7 +251,7 @@ export function UsersPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="font-display text-base font-bold tracking-tight">Users &amp; access</h2>
           <p className="text-xs text-muted-foreground">
@@ -259,7 +259,12 @@ export function UsersPanel() {
             per-bucket/prefix scope rules.
           </p>
         </div>
-        <Button variant="signal" size="sm" onClick={() => setCreateOpen(true)}>
+        <Button
+          variant="signal"
+          size="sm"
+          className="self-start sm:self-auto"
+          onClick={() => setCreateOpen(true)}
+        >
           <UserPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
           <span>Add user</span>
         </Button>

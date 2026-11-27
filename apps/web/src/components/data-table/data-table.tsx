@@ -86,9 +86,9 @@ export function DataTable<TData extends RowData>({
   return (
     <div className="space-y-3">
       {/* Dice UI-style Toolbar: Search + Faceted Filters + Reset + View Options */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative w-full max-w-xs">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-56 md:w-64">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               mono
@@ -125,7 +125,7 @@ export function DataTable<TData extends RowData>({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center justify-end gap-2">
           {fetching && !loading && (
             <span className="font-mono text-[10.5px] text-muted-foreground">Updating...</span>
           )}

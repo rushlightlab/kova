@@ -180,6 +180,7 @@ export function BrowserPage() {
   const [createBucketOpen, setCreateBucketOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [uploads, setUploads] = useState<UploadTaskState[]>([]);
 
@@ -721,8 +722,6 @@ export function BrowserPage() {
     }
   };
 
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-
   const handleAfterDelete = async (deletedKeys: string[], deletedPrefixes: string[]) => {
     if (!activeConnection || !activeBucket) return;
 
@@ -1004,11 +1003,13 @@ export function BrowserPage() {
           </div>
 
           {/* Right uniform h-8 controls */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <Button variant="outline" size="toolbar" type="button" onClick={() => setCmdOpen(true)}>
               <Search strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Search</span>
-              <kbd className="rounded bg-secondary px-1 py-0.5 text-[9.5px]">⌘K</kbd>
+              <kbd className="hidden rounded bg-secondary px-1 py-0.5 text-[9.5px] sm:inline-block">
+                ⌘K
+              </kbd>
             </Button>
 
             <ToggleGroup
@@ -1070,7 +1071,7 @@ export function BrowserPage() {
               <DropdownMenuTrigger asChild>
                 <Button variant="signal" size="sm" type="button" disabled={!activeBucket}>
                   <Upload strokeWidth={1.5} className="h-3.5 w-3.5" />
-                  <span>Upload</span>
+                  <span className="hidden sm:inline">Upload</span>
                   <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-80" />
                 </Button>
               </DropdownMenuTrigger>
@@ -1262,8 +1263,8 @@ export function BrowserPage() {
           ) : (
             <>
               {/* h-11 File Toolbar */}
-              <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-                <div className="flex items-center gap-2">
+              <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-3.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   <Checkbox
                     aria-label="Select all items"
                     checked={rows.length > 0 && selectedKeys.size === rows.length}
@@ -1306,12 +1307,12 @@ export function BrowserPage() {
                       value={quickFilter}
                       onChange={(e) => setQuickFilter(e.target.value)}
                       placeholder="Filter prefix (/)"
-                      className="h-7 w-44 text-[11px]"
+                      className="h-7 min-w-0 flex-1 text-[11px] sm:w-44 sm:flex-none"
                     />
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   {activeBucket && (
                     <button
                       type="button"

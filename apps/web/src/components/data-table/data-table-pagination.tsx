@@ -30,14 +30,14 @@ export function DataTablePagination({
   const end = Math.min((pageIndex + 1) * pageSize, totalRows);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/20 px-3.5 py-2.5 font-mono text-[11px] text-muted-foreground">
+    <div className="flex flex-col gap-2.5 border-t border-border bg-muted/20 px-3.5 py-2.5 font-mono text-[11px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
       <div>
         {totalRows === 0
           ? "0 results"
           : `Showing ${start}–${end} of ${totalRows} ${totalRows === 1 ? "row" : "rows"}`}
       </div>
 
-      <div className="flex flex-wrap items-center gap-4">
+      <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:gap-4">
         <div className="flex items-center gap-2">
           <span className="hidden sm:inline">Rows per page</span>
           <Select
@@ -63,8 +63,8 @@ export function DataTablePagination({
           </Select>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="min-w-[82px] text-center">
+        <div className="flex items-center gap-1 sm:gap-1.5">
+          <span className="min-w-[70px] text-center sm:min-w-[82px]">
             Page {pageIndex + 1} of {safePageCount}
           </span>
           <Button

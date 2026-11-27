@@ -85,8 +85,8 @@ export function SettingsPage() {
         <div className="font-display text-sm font-bold tracking-tight">{currentTab.label}</div>
       }
     >
-      <div className="flex-1 overflow-auto p-6">
-        <div className="mx-auto max-w-4xl">
+      <div className="flex-1 overflow-auto p-4 sm:p-6">
+        <div className="mx-auto min-w-0 max-w-4xl">
           {tab === "connections" ? (
             <ConnectionsPanel autoOpenNew={search.new === "1"} initialProvider={search.provider} />
           ) : tab === "users" ? (
