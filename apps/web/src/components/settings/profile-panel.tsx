@@ -6,6 +6,7 @@ import { evaluatePassword } from "@kova/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
@@ -18,6 +19,12 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
   const [revokeOthers, setRevokeOthers] = useState(true);
   const [savingPw, setSavingPw] = useState(false);
 
+  const [revokeSessionTarget, setRevokeSessionTarget] = useState<{
+    id: string;
+    ipAddress: string | null;
+    userAgent: string | null;
+  } | null>(null);
+
   const sessionsQuery = useQuery({
     queryKey: ["auth", "sessions"],
     queryFn: authApi.sessions,
@@ -28,8 +35,10 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
+
     if (!pw.valid) return;
     setSavingPw(true);
+
     try {
       await authApi.changePassword({
         currentPassword,
@@ -211,13 +220,14 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    onClick={async () => {
-                      await authApi.revokeSession(s.id);
-                      await queryClient.invalidateQueries({
-                        queryKey: ["auth", "sessions"],
-                      });
-                      toast.success("Session revoked");
-                    }}
+                    title="Revoke session"
+                    onClick={() =>
+                      setRevokeSessionTarget({
+                        id: s.id,
+                        ipAddress: s.ipAddress,
+                        userAgent: s.userAgent,
+                      })
+                    }
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
                   </Button>
@@ -227,6 +237,37 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
           </div>
         </ScrollArea>
       </div>
+
+      <ConfirmDialog
+        open={revokeSessionTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeSessionTarget(null);
+        }}
+        title="Revoke active session?"
+        description={
+          <>
+            Sign out the session from{" "}
+            <span className="font-mono text-foreground">
+              {revokeSessionTarget?.ipAddress || "Direct session"}
+            </span>
+            ? That device will need to sign in again.
+          </>
+        }
+        confirmLabel="Revoke session"
+        onConfirm={async () => {
+          if (!revokeSessionTarget) return;
+
+          try {
+            await authApi.revokeSession(revokeSessionTarget.id);
+            await queryClient.invalidateQueries({
+              queryKey: ["auth", "sessions"],
+            });
+            toast.success("Session revoked");
+          } catch (err) {
+            toast.error(err instanceof ApiError ? err.message : "Failed to revoke session");
+          }
+        }}
+      />
     </div>
   );
 }

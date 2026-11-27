@@ -27,11 +27,11 @@ export function TransferTray({
   onCancel: (taskId: string) => void;
   onClearFinished: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const [hovered, setHovered] = useState(false);
-  const [userToggled, setUserToggled] = useState(false);
 
   const visible = useMemo(() => uploads.filter((u) => u.status !== "cancelled"), [uploads]);
+  const expanded = visible.length === 0 ? false : (expandedOverride ?? visible.length <= 3);
 
   const stats = useMemo(() => {
     let completed = 0;
@@ -42,6 +42,7 @@ export function TransferTray({
 
     for (const u of visible) {
       totalBytes += u.size;
+
       if (u.status === "completed") {
         completed++;
         loadedBytes += u.size;
@@ -54,6 +55,7 @@ export function TransferTray({
     }
 
     const total = visible.length;
+
     const pct =
       totalBytes > 0
         ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100))
@@ -64,26 +66,16 @@ export function TransferTray({
     return { total, completed, failed, active, totalBytes, loadedBytes, pct };
   }, [visible]);
 
-  // Auto-expand only for small batches (<= 3 files) unless the user manually toggled
-  useEffect(() => {
-    if (visible.length === 0) {
-      setUserToggled(false);
-      setExpanded(false);
-      return;
-    }
-    if (!userToggled) {
-      setExpanded(visible.length <= 3);
-    }
-  }, [visible.length, userToggled]);
-
   // Auto-dismiss cleanly after cooldown when all transfers succeed (pauses while hovered)
   const allSucceeded = stats.total > 0 && stats.active === 0 && stats.failed === 0;
 
   useEffect(() => {
     if (!allSucceeded || hovered) return;
+
     const timer = window.setTimeout(() => {
       onClearFinished();
     }, AUTO_DISMISS_MS);
+
     return () => window.clearTimeout(timer);
   }, [allSucceeded, hovered, onClearFinished]);
 
@@ -93,6 +85,7 @@ export function TransferTray({
   const sorted = [...visible].sort((a, b) => {
     const rank = (s: UploadTaskState["status"]) =>
       s === "error" ? 0 : s === "uploading" ? 1 : s === "queued" ? 2 : 3;
+
     return rank(a.status) - rank(b.status);
   });
 
@@ -140,10 +133,7 @@ export function TransferTray({
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            onClick={() => {
-              setUserToggled(true);
-              setExpanded((e) => !e);
-            }}
+            onClick={() => setExpandedOverride(!expanded)}
             title={expanded ? "Collapse list" : "Show files"}
             className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -191,7 +181,9 @@ export function TransferTray({
                 : u.status === "completed"
                   ? 100
                   : 0;
+
             const paused = isPaused(u.id);
+
             return (
               <div
                 key={u.id}

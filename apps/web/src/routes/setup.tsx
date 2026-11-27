@@ -38,16 +38,22 @@ export function SetupPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+
     if (!pw.valid) {
       setError("Please satisfy all password requirements.");
+
       return;
     }
+
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
+
       return;
     }
+
     setSubmitting(true);
     setError(null);
+
     try {
       await authApi.setup({ name, email, password });
       await queryClient.invalidateQueries({ queryKey: ["auth"] });

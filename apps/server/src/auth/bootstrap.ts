@@ -7,6 +7,7 @@ import type { KovaAuth } from "./index";
 
 export async function getUserCount(db: KovaDb): Promise<number> {
   const rows = await db.select({ total: count() }).from(user);
+
   return rows[0]?.total ?? 0;
 }
 
@@ -25,11 +26,13 @@ export async function seedAdminFromEnvIfNeeded(
   }
 
   const total = await getUserCount(db);
+
   if (total > 0) {
     return false;
   }
 
   const passwordCheck = strongPasswordSchema.safeParse(env.KOVA_ADMIN_PASSWORD);
+
   if (!passwordCheck.success) {
     throw new Error(
       `KOVA_ADMIN_PASSWORD does not satisfy password policy: ${passwordCheck.error.issues.map((i) => i.message).join("; ")}`,
@@ -49,6 +52,7 @@ export async function seedAdminFromEnvIfNeeded(
       .update(user)
       .set({ role: "admin", emailVerified: true, updatedAt: new Date() })
       .where(eq(user.id, created.user.id));
+
     return true;
   }
 

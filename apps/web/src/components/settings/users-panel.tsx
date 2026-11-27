@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
   Eye,
@@ -19,10 +19,14 @@ import {
   type AccountRole,
   type ScopePermission,
 } from "@kova/shared";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
+import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -34,17 +38,39 @@ import {
 import { Input } from "@/components/ui/input";
 import { ApiError, connectionsApi, usersApi, type UserWithScopesDto } from "@/lib/api";
 
+const USER_FILTERS: FacetedFilterConfig[] = [
+  {
+    id: "role",
+    title: "Role",
+    options: [
+      { label: "Admin", value: "admin" },
+      { label: "Member", value: "member" },
+    ],
+  },
+  {
+    id: "status",
+    title: "Status",
+    options: [
+      { label: "Active", value: "active" },
+      { label: "Reset required", value: "reset_required" },
+    ],
+  },
+];
+
 function generateStrongPassword(): string {
   const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   const lower = "abcdefghijkmnopqrstuvwxyz";
   const digits = "23456789";
   const symbols = "!@#$%^&*-_";
   const all = upper + lower + digits + symbols;
+
   const pick = (chars: string) => {
     const arr = new Uint32Array(1);
     crypto.getRandomValues(arr);
+
     return chars[arr[0]! % chars.length]!;
   };
+
   const base = [
     pick(upper),
     pick(lower),
@@ -52,6 +78,7 @@ function generateStrongPassword(): string {
     pick(symbols),
     ...Array.from({ length: 12 }, () => pick(all)),
   ];
+
   return base.sort(() => Math.random() - 0.5).join("");
 }
 
@@ -60,28 +87,167 @@ export function UsersPanel() {
   const [createOpen, setCreateOpen] = useState(false);
   const [resetTarget, setResetTarget] = useState<UserWithScopesDto | null>(null);
 
-  const usersQuery = useQuery({
-    queryKey: ["users"],
-    queryFn: usersApi.list,
+  const serverState = useServerTable({
+    defaultPageSize: 10,
+    defaultSortBy: "name",
+    defaultSortDesc: false,
   });
+
+  const roleCsv = serverState.getFilterCsv("role");
+  const statusCsv = serverState.getFilterCsv("status");
+
+  const usersQuery = useQuery({
+    queryKey: ["users", "table", serverState.queryParams, roleCsv, statusCsv],
+    queryFn: () =>
+      usersApi.list({
+        ...serverState.queryParams,
+        role: roleCsv,
+        status: statusCsv,
+      }),
+    placeholderData: keepPreviousData,
+  });
+
   const connsQuery = useQuery({
     queryKey: ["connections"],
-    queryFn: connectionsApi.list,
+    queryFn: () => connectionsApi.list(),
   });
 
   const users = usersQuery.data?.users ?? [];
+  const pagination = usersQuery.data?.pagination;
   const adminCount = usersQuery.data?.adminCount ?? 1;
+  const totalUsers = usersQuery.data?.totalUsers ?? users.length;
   const connections = connsQuery.data?.connections ?? [];
 
-  const handleDelete = async (u: UserWithScopesDto) => {
-    try {
-      await usersApi.remove(u.id);
-      await queryClient.invalidateQueries({ queryKey: ["users"] });
-      toast.success(`Deleted ${u.email}`);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Delete failed");
-    }
-  };
+  const [deleteTarget, setDeleteTarget] = useState<UserWithScopesDto | null>(null);
+
+  const handleDelete = useCallback(
+    async (u: UserWithScopesDto) => {
+      try {
+        await usersApi.remove(u.id);
+        await queryClient.invalidateQueries({ queryKey: ["users"] });
+        toast.success(`Deleted ${u.email}`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Delete failed");
+      }
+    },
+    [queryClient],
+  );
+
+  const columns = useMemo<DataTableColumnDef<UserWithScopesDto>[]>(
+    () => [
+      {
+        id: "name",
+        accessorKey: "name",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="User" />,
+        cell: ({ row }) => (
+          <div className="min-w-0">
+            <div className="truncate text-xs font-medium text-foreground">{row.original.name}</div>
+            <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+              {row.original.email}
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: "role",
+        accessorKey: "role",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Role" />,
+        cell: ({ row }) => (
+          <Badge variant={row.original.role === "admin" ? "signal" : "concrete"}>
+            {row.original.role}
+          </Badge>
+        ),
+      },
+      {
+        id: "status",
+        enableSorting: false,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Status" />,
+        cell: ({ row }) =>
+          row.original.mustChangePassword ? (
+            <Badge variant="amber">Reset required</Badge>
+          ) : (
+            <Badge variant="concrete">Active</Badge>
+          ),
+      },
+      {
+        id: "scopes",
+        enableSorting: false,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Scopes" />,
+        cell: ({ row }) => {
+          const u = row.original;
+
+          if (u.role === "admin") {
+            return <span className="font-mono text-[11px] text-muted-foreground">Full access</span>;
+          }
+
+          if (u.scopes.length === 0) {
+            return (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                No scopes assigned
+              </span>
+            );
+          }
+
+          return (
+            <div className="flex flex-wrap gap-1">
+              {u.scopes.slice(0, 2).map((s) => (
+                <Badge key={s.id} variant="concrete">
+                  {s.bucket ?? "*"}
+                  {s.prefix ? `/${s.prefix}` : ""} · {s.preset}
+                </Badge>
+              ))}
+              {u.scopes.length > 2 && <Badge variant="concrete">+{u.scopes.length - 2}</Badge>}
+            </div>
+          );
+        },
+      },
+      {
+        id: "createdAt",
+        accessorKey: "createdAt",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Created" />,
+        cell: ({ row }) => (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {new Date(row.original.createdAt).toLocaleDateString()}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        enableSorting: false,
+        enableHiding: false,
+        header: () => <div className="text-right">Actions</div>,
+        cell: ({ row }) => {
+          const u = row.original;
+          const isSoleAdmin = u.role === "admin" && adminCount <= 1;
+
+          return (
+            <div className="flex items-center justify-end gap-1">
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-7 px-2"
+                onClick={() => setResetTarget(u)}
+              >
+                <KeyRound strokeWidth={1.5} className="h-3 w-3" />
+                <span>Reset</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                disabled={isSoleAdmin}
+                title={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
+                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                onClick={() => setDeleteTarget(u)}
+              >
+                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          );
+        },
+      },
+    ],
+    [adminCount],
+  );
 
   return (
     <div className="space-y-4">
@@ -115,7 +281,7 @@ export function UsersPanel() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center gap-2">
             <span className="font-display text-sm font-bold">Member</span>
-            <Badge variant="concrete">{users.length - adminCount}</Badge>
+            <Badge variant="concrete">{Math.max(0, totalUsers - adminCount)}</Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             Scoped per connection, bucket, and prefix using Viewer, Editor, Manager, or Custom
@@ -124,82 +290,49 @@ export function UsersPanel() {
         </div>
       </div>
 
-      {usersQuery.isError && (
+      {usersQuery.isError ? (
         <InlineError
           error={usersQuery.error}
           fallback="Could not load users."
           onRetry={() => void usersQuery.refetch()}
         />
+      ) : (
+        <DataTable
+          columns={columns}
+          data={users}
+          totalRows={pagination?.total ?? users.length}
+          pageCount={pagination?.pageCount ?? 1}
+          serverState={serverState}
+          loading={usersQuery.isLoading}
+          fetching={usersQuery.isFetching}
+          searchPlaceholder="Search name or email..."
+          facetedFilters={USER_FILTERS}
+          getRowId={(row) => row.id}
+          emptyState={
+            <div className="font-mono text-xs text-muted-foreground">No matching users.</div>
+          }
+        />
       )}
 
-      {/* Users list */}
-      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-        {usersQuery.isLoading
-          ? Array.from({ length: 3 }).map((_, i) => (
-              <div key={i} className="flex items-center justify-between gap-3 px-4 py-3.5">
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <Skeleton className="h-3.5 w-28" />
-                    <Skeleton className="h-3.5 w-40" />
-                    <Skeleton className="h-5 w-14 rounded-full" />
-                  </div>
-                  <Skeleton className="h-3 w-48" />
-                </div>
-                <Skeleton className="h-8 w-16 rounded-md" />
-              </div>
-            ))
-          : users.map((u) => {
-              const isSoleAdmin = u.role === "admin" && adminCount <= 1;
-              return (
-                <div
-                  key={u.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium">{u.name}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{u.email}</span>
-                      <Badge variant={u.role === "admin" ? "signal" : "concrete"}>{u.role}</Badge>
-                      {u.mustChangePassword && <Badge variant="amber">Reset required</Badge>}
-                    </div>
-                    {u.role === "member" && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {u.scopes.length === 0 ? (
-                          <span className="font-mono text-[10.5px] text-muted-foreground">
-                            No scopes assigned
-                          </span>
-                        ) : (
-                          u.scopes.map((s) => (
-                            <Badge key={s.id} variant="concrete">
-                              {s.bucket ?? "*"}
-                              {s.prefix ? `/${s.prefix}` : ""} · {s.preset}
-                            </Badge>
-                          ))
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <Button variant="outline" size="toolbar" onClick={() => setResetTarget(u)}>
-                      <KeyRound strokeWidth={1.5} className="h-3.5 w-3.5" />
-                      <span>Reset password</span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={isSoleAdmin}
-                      title={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
-                      className="text-muted-foreground hover:text-destructive"
-                      onClick={() => void handleDelete(u)}
-                    >
-                      <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-      </div>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title="Delete user account?"
+        description={
+          <>
+            Permanently delete{" "}
+            <span className="font-mono text-foreground">{deleteTarget?.name}</span> (
+            <span className="font-mono text-foreground">{deleteTarget?.email}</span>), revoke all
+            active sessions, and remove their scope permissions? This cannot be undone.
+          </>
+        }
+        confirmLabel="Delete user"
+        onConfirm={async () => {
+          if (deleteTarget) await handleDelete(deleteTarget);
+        }}
+      />
 
       <CreateUserDialog
         open={createOpen}
@@ -234,6 +367,7 @@ function CreateUserDialog({
   const [password, setPassword] = useState(() => generateStrongPassword());
   const [showPw, setShowPw] = useState(true);
   const [mustChange, setMustChange] = useState(true);
+
   const [scopes, setScopes] = useState<
     Array<{
       connectionId: string;
@@ -242,13 +376,16 @@ function CreateUserDialog({
       permissions: ScopePermission[];
     }>
   >([]);
+
   const [saving, setSaving] = useState(false);
 
   const addScope = () => {
     if (connections.length === 0) {
       toast.error("Create a storage connection first");
+
       return;
     }
+
     setScopes((prev) => [
       ...prev,
       {
@@ -263,6 +400,7 @@ function CreateUserDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
+
     try {
       await usersApi.create({
         name: name.trim(),
@@ -416,6 +554,7 @@ function CreateUserDialog({
 
                 {scopes.map((rule, idx) => {
                   const preset = detectPermissionPreset(rule.permissions);
+
                   return (
                     <div
                       key={idx}
@@ -492,6 +631,7 @@ function CreateUserDialog({
                       <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
                         {SCOPE_PERMISSIONS.map((perm) => {
                           const has = rule.permissions.includes(perm);
+
                           return (
                             <label
                               key={perm}
@@ -503,9 +643,11 @@ function CreateUserDialog({
                                   setScopes((prev) =>
                                     prev.map((r, i) => {
                                       if (i !== idx) return r;
+
                                       const next = checked
                                         ? [...new Set([...r.permissions, perm])]
                                         : r.permissions.filter((p) => p !== perm);
+
                                       return { ...r, permissions: next };
                                     }),
                                   )
@@ -544,6 +686,7 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
+
     try {
       await usersApi.resetPassword(user.id, {
         password,

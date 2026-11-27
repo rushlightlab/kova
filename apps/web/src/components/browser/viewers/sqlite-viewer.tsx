@@ -25,37 +25,41 @@ export default function SqliteViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const [tables, setTables] = useState<TableSnapshot[]>([]);
-  const [activeIdx, setActiveIdx] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const tooLarge = size > MAX_SQLITE_BYTES;
+  const loadKey = `${url}::${fullscreen ? "1" : "0"}`;
+
+  const [state, setState] = useState<{
+    key: string | null;
+    tables: TableSnapshot[];
+    error: string | null;
+  }>({ key: null, tables: [], error: null });
+
+  const [selection, setSelection] = useState<{ key: string; idx: number }>({
+    key: loadKey,
+    idx: 0,
+  });
 
   useEffect(() => {
+    if (tooLarge) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setActiveIdx(0);
-
-    if (size > MAX_SQLITE_BYTES) {
-      setError(`SQLite database is ${formatBytes(size)} (inline preview is capped at 25 MB).`);
-      setLoading(false);
-      return;
-    }
 
     async function load() {
       const [SQL, buf] = await Promise.all([
         initSqlJs({ locateFile: () => sqlWasmUrl }),
         fetch(url).then((r) => {
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
+
           return r.arrayBuffer();
         }),
       ]);
 
       const db = new SQL.Database(new Uint8Array(buf));
+
       try {
         const tableRes = db.exec(
           "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;",
         );
+
         const tableNames = (tableRes[0]?.values ?? []).map((v) => String(v[0]));
         const limit = fullscreen ? 250 : 60;
 
@@ -64,36 +68,45 @@ export default function SqliteViewer({
           const countRes = db.exec(`SELECT COUNT(*) FROM ${safeName};`);
           const totalRows = Number(countRes[0]?.values[0]?.[0] ?? 0);
           const dataRes = db.exec(`SELECT * FROM ${safeName} LIMIT ${limit};`);
+
           return {
             name,
             columns: dataRes[0]?.columns ?? [],
-            rows: (dataRes[0]?.values as unknown[][]) ?? [],
+            rows: dataRes[0]?.values ?? [],
             totalRows,
           };
         });
 
-        if (!cancelled) setTables(snapshots);
+        if (!cancelled) setState({ key: loadKey, tables: snapshots, error: null });
       } finally {
         db.close();
       }
     }
 
-    load()
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to open SQLite database");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    load().catch((err) => {
+      if (!cancelled) {
+        setState({
+          key: loadKey,
+          tables: [],
+          error: err instanceof Error ? err.message : "Failed to open SQLite database",
+        });
+      }
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [url, size, fullscreen]);
+  }, [url, loadKey, tooLarge, fullscreen]);
 
-  if (loading) {
+  if (tooLarge) {
+    return (
+      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
+        SQLite database is {formatBytes(size)} (inline preview is capped at 25 MB).
+      </div>
+    );
+  }
+
+  if (state.key !== loadKey) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
         Opening SQLite database...
@@ -101,15 +114,18 @@ export default function SqliteViewer({
     );
   }
 
-  if (error) {
+  if (state.error) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {error}
+        {state.error}
       </div>
     );
   }
 
+  const tables = state.tables;
+  const activeIdx = selection.key === loadKey ? selection.idx : 0;
   const active = tables[activeIdx];
+
   if (!active) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
@@ -129,7 +145,7 @@ export default function SqliteViewer({
             <button
               key={t.name}
               type="button"
-              onClick={() => setActiveIdx(idx)}
+              onClick={() => setSelection({ key: loadKey, idx })}
               className={`shrink-0 rounded px-2 py-0.5 font-mono text-[11px] transition-colors ${
                 idx === activeIdx
                   ? "bg-foreground text-background"

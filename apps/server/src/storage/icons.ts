@@ -20,6 +20,7 @@ export function validateConnectionIcon(raw: Uint8Array | Buffer): ValidatedIcon 
   if (bytes.length === 0) {
     throw new Error("Icon file is empty");
   }
+
   if (bytes.length > MAX_ICON_BYTES) {
     throw new Error(`Icon exceeds maximum size of ${MAX_ICON_BYTES / 1024} KB`);
   }
@@ -58,5 +59,6 @@ export function validateConnectionIcon(raw: Uint8Array | Buffer): ValidatedIcon 
   }
 
   const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+
   return { mimeType, bytes, hash };
 }

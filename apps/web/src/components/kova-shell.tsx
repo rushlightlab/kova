@@ -50,9 +50,11 @@ export interface KovaShellProps {
 export function KovaShell({ user, mode, sidebarContent, headerContent, children }: KovaShellProps) {
   const navigate = useNavigate();
   const { preference, setTheme } = useTheme();
+
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+
       return saved === null ? true : saved === "true";
     } catch {
       return true;
@@ -61,6 +63,7 @@ export function KovaShell({ user, mode, sidebarContent, headerContent, children 
 
   const handleOpenChange = (open: boolean) => {
     setSidebarOpen(open);
+
     try {
       localStorage.setItem(SIDEBAR_STORAGE_KEY, String(open));
     } catch {
@@ -86,11 +89,14 @@ export function KovaShell({ user, mode, sidebarContent, headerContent, children 
     });
   };
 
+  // SAFETY: React.CSSProperties does not type CSS custom properties (--sidebar-width).
+  const sidebarStyle = { "--sidebar-width": "15.5rem" } as React.CSSProperties;
+
   return (
     <SidebarProvider
       open={sidebarOpen}
       onOpenChange={handleOpenChange}
-      style={{ "--sidebar-width": "15.5rem" } as React.CSSProperties}
+      style={sidebarStyle}
       className="h-dvh overflow-hidden bg-sidebar"
     >
       <Sidebar variant="inset" className="border-r-0 bg-sidebar text-sidebar-foreground">

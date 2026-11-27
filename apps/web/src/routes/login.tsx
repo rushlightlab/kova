@@ -39,9 +39,11 @@ export function LoginPage() {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
+
     try {
       const res = await authApi.signInEmail({ email, password });
       await queryClient.invalidateQueries({ queryKey: ["auth"] });
+
       if (res.user?.mustChangePassword) {
         await navigate({ to: "/change-password" });
       } else {

@@ -25,9 +25,11 @@ const LazySpreadsheetViewer = lazy(() => import("@/components/browser/viewers/sp
 const LazyDocxViewer = lazy(() => import("@/components/browser/viewers/docx-viewer"));
 const LazyParquetViewer = lazy(() => import("@/components/browser/viewers/parquet-viewer"));
 const LazySqliteViewer = lazy(() => import("@/components/browser/viewers/sqlite-viewer"));
+
 const LazyDecodedImageViewer = lazy(
   () => import("@/components/browser/viewers/decoded-image-viewer"),
 );
+
 const LazyModel3dViewer = lazy(() => import("@/components/browser/viewers/model-3d-viewer"));
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "avif", "gif", "ico", "bmp", "svg"]);
@@ -45,6 +47,7 @@ const MODEL_3D_EXTS = new Set(["glb", "gltf", "stl", "obj"]);
 const CSV_EXTS = new Set(["csv", "tsv"]);
 const MD_EXTS = new Set(["md", "mdx"]);
 const HTML_EXTS = new Set(["html", "htm"]);
+
 const TEXT_CODE_EXTS = new Set([
   "json",
   "jsonc",
@@ -155,9 +158,11 @@ type PreviewKind =
 
 function getExt(key: string): string {
   const filename = key.split("/").pop()?.toLowerCase() ?? "";
+
   if (filename.startsWith(".") && !filename.slice(1).includes(".")) {
     return filename.slice(1);
   }
+
   return filename.includes(".") ? filename.split(".").pop()! : filename;
 }
 
@@ -166,13 +171,21 @@ function detectPreviewKind(key: string, contentType: string): PreviewKind {
   const mime = contentType.toLowerCase();
 
   if (HEIC_EXTS.has(ext) || mime === "image/heic" || mime === "image/heif") return "heic";
+
   if (TIFF_EXTS.has(ext) || mime === "image/tiff") return "tiff";
+
   if (IMAGE_EXTS.has(ext) || mime.startsWith("image/")) return "image";
+
   if (VIDEO_EXTS.has(ext) || mime.startsWith("video/")) return "video";
+
   if (AUDIO_EXTS.has(ext) || mime.startsWith("audio/")) return "audio";
+
   if (ext === "pdf" || mime === "application/pdf") return "pdf";
+
   if (FONT_EXTS.has(ext) || mime.startsWith("font/")) return "font";
+
   if (ARCHIVE_EXTS.has(ext) || mime === "application/zip") return "archive";
+
   if (
     SPREADSHEET_EXTS.has(ext) ||
     mime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
@@ -181,13 +194,16 @@ function detectPreviewKind(key: string, contentType: string): PreviewKind {
   ) {
     return "spreadsheet";
   }
+
   if (
     DOCX_EXTS.has(ext) ||
     mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   ) {
     return "docx";
   }
+
   if (PARQUET_EXTS.has(ext) || mime === "application/vnd.apache.parquet") return "parquet";
+
   if (
     SQLITE_EXTS.has(ext) ||
     mime === "application/vnd.sqlite3" ||
@@ -195,6 +211,7 @@ function detectPreviewKind(key: string, contentType: string): PreviewKind {
   ) {
     return "sqlite";
   }
+
   if (
     MODEL_3D_EXTS.has(ext) ||
     mime === "model/gltf-binary" ||
@@ -203,11 +220,17 @@ function detectPreviewKind(key: string, contentType: string): PreviewKind {
   ) {
     return "model3d";
   }
+
   if (MD_EXTS.has(ext) || mime === "text/markdown") return "markdown";
+
   if (CSV_EXTS.has(ext) || mime === "text/csv") return "csv";
+
   if (HTML_EXTS.has(ext) || mime === "text/html") return "html";
+
   if (ext === "json" || mime === "application/json") return "json";
+
   if (TEXT_CODE_EXTS.has(ext) || mime.startsWith("text/")) return "text";
+
   return "binary";
 }
 
@@ -265,16 +288,20 @@ export function ObjectPreview({
     () => detectPreviewKind(objectKey, head.contentType),
     [objectKey, head.contentType],
   );
+
   const ext = useMemo(() => getExt(objectKey), [objectKey]);
 
-  const [textContent, setTextContent] = useState<string | null>(null);
+  const [loadedText, setLoadedText] = useState<{ url: string | null; content: string | null }>({
+    url: null,
+    content: null,
+  });
+
   const [draft, setDraft] = useState<string>("");
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [hexPeek, setHexPeek] = useState<string | null>(null);
   const [fontFamily, setFontFamily] = useState<string | null>(null);
-  const [loadingText, setLoadingText] = useState(false);
   const [peekingRange, setPeekingRange] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [jsonMode, setJsonMode] = useState<"tree" | "raw">("tree");
@@ -286,24 +313,17 @@ export function ObjectPreview({
   const isTextLike =
     kind === "markdown" || kind === "csv" || kind === "html" || kind === "json" || kind === "text";
 
-  useEffect(() => {
-    setTextContent(null);
-    setDraft("");
-    setIsEditing(false);
-    setConflictError(null);
-    setHexPeek(null);
-    setFontFamily(null);
-    setPeekingRange(false);
-    setFullscreenOpen(false);
-  }, [connectionId, bucket, objectKey]);
+  const shouldAutoLoadText =
+    Boolean(previewUrl) && isTextLike && (kind === "csv" || head.size <= MAX_AUTO_TEXT_BYTES);
+
+  const textContent = loadedText.url === previewUrl ? loadedText.content : null;
+  const loadingText = shouldAutoLoadText && loadedText.url !== previewUrl;
 
   // Load text/CSV/JSON/HTML/Markdown (respecting 2 MB cap; CSV uses 1 MB Range peek)
   useEffect(() => {
-    if (!previewUrl || !isTextLike) return;
-    if (kind !== "csv" && head.size > MAX_AUTO_TEXT_BYTES) return;
+    if (!previewUrl || !shouldAutoLoadText) return;
 
     let cancelled = false;
-    setLoadingText(true);
 
     const headers: HeadersInit =
       kind === "csv" && head.size > 1024 * 1024 ? { Range: "bytes=0-1048575" } : {};
@@ -312,21 +332,18 @@ export function ObjectPreview({
       .then((res) => res.text())
       .then((txt) => {
         if (!cancelled) {
-          setTextContent(txt);
+          setLoadedText({ url: previewUrl, content: txt });
           setDraft(txt);
         }
       })
       .catch(() => {
-        if (!cancelled) setTextContent(null);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingText(false);
+        if (!cancelled) setLoadedText({ url: previewUrl, content: null });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [previewUrl, isTextLike, kind, head.size]);
+  }, [previewUrl, shouldAutoLoadText, kind, head.size]);
 
   // Load FontFace specimen for font files
   useEffect(() => {
@@ -343,6 +360,7 @@ export function ObjectPreview({
         }
       })
       .catch(() => {});
+
     return () => {
       cancelled = true;
     };
@@ -351,12 +369,14 @@ export function ObjectPreview({
   const handlePeek256Kb = async () => {
     if (!previewUrl) return;
     setPeekingRange(true);
+
     try {
       const res = await fetch(previewUrl, {
         headers: { Range: "bytes=0-262143" },
       });
+
       const txt = await res.text();
-      setTextContent(txt);
+      setLoadedText({ url: previewUrl, content: txt });
       setDraft(txt);
     } catch {
       toast.error("Failed to fetch range preview");
@@ -367,23 +387,30 @@ export function ObjectPreview({
 
   const handleHexPeek = async () => {
     if (!previewUrl) return;
+
     try {
       const res = await fetch(previewUrl, {
         headers: { Range: "bytes=0-1023" },
       });
+
       const buf = new Uint8Array(await res.arrayBuffer());
       const lines: string[] = [];
+
       for (let i = 0; i < buf.length; i += 16) {
         const slice = buf.slice(i, i + 16);
+
         const hex = Array.from(slice)
           .map((b) => b.toString(16).padStart(2, "0"))
           .join(" ")
           .padEnd(47, " ");
+
         const ascii = Array.from(slice)
           .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : "."))
           .join("");
+
         lines.push(`${i.toString(16).padStart(4, "0")}  ${hex}  ${ascii}`);
       }
+
       setHexPeek(lines.join("\n"));
     } catch {
       toast.error("Hex peek failed");
@@ -393,6 +420,7 @@ export function ObjectPreview({
   const handleSave = async () => {
     setSaving(true);
     setConflictError(null);
+
     try {
       await objectsApi.saveContent({
         connectionId,
@@ -402,7 +430,7 @@ export function ObjectPreview({
         contentType: head.contentType || "text/plain; charset=utf-8",
         ifMatch: head.etag,
       });
-      setTextContent(draft);
+      setLoadedText({ url: previewUrl, content: draft });
       setIsEditing(false);
       toast.success("Saved changes");
       onSaved();
@@ -420,13 +448,16 @@ export function ObjectPreview({
   // Cmd/Ctrl+S shortcut while editing
   useEffect(() => {
     if (!isEditing) return;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void handleSave();
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
+
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
@@ -631,9 +662,9 @@ export function ObjectPreview({
   }
 
   if (kind === "model3d") {
-    const modelExt = (
-      ext === "glb" || ext === "gltf" || ext === "stl" || ext === "obj" ? ext : "glb"
-    ) as "glb" | "gltf" | "stl" | "obj";
+    const modelExt: "glb" | "gltf" | "stl" | "obj" =
+      ext === "glb" || ext === "gltf" || ext === "stl" || ext === "obj" ? ext : "glb";
+
     return (
       <>
         <Suspense fallback={<ViewerFallback label="Loading 3D viewer..." />}>
@@ -705,14 +736,16 @@ export function ObjectPreview({
                 : "max-h-72 overflow-auto rounded-lg border border-border bg-card p-3.5 text-xs"
             }`}
             dangerouslySetInnerHTML={{
-              __html: DOMPurify.sanitize(marked.parse(textContent) as string),
+              __html: DOMPurify.sanitize(marked.parse(textContent, { async: false })),
             }}
           />
         );
       }
+
       if (kind === "csv") {
         return <CsvTablePreview raw={textContent} fullscreen={expanded} />;
       }
+
       if (kind === "html" && htmlMode === "rendered") {
         return (
           <iframe
@@ -725,9 +758,11 @@ export function ObjectPreview({
           />
         );
       }
+
       if (kind === "json" && jsonMode === "tree") {
         return <JsonTreeViewer raw={textContent} fullscreen={expanded} />;
       }
+
       if (kind === "json") {
         return (
           <pre
@@ -739,6 +774,7 @@ export function ObjectPreview({
           </pre>
         );
       }
+
       return (
         <pre
           className={`${
@@ -901,6 +937,7 @@ function CsvTablePreview({ raw, fullscreen = false }: { raw: string; fullscreen?
   );
 
   const rows = parsed.data;
+
   if (rows.length === 0) {
     return (
       <div className="rounded-lg border border-border p-3 font-mono text-xs text-muted-foreground">
@@ -910,6 +947,7 @@ function CsvTablePreview({ raw, fullscreen = false }: { raw: string; fullscreen?
   }
 
   const [header, ...body] = rows;
+
   return (
     <div
       className={`${fullscreen ? "h-full" : "max-h-72"} overflow-auto rounded-lg border border-border`}

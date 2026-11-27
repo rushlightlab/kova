@@ -1,33 +1,44 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, Link2, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { ObjectPreview } from "@/components/browser/object-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError, objectsApi, sharesApi, type ConnectionDto } from "@/lib/api";
 import { formatBytes } from "@/lib/uploader";
 
-const SHORT_MIME_LABELS: Record<string, string> = {
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX · Word",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX · Excel",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PPTX · PowerPoint",
-  "application/vnd.oasis.opendocument.spreadsheet": "ODS · Spreadsheet",
-  "application/vnd.oasis.opendocument.text": "ODT · Document",
-  "application/vnd.ms-excel": "XLS · Excel",
-  "application/msword": "DOC · Word",
-  "application/vnd.apache.parquet": "Parquet",
-  "application/vnd.sqlite3": "SQLite",
-  "application/x-sqlite3": "SQLite",
-  "application/octet-stream": "Binary (octet-stream)",
-};
+const SHORT_MIME_LABELS = new Map<string, string>(
+  Object.entries({
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX · Word",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX · Excel",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+      "PPTX · PowerPoint",
+    "application/vnd.oasis.opendocument.spreadsheet": "ODS · Spreadsheet",
+    "application/vnd.oasis.opendocument.text": "ODT · Document",
+    "application/vnd.ms-excel": "XLS · Excel",
+    "application/msword": "DOC · Word",
+    "application/vnd.apache.parquet": "Parquet",
+    "application/vnd.sqlite3": "SQLite",
+    "application/x-sqlite3": "SQLite",
+    "application/octet-stream": "Binary (octet-stream)",
+  }),
+);
 
-function formatMimeBadge(contentType: string): { label: string; isShortened: boolean } {
+interface MimeBadge {
+  label: string;
+  isShortened: boolean;
+}
+
+function formatMimeBadge(contentType: string): MimeBadge {
   const base = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  const friendly = SHORT_MIME_LABELS[base];
+  const friendly = SHORT_MIME_LABELS.get(base);
+
   if (friendly) return { label: friendly, isShortened: true };
+
   return { label: contentType, isShortened: false };
 }
 
@@ -49,6 +60,7 @@ export function ObjectInspector({
   onRenamed: (newKey: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const [mountedAt] = useState(() => Date.now());
   const [tab, setTab] = useState<"preview" | "metadata">("preview");
   const [contentType, setContentType] = useState("");
   const [cacheControl, setCacheControl] = useState("");
@@ -63,7 +75,7 @@ export function ObjectInspector({
 
   const sharesQuery = useQuery({
     queryKey: ["shares"],
-    queryFn: sharesApi.list,
+    queryFn: () => sharesApi.list(),
   });
 
   const activeShare = (sharesQuery.data?.shares ?? []).find(
@@ -71,7 +83,7 @@ export function ObjectInspector({
       s.connectionId === connection.id &&
       s.bucket === bucket &&
       s.prefix === objectKey &&
-      (!s.expiresAt || s.expiresAt > Date.now()),
+      (!s.expiresAt || s.expiresAt > mountedAt),
   );
 
   const presignQuery = useQuery({
@@ -83,8 +95,10 @@ export function ObjectInspector({
           bucket,
           key: objectKey,
         });
+
         return { url: `/api/objects/proxy?${qs.toString()}` };
       }
+
       return objectsApi.presignGet({
         connectionId: connection.id,
         bucket,
@@ -95,14 +109,13 @@ export function ObjectInspector({
     },
   });
 
-  useEffect(() => {
-    if (headQuery.data) {
-      setContentType(headQuery.data.contentType);
-      setCacheControl(headQuery.data.cacheControl);
-      setContentDisposition(headQuery.data.contentDisposition);
-      setCustomMeta(Object.entries(headQuery.data.metadata).map(([k, v]) => ({ k, v })));
-    }
-  }, [headQuery.data]);
+  const initMetadataForm = () => {
+    if (!headQuery.data) return;
+    setContentType(headQuery.data.contentType);
+    setCacheControl(headQuery.data.cacheControl);
+    setContentDisposition(headQuery.data.contentDisposition);
+    setCustomMeta(Object.entries(headQuery.data.metadata).map(([k, v]) => ({ k, v })));
+  };
 
   const filename = objectKey.split("/").pop() ?? objectKey;
 
@@ -114,6 +127,7 @@ export function ObjectInspector({
         key: objectKey,
         expiresIn: 3600,
       });
+
       await navigator.clipboard.writeText(url);
       toast.success("Copied 1h presigned URL");
     } catch {
@@ -123,7 +137,9 @@ export function ObjectInspector({
 
   const handleRename = async () => {
     const nextKey = window.prompt("Rename / move object key:", objectKey);
+
     if (!nextKey || nextKey.trim() === objectKey) return;
+
     try {
       await objectsApi.rename({
         connectionId: connection.id,
@@ -137,6 +153,9 @@ export function ObjectInspector({
       toast.error(err instanceof ApiError ? err.message : "Rename failed");
     }
   };
+
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [confirmRevokeShareOpen, setConfirmRevokeShareOpen] = useState(false);
 
   const handleDelete = async () => {
     try {
@@ -152,14 +171,31 @@ export function ObjectInspector({
     }
   };
 
+  const handleRevokeShare = async () => {
+    if (!activeShare) return;
+
+    try {
+      await sharesApi.revoke(activeShare.id);
+      await queryClient.invalidateQueries({
+        queryKey: ["shares"],
+      });
+      toast.success("Stopped sharing");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to revoke share");
+    }
+  };
+
   const handleSaveMetadata = async (e: FormEvent) => {
     e.preventDefault();
     setSavingMeta(true);
+
     try {
       const metadata: Record<string, string> = {};
+
       for (const pair of customMeta) {
         if (pair.k.trim()) metadata[pair.k.trim()] = pair.v;
       }
+
       await objectsApi.updateMetadata({
         connectionId: connection.id,
         bucket,
@@ -202,7 +238,10 @@ export function ObjectInspector({
             </button>
             <button
               type="button"
-              onClick={() => setTab("metadata")}
+              onClick={() => {
+                initMetadataForm();
+                setTab("metadata");
+              }}
               className={`rounded px-2 py-0.5 ${
                 tab === "metadata"
                   ? "bg-foreground text-background"
@@ -237,8 +276,10 @@ export function ObjectInspector({
                 if (activeShare) {
                   await navigator.clipboard.writeText(activeShare.url).catch(() => {});
                   toast.success("Copied active share link");
+
                   return;
                 }
+
                 try {
                   const res = await sharesApi.create({
                     connectionId: connection.id,
@@ -247,6 +288,7 @@ export function ObjectInspector({
                     mode: "download",
                     expiresInHours: 168,
                   });
+
                   await queryClient.invalidateQueries({ queryKey: ["shares"] });
                   await navigator.clipboard.writeText(res.share.url).catch(() => {});
                   toast.success("Created 7d scoped share link & copied");
@@ -266,7 +308,7 @@ export function ObjectInspector({
               variant="ghost"
               size="icon-sm"
               className="ml-auto text-muted-foreground hover:text-destructive"
-              onClick={() => void handleDelete()}
+              onClick={() => setConfirmDeleteOpen(true)}
               title="Delete object"
             >
               <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
@@ -277,6 +319,7 @@ export function ObjectInspector({
             <>
               {headQuery.data ? (
                 <ObjectPreview
+                  key={`${connection.id}:${bucket}:${objectKey}`}
                   connectionId={connection.id}
                   bucket={bucket}
                   objectKey={objectKey}
@@ -326,6 +369,7 @@ export function ObjectInspector({
                     <div className="flex min-w-0 justify-end">
                       {(() => {
                         const { label } = formatMimeBadge(headQuery.data.contentType);
+
                         return (
                           <button
                             type="button"
@@ -406,19 +450,7 @@ export function ObjectInspector({
                         variant="ghost"
                         size="xs"
                         className="text-destructive hover:text-destructive"
-                        onClick={async () => {
-                          try {
-                            await sharesApi.revoke(activeShare.id);
-                            await queryClient.invalidateQueries({
-                              queryKey: ["shares"],
-                            });
-                            toast.success("Stopped sharing");
-                          } catch (err) {
-                            toast.error(
-                              err instanceof ApiError ? err.message : "Failed to revoke share",
-                            );
-                          }
-                        }}
+                        onClick={() => setConfirmRevokeShareOpen(true)}
                       >
                         Stop sharing
                       </Button>
@@ -521,6 +553,35 @@ export function ObjectInspector({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title="Delete file?"
+        description={
+          <>
+            Permanently delete <span className="font-mono text-foreground">{filename}</span> from{" "}
+            <span className="font-mono text-foreground">{bucket}</span>? This cannot be undone.
+          </>
+        }
+        confirmLabel="Delete file"
+        onConfirm={handleDelete}
+      />
+
+      <ConfirmDialog
+        open={confirmRevokeShareOpen}
+        onOpenChange={setConfirmRevokeShareOpen}
+        title="Stop sharing this file?"
+        description={
+          <>
+            Revoking the share link for{" "}
+            <span className="font-mono text-foreground">{filename}</span> will immediately disable
+            public access for anyone using the URL.
+          </>
+        }
+        confirmLabel="Stop sharing"
+        onConfirm={handleRevokeShare}
+      />
     </div>
   );
 }

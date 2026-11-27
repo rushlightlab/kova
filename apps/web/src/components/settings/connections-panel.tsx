@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   Eye,
@@ -16,11 +16,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { PROVIDER_KINDS, PROVIDER_PRESETS, type ProviderKind } from "@kova/shared";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
+import { useServerTable } from "@/components/data-table/use-server-table";
 import { Badge } from "@/components/ui/badge";
 import { InlineError } from "@/components/inline-error";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -31,6 +35,23 @@ import {
 import { Input } from "@/components/ui/input";
 import { ApiError, connectionsApi, type ConnectionDto, type ProbeResultDto } from "@/lib/api";
 
+const PROVIDER_FILTER_OPTIONS = Object.entries(PROVIDER_PRESETS).map(([value, p]) => ({
+  label: p.label,
+  value,
+}));
+
+const CONNECTION_FILTERS: FacetedFilterConfig[] = [
+  { id: "provider", title: "Provider", options: PROVIDER_FILTER_OPTIONS },
+  {
+    id: "mode",
+    title: "Mode",
+    options: [
+      { label: "Direct", value: "direct" },
+      { label: "Proxy", value: "proxy" },
+    ],
+  },
+];
+
 export function ConnectionsPanel({
   autoOpenNew = false,
   initialProvider,
@@ -39,56 +60,222 @@ export function ConnectionsPanel({
   initialProvider?: string;
 } = {}) {
   const queryClient = useQueryClient();
-  const validInitialProvider = PROVIDER_KINDS.includes(initialProvider as ProviderKind)
-    ? (initialProvider as ProviderKind)
-    : undefined;
+  const validInitialProvider = PROVIDER_KINDS.find((k) => k === initialProvider);
   const [dialogOpen, setDialogOpen] = useState(autoOpenNew);
   const [editingConnection, setEditingConnection] = useState<ConnectionDto | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (autoOpenNew) {
-      setEditingConnection(null);
-      setDialogOpen(true);
-    }
-  }, [autoOpenNew, initialProvider]);
+  const serverState = useServerTable({
+    defaultPageSize: 10,
+    defaultSortBy: "name",
+    defaultSortDesc: false,
+  });
+
+  const providerCsv = serverState.getFilterCsv("provider");
+  const modeCsv = serverState.getFilterCsv("mode");
 
   const connectionsQuery = useQuery({
-    queryKey: ["connections"],
-    queryFn: connectionsApi.list,
+    queryKey: ["connections", "table", serverState.queryParams, providerCsv, modeCsv],
+    queryFn: () =>
+      connectionsApi.list({
+        ...serverState.queryParams,
+        provider: providerCsv,
+        mode: modeCsv,
+      }),
+    placeholderData: keepPreviousData,
   });
 
   const connections = connectionsQuery.data?.connections ?? [];
+  const pagination = connectionsQuery.data?.pagination;
 
-  const handleTest = async (conn: ConnectionDto) => {
-    setTestingId(conn.id);
-    try {
-      const res = await connectionsApi.test(conn.id);
-      await queryClient.invalidateQueries({ queryKey: ["connections"] });
-      await queryClient.invalidateQueries({ queryKey: ["buckets", conn.id] });
-      if (res.ok) {
-        toast.success(
-          `${conn.name}: connected (${res.discoveredBuckets.length} bucket${res.discoveredBuckets.length === 1 ? "" : "s"} · ${res.latencyMs}ms)`,
-        );
-      } else {
-        toast.error(res.error?.message ?? "Connection test failed");
+  const handleTest = useCallback(
+    async (conn: ConnectionDto) => {
+      setTestingId(conn.id);
+
+      try {
+        const res = await connectionsApi.test(conn.id);
+        await queryClient.invalidateQueries({ queryKey: ["connections"] });
+        await queryClient.invalidateQueries({ queryKey: ["buckets", conn.id] });
+
+        if (res.ok) {
+          toast.success(
+            `${conn.name}: connected (${res.discoveredBuckets.length} bucket${res.discoveredBuckets.length === 1 ? "" : "s"} · ${res.latencyMs}ms)`,
+          );
+        } else {
+          toast.error(res.error?.message ?? "Connection test failed");
+        }
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Test failed");
+      } finally {
+        setTestingId(null);
       }
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Test failed");
-    } finally {
-      setTestingId(null);
-    }
-  };
+    },
+    [queryClient],
+  );
 
-  const handleDelete = async (conn: ConnectionDto) => {
-    try {
-      await connectionsApi.remove(conn.id);
-      await queryClient.invalidateQueries({ queryKey: ["connections"] });
-      toast.success(`Removed ${conn.name}`);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Delete failed");
-    }
-  };
+  const [deleteTarget, setDeleteTarget] = useState<ConnectionDto | null>(null);
+
+  const handleDelete = useCallback(
+    async (conn: ConnectionDto) => {
+      try {
+        await connectionsApi.remove(conn.id);
+        await queryClient.invalidateQueries({ queryKey: ["connections"] });
+        toast.success(`Removed ${conn.name}`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Delete failed");
+      }
+    },
+    [queryClient],
+  );
+
+  const columns = useMemo<DataTableColumnDef<ConnectionDto>[]>(
+    () => [
+      {
+        id: "name",
+        accessorKey: "name",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Connection" />,
+        cell: ({ row }) => {
+          const conn = row.original;
+
+          return (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary font-mono text-[11px] font-medium">
+                {conn.iconKind === "image" && conn.iconValue ? (
+                  <img
+                    src={`/api/connections/${conn.id}/icon?v=${conn.iconValue}`}
+                    alt={conn.name}
+                    className="h-full w-full rounded-lg object-cover"
+                  />
+                ) : (
+                  conn.iconValue || conn.name.slice(0, 2).toUpperCase()
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="truncate font-mono text-xs font-medium text-foreground">
+                  {conn.name}
+                </div>
+                <div className="font-mono text-[10px] text-muted-foreground">
+                  key {conn.accessKeyPreview}
+                </div>
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        id: "provider",
+        accessorKey: "provider",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Provider" />,
+        cell: ({ row }) => (
+          <Badge variant="concrete">
+            {PROVIDER_PRESETS[row.original.provider]?.label ?? row.original.provider}
+          </Badge>
+        ),
+      },
+      {
+        id: "region",
+        accessorKey: "region",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Endpoint / Region" />,
+        cell: ({ row }) => (
+          <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
+            {row.original.endpoint || row.original.region}
+          </div>
+        ),
+      },
+      {
+        id: "mode",
+        enableSorting: false,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Mode" />,
+        cell: ({ row }) => {
+          const conn = row.original;
+
+          return (
+            <div className="flex items-center gap-1.5">
+              {conn.proxyMode ? (
+                <Badge variant="amber">Proxy</Badge>
+              ) : (
+                <Badge variant="concrete">Direct</Badge>
+              )}
+              {conn.capabilities?.scopedKey && <Badge variant="concrete">Scoped</Badge>}
+            </div>
+          );
+        },
+      },
+      {
+        id: "buckets",
+        enableSorting: false,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Buckets" />,
+        cell: ({ row }) => {
+          const buckets = row.original.allowedBuckets;
+
+          if (buckets && buckets.length > 0) {
+            return (
+              <span className="font-mono text-[11px] text-foreground">
+                {buckets.slice(0, 2).join(", ")}
+                {buckets.length > 2 ? ` +${buckets.length - 2}` : ""}
+              </span>
+            );
+          }
+
+          return (
+            <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+              {row.original.capabilities?.listBuckets ? "Auto-list" : "All"}
+            </span>
+          );
+        },
+      },
+      {
+        id: "actions",
+        enableSorting: false,
+        enableHiding: false,
+        header: () => <div className="text-right">Actions</div>,
+        cell: ({ row }) => {
+          const conn = row.original;
+
+          return (
+            <div className="flex items-center justify-end gap-1">
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-7 px-2"
+                disabled={testingId === conn.id}
+                onClick={() => void handleTest(conn)}
+              >
+                {testingId === conn.id ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw strokeWidth={1.5} className="h-3 w-3" />
+                )}
+                <span>Test</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-7 px-2"
+                onClick={() => {
+                  setEditingConnection(conn);
+                  setDialogOpen(true);
+                }}
+              >
+                <Pencil strokeWidth={1.5} className="h-3 w-3" />
+                <span>Edit</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                onClick={() => setDeleteTarget(conn)}
+                title="Delete connection"
+              >
+                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          );
+        },
+      },
+    ],
+    [testingId, handleTest],
+  );
 
   return (
     <div className="space-y-4">
@@ -112,134 +299,67 @@ export function ConnectionsPanel({
         </Button>
       </div>
 
-      {connectionsQuery.isLoading ? (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-          {Array.from({ length: 2 }).map((_, i) => (
-            <div key={i} className="flex items-center justify-between gap-3 px-4 py-3.5">
-              <div className="flex items-center gap-3">
-                <Skeleton className="h-9 w-9 rounded-lg" />
-                <div className="space-y-2">
-                  <Skeleton className="h-3.5 w-36" />
-                  <Skeleton className="h-3 w-56" />
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Skeleton className="h-8 w-16 rounded-md" />
-                <Skeleton className="h-8 w-16 rounded-md" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : connectionsQuery.isError ? (
+      {connectionsQuery.isError ? (
         <InlineError
           error={connectionsQuery.error}
           fallback="Could not load storage connections."
           onRetry={() => void connectionsQuery.refetch()}
         />
-      ) : connections.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-card p-8 text-center">
-          <HardDrive strokeWidth={1.5} className="mx-auto h-6 w-6 text-muted-foreground" />
-          <div className="mt-2 font-display text-sm font-bold">No storage connections yet</div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Connect Cloudflare R2, AWS S3, Backblaze B2, MinIO, Garage, or RustFS.
-          </p>
-        </div>
       ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-          {connections.map((conn) => (
-            <div
-              key={conn.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary font-mono text-xs font-medium">
-                  {conn.iconKind === "image" && conn.iconValue ? (
-                    <img
-                      src={`/api/connections/${conn.id}/icon?v=${conn.iconValue}`}
-                      alt={conn.name}
-                      className="h-full w-full rounded-lg object-cover"
-                    />
-                  ) : (
-                    conn.iconValue || conn.name.slice(0, 2).toUpperCase()
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-mono text-xs font-medium text-foreground">
-                      {conn.name}
-                    </span>
-                    <Badge variant="concrete">
-                      {PROVIDER_PRESETS[conn.provider]?.label ?? conn.provider}
-                    </Badge>
-                    {conn.proxyMode && <Badge variant="amber">Proxy</Badge>}
-                    {conn.capabilities?.scopedKey && <Badge variant="concrete">Scoped Key</Badge>}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
-                    <span>{conn.endpoint || `region: ${conn.region}`}</span>
-                    <span>·</span>
-                    <span>key {conn.accessKeyPreview}</span>
-                    {conn.allowedBuckets && conn.allowedBuckets.length > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>buckets: {conn.allowedBuckets.join(", ")}</span>
-                      </>
-                    )}
-                    {conn.capabilities && (
-                      <>
-                        <span>·</span>
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          {conn.capabilities.listBuckets ? "ListBuckets" : "Scoped"}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
+        <DataTable
+          columns={columns}
+          data={connections}
+          totalRows={pagination?.total ?? connections.length}
+          pageCount={pagination?.pageCount ?? 1}
+          serverState={serverState}
+          loading={connectionsQuery.isLoading}
+          fetching={connectionsQuery.isFetching}
+          searchPlaceholder="Search connections..."
+          facetedFilters={CONNECTION_FILTERS}
+          getRowId={(row) => row.id}
+          emptyState={
+            <div className="py-4 text-center">
+              <HardDrive strokeWidth={1.5} className="mx-auto h-6 w-6 text-muted-foreground" />
+              <div className="mt-2 font-display text-sm font-bold">
+                {serverState.hasActiveFilters
+                  ? "No matching connections"
+                  : "No storage connections yet"}
               </div>
-
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="toolbar"
-                  disabled={testingId === conn.id}
-                  onClick={() => void handleTest(conn)}
-                >
-                  {testingId === conn.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw strokeWidth={1.5} className="h-3.5 w-3.5" />
-                  )}
-                  <span>Test</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="toolbar"
-                  onClick={() => {
-                    setEditingConnection(conn);
-                    setDialogOpen(true);
-                  }}
-                >
-                  <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
-                  <span>Edit</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-muted-foreground hover:text-destructive"
-                  onClick={() => void handleDelete(conn)}
-                  title="Delete connection"
-                >
-                  <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-                </Button>
-              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {serverState.hasActiveFilters
+                  ? "Try clearing your search or filters."
+                  : "Connect Cloudflare R2, AWS S3, Backblaze B2, MinIO, Garage, or RustFS."}
+              </p>
             </div>
-          ))}
-        </div>
+          }
+        />
       )}
 
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title="Delete storage connection?"
+        description={
+          <>
+            Remove <span className="font-mono text-foreground">{deleteTarget?.name}</span> along
+            with its stored credentials, RBAC scope rules, and bookmarks? Objects in your bucket
+            will not be affected.
+          </>
+        }
+        confirmLabel="Delete connection"
+        onConfirm={async () => {
+          if (deleteTarget) await handleDelete(deleteTarget);
+        }}
+      />
+
       <ConnectionFormDialog
+        key={`${dialogOpen ? "open" : "closed"}:${editingConnection?.id ?? "new"}:${validInitialProvider ?? ""}`}
         open={dialogOpen}
         onOpenChange={(open) => {
           setDialogOpen(open);
+
           if (!open) setEditingConnection(null);
         }}
         editing={editingConnection}
@@ -270,14 +390,19 @@ function ConnectionFormDialog({
   const startingProvider: ProviderKind = editing?.provider ?? initialProvider ?? "cloudflare-r2";
 
   const [provider, setProvider] = useState<ProviderKind>(startingProvider);
-  const [name, setName] = useState("");
-  const [endpoint, setEndpoint] = useState("");
-  const [region, setRegion] = useState(PROVIDER_PRESETS[startingProvider].defaultRegion);
-  const [forcePathStyle, setForcePathStyle] = useState(
-    PROVIDER_PRESETS[startingProvider].forcePathStyle,
+  const [name, setName] = useState(editing?.name ?? "");
+  const [endpoint, setEndpoint] = useState(editing?.endpoint ?? "");
+
+  const [region, setRegion] = useState(
+    editing?.region ?? PROVIDER_PRESETS[startingProvider].defaultRegion,
   );
-  const [proxyMode, setProxyMode] = useState(false);
-  const [allowedBuckets, setAllowedBuckets] = useState<string[]>([]);
+
+  const [forcePathStyle, setForcePathStyle] = useState(
+    editing?.forcePathStyle ?? PROVIDER_PRESETS[startingProvider].forcePathStyle,
+  );
+
+  const [proxyMode, setProxyMode] = useState(editing?.proxyMode ?? false);
+  const [allowedBuckets, setAllowedBuckets] = useState<string[]>(editing?.allowedBuckets ?? []);
   const [bucketDraft, setBucketDraft] = useState("");
   const [accessKeyId, setAccessKeyId] = useState("");
   const [secretAccessKey, setSecretAccessKey] = useState("");
@@ -285,37 +410,6 @@ function ConnectionFormDialog({
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProbeResultDto | null>(null);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    if (editing) {
-      setProvider(editing.provider);
-      setName(editing.name);
-      setEndpoint(editing.endpoint ?? "");
-      setRegion(editing.region);
-      setForcePathStyle(editing.forcePathStyle);
-      setProxyMode(editing.proxyMode);
-      setAllowedBuckets(editing.allowedBuckets ?? []);
-      setBucketDraft("");
-      setAccessKeyId("");
-      setSecretAccessKey("");
-      setProbeResult(null);
-    } else {
-      const next = initialProvider ?? "cloudflare-r2";
-      const preset = PROVIDER_PRESETS[next];
-      setProvider(next);
-      setName("");
-      setEndpoint("");
-      setRegion(preset.defaultRegion);
-      setForcePathStyle(preset.forcePathStyle);
-      setProxyMode(false);
-      setAllowedBuckets([]);
-      setBucketDraft("");
-      setAccessKeyId("");
-      setSecretAccessKey("");
-      setProbeResult(null);
-    }
-  }, [open, editing, initialProvider]);
 
   const selectProvider = (next: ProviderKind) => {
     const preset = PROVIDER_PRESETS[next];
@@ -330,10 +424,12 @@ function ConnectionFormDialog({
       .split(/[\s,]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+
     if (incoming.length === 0) return allowedBuckets;
     const next = [...new Set([...allowedBuckets, ...incoming])];
     setAllowedBuckets(next);
     setBucketDraft("");
+
     return next;
   };
 
@@ -346,8 +442,10 @@ function ConnectionFormDialog({
   const handleProbe = async () => {
     setProbing(true);
     setProbeResult(null);
+
     try {
       let res: ProbeResultDto;
+
       if (isEdit && !accessKeyId.trim() && !secretAccessKey) {
         const effectiveBuckets = getEffectiveBuckets();
         res = await connectionsApi.test(editing.id, {
@@ -370,6 +468,7 @@ function ConnectionFormDialog({
           secretAccessKey,
         });
       }
+
       setProbeResult(res);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Probe failed");
@@ -381,10 +480,12 @@ function ConnectionFormDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
+
     try {
       const effectiveBuckets = getEffectiveBuckets();
+
       if (isEdit) {
-        await connectionsApi.update(editing.id, {
+        const updatePayload: Parameters<typeof connectionsApi.update>[1] = {
           name: name.trim(),
           provider,
           endpoint: endpoint.trim() || null,
@@ -392,9 +493,17 @@ function ConnectionFormDialog({
           forcePathStyle,
           proxyMode,
           allowedBuckets: effectiveBuckets.length > 0 ? effectiveBuckets : null,
-          ...(accessKeyId.trim() ? { accessKeyId: accessKeyId.trim() } : {}),
-          ...(secretAccessKey ? { secretAccessKey } : {}),
-        });
+        };
+
+        if (accessKeyId.trim()) {
+          updatePayload.accessKeyId = accessKeyId.trim();
+        }
+
+        if (secretAccessKey) {
+          updatePayload.secretAccessKey = secretAccessKey;
+        }
+
+        await connectionsApi.update(editing.id, updatePayload);
         toast.success("Connection updated");
       } else {
         const { connection } = await connectionsApi.create({
@@ -408,10 +517,12 @@ function ConnectionFormDialog({
           accessKeyId: accessKeyId.trim(),
           secretAccessKey,
         });
+
         // Automatically probe capabilities & discover buckets right after saving
         await connectionsApi.test(connection.id).catch(() => {});
         toast.success("Connection added");
       }
+
       await onSaved();
       onOpenChange(false);
     } catch (err) {
@@ -551,6 +662,7 @@ function ConnectionFormDialog({
                   value={bucketDraft}
                   onChange={(e) => {
                     const val = e.target.value;
+
                     if (val.includes(",")) {
                       commitBucketDraft(val);
                     } else {
@@ -640,6 +752,7 @@ function ConnectionFormDialog({
                   <div className="flex flex-wrap gap-1.5 pt-0.5">
                     {probeResult.discoveredBuckets.map((b) => {
                       const pinned = allowedBuckets.includes(b);
+
                       return (
                         <button
                           key={b}

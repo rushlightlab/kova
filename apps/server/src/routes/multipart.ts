@@ -58,6 +58,7 @@ const abortMultipartSchema = z.object({
 
 function parentPrefixOf(key: string): string {
   const idx = key.lastIndexOf("/");
+
   return idx === -1 ? "" : key.slice(0, idx + 1);
 }
 
@@ -75,6 +76,7 @@ export function createMultipartRoutes(deps: {
       .from(connections)
       .where(eq(connections.id, connectionId))
       .limit(1);
+
     return conn ?? null;
   }
 
@@ -82,28 +84,33 @@ export function createMultipartRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = createMultipartSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, contentType } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     try {
       const client = clientPool.getClient(conn);
+
       const res = await client.send(
         new CreateMultipartUploadCommand({
           Bucket: bucket,
@@ -111,10 +118,12 @@ export function createMultipartRoutes(deps: {
           ContentType: contentType,
         }),
       );
+
       return c.json({ uploadId: res.UploadId, key }, 201);
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -122,27 +131,32 @@ export function createMultipartRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = presignPartSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, uploadId, partNumber } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     const client = clientPool.getClient(conn);
+
     const url = await getSignedUrl(
       client,
       new UploadPartCommand({
@@ -161,28 +175,33 @@ export function createMultipartRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = completeMultipartSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, uploadId, parts, size } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     try {
       const client = clientPool.getClient(conn);
+
       const sortedParts = [...parts]
         .sort((a, b) => a.partNumber - b.partNumber)
         .map((p) => ({ PartNumber: p.partNumber, ETag: p.etag }));
@@ -228,7 +247,8 @@ export function createMultipartRoutes(deps: {
       return c.json({ ok: true, etag: res.ETag ?? null, key });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -236,30 +256,35 @@ export function createMultipartRoutes(deps: {
   app.post("/abort", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const rawText = await c.req.text();
-    let body: unknown = null;
-    try {
-      body = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      body = null;
+    let parsed = abortMultipartSchema.safeParse(null);
+
+    if (rawText) {
+      try {
+        parsed = abortMultipartSchema.safeParse(JSON.parse(rawText));
+      } catch {
+        // Leave parsed as failed validation
+      }
     }
 
-    const parsed = abortMultipartSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: "Invalid abort request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, uploadId } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -273,10 +298,12 @@ export function createMultipartRoutes(deps: {
           UploadId: uploadId,
         }),
       );
+
       return c.json({ ok: true });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 

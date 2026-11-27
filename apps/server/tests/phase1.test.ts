@@ -14,6 +14,7 @@ import { createSecretCrypto, maskSecret } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
 import { connections, objectIndex, user as userTable } from "../src/db/schema";
+import { readJson } from "./test-helpers";
 import { getEnv } from "../src/env";
 import { createClientIpResolver } from "../src/security/ip";
 import { validateEndpointUrl } from "../src/security/ssrf";
@@ -54,6 +55,7 @@ describe("Shared password & RBAC helpers", () => {
       prefix: "marketing/",
       permissions: PERMISSION_PRESETS.editor,
     };
+
     expect(
       ruleMatchesScope(rule, {
         connectionId: "conn-1",
@@ -114,11 +116,13 @@ describe("SSRF endpoint guard & Trusted Proxy IP resolution", () => {
       "http://172.16.0.10:9000",
       "http://[::1]:9000",
     ];
+
     for (const url of blocked) {
       const res = await validateEndpointUrl(url, {
         allowPrivateEndpoints: false,
         skipDnsLookup: true,
       });
+
       expect(res.allowed).toBe(false);
     }
 
@@ -126,12 +130,14 @@ describe("SSRF endpoint guard & Trusted Proxy IP resolution", () => {
       allowPrivateEndpoints: true,
       skipDnsLookup: true,
     });
+
     expect(allowedLocal.allowed).toBe(true);
 
     const allowedPublic = await validateEndpointUrl("https://s3.us-east-1.amazonaws.com", {
       allowPrivateEndpoints: false,
       skipDnsLookup: true,
     });
+
     expect(allowedPublic.allowed).toBe(true);
   });
 
@@ -154,13 +160,16 @@ describe("SSRF endpoint guard & Trusted Proxy IP resolution", () => {
       status: 403,
       headers: { "Content-Type": "application/json" },
     });
+
     const normalized = await normalizeBetterAuthResponse(raw);
     expect(normalized.status).toBe(403);
-    const json = (await normalized.json()) as {
+
+    const json = await readJson<{
       error: string;
       code: string;
       hint?: string;
-    };
+    }>(normalized);
+
     expect(json.code).toBe("INVALID_ORIGIN");
     expect(json.error).toContain("origin security check");
     expect(json.hint).toContain("KOVA_BASE_URL");
@@ -190,20 +199,22 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
     expect(healthRes.status).toBe(200);
     expect(healthRes.headers.get("x-frame-options")).toBe("SAMEORIGIN");
     expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
-    const healthJson = (await healthRes.json()) as { status: string; db: string };
+    const healthJson = await readJson<{ status: string; db: string }>(healthRes);
     expect(healthJson.status).toBe("ok");
     expect(healthJson.db).toBe("ok");
 
     // 2. Setup status & providers (OIDC hidden by default)
-    const statusBefore = (await (await app.request("/api/auth/setup-status")).json()) as {
+    const statusBefore = await readJson<{
       needsSetup: boolean;
-    };
+    }>(await app.request("/api/auth/setup-status"));
+
     expect(statusBefore.needsSetup).toBe(true);
 
-    const providers = (await (await app.request("/api/auth/providers")).json()) as {
+    const providers = await readJson<{
       oidc: { enabled: boolean };
       passkey: { enabled: boolean };
-    };
+    }>(await app.request("/api/auth/providers"));
+
     expect(providers.oidc.enabled).toBe(false);
     expect(providers.passkey.enabled).toBe(true);
 
@@ -217,6 +228,7 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
         password: "StrongPassword#2026!",
       }),
     });
+
     expect(blockedSignUp.status).toBe(403);
 
     // 4. /api/auth/setup rejects weak password
@@ -229,6 +241,7 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
         password: "weak",
       }),
     });
+
     expect(weakSetup.status).toBe(400);
 
     // 5. /api/auth/setup creates initial Admin and sets session cookie
@@ -241,12 +254,15 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
         password: "KovaAdmin#2026!",
       }),
     });
+
     expect(setupRes.status).toBe(201);
     const cookie = setupRes.headers.get("set-cookie");
     expect(cookie).toBeTruthy();
-    const setupJson = (await setupRes.json()) as {
+
+    const setupJson = await readJson<{
       user: { id: string; role: string };
-    };
+    }>(setupRes);
+
     expect(setupJson.user.role).toBe("admin");
 
     // 6. Second /setup call returns 409 Conflict
@@ -259,6 +275,7 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
         password: "KovaAdmin#2026!",
       }),
     });
+
     expect(secondSetup.status).toBe(409);
 
     // 7. Last-Admin lock rejects demoting/deleting the sole Admin
@@ -270,15 +287,19 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
     const meRes = await app.request("/api/auth/me", {
       headers: { cookie: cookie! },
     });
+
     expect(meRes.status).toBe(200);
 
     const sessionsRes = await app.request("/api/auth/sessions", {
       headers: { cookie: cookie! },
     });
+
     expect(sessionsRes.status).toBe(200);
-    const sessionsJson = (await sessionsRes.json()) as {
+
+    const sessionsJson = await readJson<{
       sessions: { isCurrent: boolean }[];
-    };
+    }>(sessionsRes);
+
     expect(sessionsJson.sessions.length).toBeGreaterThanOrEqual(1);
     expect(sessionsJson.sessions.some((s) => s.isCurrent)).toBe(true);
 
@@ -299,6 +320,7 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
         newPassword: "KovaAdmin#2026!",
       }),
     });
+
     expect(reuseRes.status).toBe(400);
 
     const changeRes = await app.request("/api/auth/change-password", {
@@ -313,6 +335,7 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
         revokeOtherSessions: true,
       }),
     });
+
     expect(changeRes.status).toBe(200);
 
     // 10. FTS5 trigram trigger works on object_index
@@ -339,6 +362,7 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
     const ftsMatches = await dbHandle.db.all(
       sql`SELECT rowid, key FROM object_index_fts WHERE object_index_fts MATCH 'invoice'`,
     );
+
     expect(ftsMatches.length).toBe(1);
   });
 });

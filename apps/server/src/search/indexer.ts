@@ -44,6 +44,7 @@ export async function deleteObjectIndexEntries(
   keys: string[],
 ): Promise<void> {
   if (keys.length === 0) return;
+
   for (let i = 0; i < keys.length; i += 500) {
     const chunk = keys.slice(i, i + 500);
     await db
@@ -80,9 +81,11 @@ export async function searchIndexedObjects(
   },
 ): Promise<SearchHit[]> {
   const q = options.query.trim();
+
   if (!q) return [];
 
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+
   const connFilter =
     options.connectionIds && options.connectionIds.length > 0
       ? sql`AND oi.connection_id IN (${sql.join(
@@ -90,11 +93,13 @@ export async function searchIndexedObjects(
           sql`, `,
         )})`
       : sql``;
+
   const bucketFilter = options.bucket ? sql`AND oi.bucket = ${options.bucket}` : sql``;
 
   if (q.length >= 3) {
     // Escape double quotes for FTS5 phrase literal
     const escaped = `"${q.replace(/"/g, '""')}"`;
+
     const rows = await db.all<{
       connection_id: string;
       bucket: string;
@@ -111,6 +116,7 @@ export async function searchIndexedObjects(
           ${bucketFilter}
           LIMIT ${limit}`,
     );
+
     return rows.map((r) => ({
       connectionId: r.connection_id,
       bucket: r.bucket,
@@ -123,6 +129,7 @@ export async function searchIndexedObjects(
 
   // Short 1-2 char fallback
   const likePattern = `%${q}%`;
+
   const rows = await db.all<{
     connection_id: string;
     bucket: string;
@@ -161,6 +168,7 @@ export async function getBucketIndexStatus(
     })
     .from(objectIndex)
     .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
+
   return {
     indexedCount: row?.total ?? 0,
     lastIndexedAt: row?.lastIndexedAt ?? null,
@@ -178,6 +186,7 @@ export async function reindexBucketObjects(
   bucket: string,
 ): Promise<{ indexedCount: number; durationMs: number }> {
   const started = Date.now();
+
   const seenKeys: Array<{
     key: string;
     size: number;
@@ -186,6 +195,7 @@ export async function reindexBucketObjects(
   }> = [];
 
   let token: string | undefined;
+
   do {
     const res = await client.send(
       new ListObjectsV2Command({
@@ -194,6 +204,7 @@ export async function reindexBucketObjects(
         ContinuationToken: token,
       }),
     );
+
     for (const obj of res.Contents ?? []) {
       if (!obj.Key) continue;
       seenKeys.push({
@@ -203,6 +214,7 @@ export async function reindexBucketObjects(
         lastModified: obj.LastModified?.getTime() ?? started,
       });
     }
+
     token = res.IsTruncated ? res.NextContinuationToken : undefined;
   } while (token);
 
@@ -212,6 +224,7 @@ export async function reindexBucketObjects(
     .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
 
   const now = Date.now();
+
   for (let i = 0; i < seenKeys.length; i += 250) {
     const chunk = seenKeys.slice(i, i + 250);
     await db.insert(objectIndex).values(

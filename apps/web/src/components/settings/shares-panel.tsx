@@ -1,11 +1,15 @@
-import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, type FormEvent } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Link2, Lock, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
+import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -14,23 +18,189 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { ApiError, connectionsApi, sharesApi } from "@/lib/api";
+import { ApiError, connectionsApi, sharesApi, type ShareLinkDto } from "@/lib/api";
+
+const SHARE_FILTERS: FacetedFilterConfig[] = [
+  {
+    id: "mode",
+    title: "Mode",
+    options: [
+      { label: "Download", value: "download" },
+      { label: "Upload", value: "upload" },
+      { label: "Both", value: "both" },
+    ],
+  },
+  {
+    id: "protection",
+    title: "Access",
+    options: [
+      { label: "Public", value: "public" },
+      { label: "Password", value: "password" },
+    ],
+  },
+  {
+    id: "status",
+    title: "Status",
+    options: [
+      { label: "Active", value: "active" },
+      { label: "Expired", value: "expired" },
+    ],
+  },
+];
 
 export function SharesPanel() {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [mountedAt] = useState(() => Date.now());
+
+  const serverState = useServerTable({
+    defaultPageSize: 10,
+    defaultSortBy: "createdAt",
+    defaultSortDesc: true,
+  });
+
+  const modeCsv = serverState.getFilterCsv("mode");
+  const protectionCsv = serverState.getFilterCsv("protection");
+  const statusCsv = serverState.getFilterCsv("status");
 
   const sharesQuery = useQuery({
-    queryKey: ["shares"],
-    queryFn: sharesApi.list,
+    queryKey: ["shares", "table", serverState.queryParams, modeCsv, protectionCsv, statusCsv],
+    queryFn: () =>
+      sharesApi.list({
+        ...serverState.queryParams,
+        mode: modeCsv,
+        protection: protectionCsv,
+        status: statusCsv,
+      }),
+    placeholderData: keepPreviousData,
   });
+
   const connsQuery = useQuery({
     queryKey: ["connections"],
-    queryFn: connectionsApi.list,
+    queryFn: () => connectionsApi.list(),
   });
 
   const shares = sharesQuery.data?.shares ?? [];
+  const pagination = sharesQuery.data?.pagination;
   const connections = connsQuery.data?.connections ?? [];
+
+  const [revokeTarget, setRevokeTarget] = useState<ShareLinkDto | null>(null);
+
+  const columns = useMemo<DataTableColumnDef<ShareLinkDto>[]>(
+    () => [
+      {
+        id: "bucket",
+        accessorKey: "bucket",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Target" />,
+        cell: ({ row }) => {
+          const s = row.original;
+
+          return (
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 font-mono text-xs font-medium text-foreground">
+                <Link2 strokeWidth={1.5} className="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span className="max-w-[260px] truncate">
+                  {s.bucket}/{s.prefix || ""}
+                </span>
+              </div>
+              <div className="max-w-[280px] truncate font-mono text-[10px] text-muted-foreground">
+                {s.url}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        id: "mode",
+        accessorKey: "mode",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Mode" />,
+        cell: ({ row }) => <Badge variant="concrete">{row.original.mode}</Badge>,
+      },
+      {
+        id: "protection",
+        enableSorting: false,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Access" />,
+        cell: ({ row }) =>
+          row.original.passwordProtected ? (
+            <Badge variant="amber">
+              <Lock className="h-2.5 w-2.5" />
+              Protected
+            </Badge>
+          ) : (
+            <Badge variant="concrete">Public</Badge>
+          ),
+      },
+      {
+        id: "downloadCount",
+        accessorKey: "downloadCount",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Downloads" />,
+        cell: ({ row }) => (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {row.original.downloadCount}
+            {row.original.maxDownloads ? ` / ${row.original.maxDownloads}` : ""}
+          </span>
+        ),
+      },
+      {
+        id: "expiresAt",
+        accessorKey: "expiresAt",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Expires" />,
+        cell: ({ row }) => {
+          const exp = row.original.expiresAt;
+
+          if (!exp) {
+            return <span className="font-mono text-[11px] text-muted-foreground">Never</span>;
+          }
+
+          const expired = exp <= mountedAt;
+
+          return expired ? (
+            <Badge variant="destructive">Expired</Badge>
+          ) : (
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {new Date(exp).toLocaleDateString()}
+            </span>
+          );
+        },
+      },
+      {
+        id: "actions",
+        enableSorting: false,
+        enableHiding: false,
+        header: () => <div className="text-right">Actions</div>,
+        cell: ({ row }) => {
+          const s = row.original;
+
+          return (
+            <div className="flex items-center justify-end gap-1">
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-7 px-2"
+                onClick={() => {
+                  void navigator.clipboard.writeText(s.url);
+                  toast.success("Copied share link");
+                }}
+              >
+                <Copy className="h-3 w-3" />
+                <span>Copy</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                title="Revoke share link"
+                onClick={() => setRevokeTarget(s)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          );
+        },
+      },
+    ],
+    [mountedAt],
+  );
 
   return (
     <div className="space-y-4">
@@ -53,84 +223,30 @@ export function SharesPanel() {
         </Button>
       </div>
 
-      {sharesQuery.isLoading ? (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="flex items-center justify-between gap-3 px-4 py-3.5">
-              <div className="space-y-2">
-                <Skeleton className="h-3.5 w-48" />
-                <Skeleton className="h-3 w-64" />
-              </div>
-              <Skeleton className="h-8 w-20 rounded-md" />
-            </div>
-          ))}
-        </div>
-      ) : sharesQuery.isError ? (
+      {sharesQuery.isError ? (
         <InlineError
           error={sharesQuery.error}
           fallback="Could not load shared links."
           onRetry={() => void sharesQuery.refetch()}
         />
-      ) : shares.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-card p-8 text-center font-mono text-xs text-muted-foreground">
-          No active share links.
-        </div>
       ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-          {shares.map((s) => (
-            <div
-              key={s.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                  <Link2 strokeWidth={1.5} className="h-3.5 w-3.5 text-primary" />
-                  <span className="font-medium">
-                    {s.bucket}/{s.prefix || ""}
-                  </span>
-                  <Badge variant="concrete">{s.mode}</Badge>
-                  {s.passwordProtected && (
-                    <Badge variant="amber">
-                      <Lock className="h-2.5 w-2.5" />
-                      Protected
-                    </Badge>
-                  )}
-                </div>
-                <div className="font-mono text-[10.5px] text-muted-foreground">
-                  {s.url} · {s.downloadCount}
-                  {s.maxDownloads ? `/${s.maxDownloads}` : ""} downloads
-                  {s.expiresAt ? ` · expires ${new Date(s.expiresAt).toLocaleDateString()}` : ""}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="toolbar"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(s.url);
-                    toast.success("Copied share link");
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Copy</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-muted-foreground hover:text-destructive"
-                  onClick={async () => {
-                    await sharesApi.revoke(s.id);
-                    await queryClient.invalidateQueries({ queryKey: ["shares"] });
-                    toast.success("Share link revoked");
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
+        <DataTable
+          columns={columns}
+          data={shares}
+          totalRows={pagination?.total ?? shares.length}
+          pageCount={pagination?.pageCount ?? 1}
+          serverState={serverState}
+          loading={sharesQuery.isLoading}
+          fetching={sharesQuery.isFetching}
+          searchPlaceholder="Search bucket, prefix, or token..."
+          facetedFilters={SHARE_FILTERS}
+          getRowId={(row) => row.id}
+          emptyState={
+            <div className="font-mono text-xs text-muted-foreground">
+              {serverState.hasActiveFilters ? "No matching share links." : "No active share links."}
             </div>
-          ))}
-        </div>
+          }
+        />
       )}
 
       <CreateShareDialog
@@ -139,6 +255,35 @@ export function SharesPanel() {
         connections={connections}
         onCreated={async () => {
           await queryClient.invalidateQueries({ queryKey: ["shares"] });
+        }}
+      />
+
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeTarget(null);
+        }}
+        title="Revoke share link?"
+        description={
+          <>
+            Revoking the share link for{" "}
+            <span className="font-mono text-foreground">
+              {revokeTarget?.bucket}/{revokeTarget?.prefix || "*"}
+            </span>{" "}
+            will immediately disable public access for anyone using the URL.
+          </>
+        }
+        confirmLabel="Revoke link"
+        onConfirm={async () => {
+          if (!revokeTarget) return;
+
+          try {
+            await sharesApi.revoke(revokeTarget.id);
+            await queryClient.invalidateQueries({ queryKey: ["shares"] });
+            toast.success("Share link revoked");
+          } catch (err) {
+            toast.error(err instanceof ApiError ? err.message : "Failed to revoke share link");
+          }
         }}
       />
     </div>
@@ -167,6 +312,7 @@ function CreateShareDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
+
     try {
       const res = await sharesApi.create({
         connectionId: connectionId || connections[0]!.id,
@@ -176,6 +322,7 @@ function CreateShareDialog({
         password: password.trim() || null,
         expiresInHours: expiresHours ? Number(expiresHours) : null,
       });
+
       await onCreated();
       await navigator.clipboard.writeText(res.share.url).catch(() => {});
       toast.success("Share link created & copied to clipboard");
@@ -248,7 +395,13 @@ function CreateShareDialog({
                 </label>
                 <select
                   value={mode}
-                  onChange={(e) => setMode(e.target.value as "download" | "upload" | "both")}
+                  onChange={(e) => {
+                    const next = e.target.value;
+
+                    if (next === "download" || next === "upload" || next === "both") {
+                      setMode(next);
+                    }
+                  }}
                   className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                 >
                   <option value="download">Read-only (Download)</option>

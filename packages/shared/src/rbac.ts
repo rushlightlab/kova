@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 export const ACCOUNT_ROLES = ["admin", "member"] as const;
+
 export type AccountRole = (typeof ACCOUNT_ROLES)[number];
+
 export const accountRoleSchema = z.enum(ACCOUNT_ROLES);
 
 export const SCOPE_PERMISSIONS = [
@@ -16,6 +18,7 @@ export const SCOPE_PERMISSIONS = [
 ] as const;
 
 export type ScopePermission = (typeof SCOPE_PERMISSIONS)[number];
+
 export const scopePermissionSchema = z.enum(SCOPE_PERMISSIONS);
 
 export const PERMISSION_PRESETS = {
@@ -34,18 +37,21 @@ export const PERMISSION_PRESETS = {
 
 export type PermissionPresetName = keyof typeof PERMISSION_PRESETS | "custom";
 
+const PRESET_NAMES = ["viewer", "editor", "manager"] as const;
+
 export function detectPermissionPreset(
   permissions: readonly ScopePermission[],
 ): PermissionPresetName {
   const unique = new Set(permissions);
-  for (const [presetName, presetPerms] of Object.entries(PERMISSION_PRESETS) as [
-    keyof typeof PERMISSION_PRESETS,
-    readonly ScopePermission[],
-  ][]) {
+
+  for (const presetName of PRESET_NAMES) {
+    const presetPerms = PERMISSION_PRESETS[presetName];
+
     if (unique.size === presetPerms.length && presetPerms.every((p) => unique.has(p))) {
       return presetName;
     }
   }
+
   return "custom";
 }
 
@@ -70,6 +76,7 @@ export function ruleMatchesScope(
   },
 ): boolean {
   if (rule.connectionId !== target.connectionId) return false;
+
   if (!rule.permissions.includes(target.permission)) return false;
 
   if (rule.bucket !== null) {
@@ -79,6 +86,7 @@ export function ruleMatchesScope(
   if (rule.prefix !== null && rule.prefix !== "") {
     const normalizedRulePrefix = rule.prefix.endsWith("/") ? rule.prefix : `${rule.prefix}/`;
     const candidate = target.key ?? "";
+
     if (
       candidate !== rule.prefix &&
       candidate !== normalizedRulePrefix &&

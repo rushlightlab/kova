@@ -23,60 +23,75 @@ export default function SpreadsheetViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const [sheets, setSheets] = useState<SheetData[]>([]);
-  const [activeIdx, setActiveIdx] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const tooLarge = size > MAX_SHEET_BYTES;
+  const loadKey = `${url}::${fullscreen ? "1" : "0"}`;
+
+  const [state, setState] = useState<{
+    key: string | null;
+    sheets: SheetData[];
+    error: string | null;
+  }>({ key: null, sheets: [], error: null });
+
+  const [selection, setSelection] = useState<{ key: string; idx: number }>({
+    key: loadKey,
+    idx: 0,
+  });
 
   useEffect(() => {
+    if (tooLarge) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setActiveIdx(0);
-
-    if (size > MAX_SHEET_BYTES) {
-      setError(`Spreadsheet is ${formatBytes(size)} (inline preview is capped at 20 MB).`);
-      setLoading(false);
-      return;
-    }
 
     fetch(url)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
         return res.arrayBuffer();
       })
       .then((buf) => {
         if (cancelled) return;
         const wb = XLSX.read(buf, { type: "array" });
         const maxRows = fullscreen ? 500 : 100;
+
         const parsed: SheetData[] = wb.SheetNames.map((name) => {
           const sheet = wb.Sheets[name];
+
           const all = sheet
             ? XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" })
             : [];
+
           return {
             name,
             totalRows: all.length,
             rows: all.slice(0, maxRows).map((r) => r.map((cell) => String(cell ?? ""))),
           };
         });
-        setSheets(parsed);
+
+        setState({ key: loadKey, sheets: parsed, error: null });
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to parse spreadsheet");
+          setState({
+            key: loadKey,
+            sheets: [],
+            error: err instanceof Error ? err.message : "Failed to parse spreadsheet",
+          });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [url, size, fullscreen]);
+  }, [url, loadKey, tooLarge, fullscreen]);
 
-  if (loading) {
+  if (tooLarge) {
+    return (
+      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
+        Spreadsheet is {formatBytes(size)} (inline preview is capped at 20 MB).
+      </div>
+    );
+  }
+
+  if (state.key !== loadKey) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
         Parsing spreadsheet...
@@ -84,15 +99,18 @@ export default function SpreadsheetViewer({
     );
   }
 
-  if (error) {
+  if (state.error) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {error}
+        {state.error}
       </div>
     );
   }
 
+  const sheets = state.sheets;
+  const activeIdx = selection.key === loadKey ? selection.idx : 0;
   const active = sheets[activeIdx];
+
   if (!active || active.rows.length === 0) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
@@ -114,7 +132,7 @@ export default function SpreadsheetViewer({
             <button
               key={s.name}
               type="button"
-              onClick={() => setActiveIdx(idx)}
+              onClick={() => setSelection({ key: loadKey, idx })}
               className={`shrink-0 rounded px-2 py-0.5 font-mono text-[11px] transition-colors ${
                 idx === activeIdx
                   ? "bg-foreground text-background"

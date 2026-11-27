@@ -6,63 +6,67 @@ export const DEFAULT_CONCURRENCY = 4;
 
 export type UploadStatus = "queued" | "uploading" | "paused" | "completed" | "cancelled" | "error";
 
-const EXT_MIME_MAP: Record<string, string> = {
-  // 3D models
-  glb: "model/gltf-binary",
-  gltf: "model/gltf+json",
-  stl: "model/stl",
-  obj: "model/obj",
-  // Data / Databases
-  parquet: "application/vnd.apache.parquet",
-  sqlite: "application/vnd.sqlite3",
-  sqlite3: "application/vnd.sqlite3",
-  db: "application/vnd.sqlite3",
-  // Office
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ods: "application/vnd.oasis.opendocument.spreadsheet",
-  // Images
-  avif: "image/avif",
-  webp: "image/webp",
-  heic: "image/heic",
-  heif: "image/heif",
-  tif: "image/tiff",
-  tiff: "image/tiff",
-  svg: "image/svg+xml",
-  ico: "image/x-icon",
-  // Fonts
-  woff2: "font/woff2",
-  woff: "font/woff",
-  ttf: "font/ttf",
-  otf: "font/otf",
-  // Audio / Video
-  opus: "audio/opus",
-  flac: "audio/flac",
-  mkv: "video/x-matroska",
-  m4v: "video/x-m4v",
-  // Text / Code
-  md: "text/markdown; charset=utf-8",
-  mdx: "text/markdown; charset=utf-8",
-  yaml: "application/yaml",
-  yml: "application/yaml",
-  toml: "application/toml",
-  json: "application/json",
-  jsonl: "application/x-ndjson",
-  ndjson: "application/x-ndjson",
-  ts: "text/typescript; charset=utf-8",
-  tsx: "text/typescript; charset=utf-8",
-  sql: "application/sql",
-  graphql: "application/graphql",
-  csv: "text/csv; charset=utf-8",
-  tsv: "text/tab-separated-values; charset=utf-8",
-};
+const EXT_MIME_MAP = new Map<string, string>(
+  Object.entries({
+    // 3D models
+    glb: "model/gltf-binary",
+    gltf: "model/gltf+json",
+    stl: "model/stl",
+    obj: "model/obj",
+    // Data / Databases
+    parquet: "application/vnd.apache.parquet",
+    sqlite: "application/vnd.sqlite3",
+    sqlite3: "application/vnd.sqlite3",
+    db: "application/vnd.sqlite3",
+    // Office
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ods: "application/vnd.oasis.opendocument.spreadsheet",
+    // Images
+    avif: "image/avif",
+    webp: "image/webp",
+    heic: "image/heic",
+    heif: "image/heif",
+    tif: "image/tiff",
+    tiff: "image/tiff",
+    svg: "image/svg+xml",
+    ico: "image/x-icon",
+    // Fonts
+    woff2: "font/woff2",
+    woff: "font/woff",
+    ttf: "font/ttf",
+    otf: "font/otf",
+    // Audio / Video
+    opus: "audio/opus",
+    flac: "audio/flac",
+    mkv: "video/x-matroska",
+    m4v: "video/x-m4v",
+    // Text / Code
+    md: "text/markdown; charset=utf-8",
+    mdx: "text/markdown; charset=utf-8",
+    yaml: "application/yaml",
+    yml: "application/yaml",
+    toml: "application/toml",
+    json: "application/json",
+    jsonl: "application/x-ndjson",
+    ndjson: "application/x-ndjson",
+    ts: "text/typescript; charset=utf-8",
+    tsx: "text/typescript; charset=utf-8",
+    sql: "application/sql",
+    graphql: "application/graphql",
+    csv: "text/csv; charset=utf-8",
+    tsv: "text/tab-separated-values; charset=utf-8",
+  }),
+);
 
 export function inferContentType(filename: string, browserType?: string): string {
   if (browserType && browserType !== "application/octet-stream") {
     return browserType;
   }
+
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  return EXT_MIME_MAP[ext] ?? browserType ?? "application/octet-stream";
+
+  return EXT_MIME_MAP.get(ext) ?? browserType ?? "application/octet-stream";
 }
 
 export interface UploadTaskState {
@@ -106,6 +110,7 @@ export async function uploadFileToBucket(options: {
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) onProgress(e.loaded);
       };
+
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
           onProgress(file.size);
@@ -114,9 +119,11 @@ export async function uploadFileToBucket(options: {
           reject(new Error(`Proxy upload failed (${xhr.status})`));
         }
       };
+
       xhr.onerror = () => reject(new Error("Proxy upload network error"));
       xhr.send(file);
     });
+
     return;
   }
 
@@ -139,6 +146,7 @@ export async function uploadFileToBucket(options: {
       etag,
     });
     onProgress(file.size);
+
     return;
   }
 
@@ -149,6 +157,7 @@ export async function uploadFileToBucket(options: {
     key,
     contentType,
   });
+
   onProgress(0, uploadId);
 
   const totalParts = Math.ceil(file.size / MULTIPART_CHUNK_BYTES);
@@ -158,6 +167,7 @@ export async function uploadFileToBucket(options: {
 
   const reportTotal = () => {
     let sum = 0;
+
     for (const v of partLoaded.values()) sum += v;
     onProgress(Math.min(sum, file.size), uploadId);
   };
@@ -165,9 +175,11 @@ export async function uploadFileToBucket(options: {
   async function worker() {
     while (nextPart <= totalParts) {
       if (isCancelled()) return;
+
       while (isPaused() && !isCancelled()) {
         await new Promise((r) => setTimeout(r, 200));
       }
+
       if (isCancelled()) return;
 
       const partNumber = nextPart++;
@@ -198,10 +210,12 @@ export async function uploadFileToBucket(options: {
     const workers = Array.from({ length: Math.min(DEFAULT_CONCURRENCY, totalParts) }, () =>
       worker(),
     );
+
     await Promise.all(workers);
 
     if (isCancelled()) {
       await multipartApi.abort({ connectionId, bucket, key, uploadId });
+
       return;
     }
 
@@ -229,12 +243,15 @@ function putChunkWithProgress(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
+
     if (contentType) {
       xhr.setRequestHeader("Content-Type", contentType);
     }
+
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded);
     };
+
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(xhr.getResponseHeader("ETag"));
@@ -242,6 +259,7 @@ function putChunkWithProgress(
         reject(new Error(`S3 upload failed (${xhr.status})`));
       }
     };
+
     xhr.onerror = () =>
       reject(
         new Error(
@@ -274,5 +292,6 @@ export function formatBytes(bytes: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / Math.pow(1024, i);
+
   return `${value >= 10 || i === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
 }

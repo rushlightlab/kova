@@ -77,11 +77,15 @@ export const createUserSchema = z.object({
 });
 
 export const SHARE_MODES = ["download", "upload", "both"] as const;
+
 export type ShareMode = (typeof SHARE_MODES)[number];
+
 export const shareModeSchema = z.enum(SHARE_MODES);
 
 export const ACTIVITY_CATEGORIES = ["object", "share", "connection", "user", "auth"] as const;
+
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
+
 export const activityCategorySchema = z.enum(ACTIVITY_CATEGORIES);
 
 export const auditPolicySchema = z.object({

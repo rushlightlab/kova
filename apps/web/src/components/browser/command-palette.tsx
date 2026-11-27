@@ -53,7 +53,9 @@ export function CommandPalette({
         onOpenChange(!open);
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
+
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onOpenChange]);
 

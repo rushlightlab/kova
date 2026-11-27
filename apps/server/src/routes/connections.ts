@@ -1,6 +1,7 @@
 import { eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { ulid } from "ulidx";
+import { z } from "zod";
 import {
   createConnectionSchema,
   type ConnectionCapabilities,
@@ -12,6 +13,13 @@ import { maskSecret, type SecretCrypto } from "../crypto/aes";
 import type { KovaDb } from "../db/client";
 import { connectionIcons, connectionPermissions, connections } from "../db/schema";
 import type { KovaEnv } from "../env";
+import {
+  compareNullableNumbers,
+  compareNullableStrings,
+  paginateRows,
+  parseCsvFilter,
+  parseTableQuery,
+} from "../http/table-query";
 import { validateEndpointUrl } from "../security/ssrf";
 import type { S3ClientPool } from "../storage/client-pool";
 import { validateConnectionIcon } from "../storage/icons";
@@ -21,16 +29,27 @@ const updateConnectionSchema = createConnectionSchema.partial();
 
 function serializeConnection(row: typeof connections.$inferSelect, crypto: SecretCrypto) {
   let accessKeyPreview = "••••";
+
   try {
     accessKeyPreview = maskSecret(crypto.decrypt(row.accessKeyEnc).plaintext);
   } catch {
     accessKeyPreview = "••••";
   }
 
+  // SAFETY: connections.provider, allowedBuckets, and capabilitiesJson are validated before persistence.
+  const provider = row.provider as ProviderKind;
+  // SAFETY: allowedBuckets is persisted as a JSON-serialized string[].
+  const allowedBuckets = row.allowedBuckets ? (JSON.parse(row.allowedBuckets) as string[]) : null;
+
+  // SAFETY: capabilitiesJson is persisted as a JSON-serialized ConnectionCapabilities object.
+  const capabilities = row.capabilitiesJson
+    ? (JSON.parse(row.capabilitiesJson) as ConnectionCapabilities)
+    : null;
+
   return {
     id: row.id,
     name: row.name,
-    provider: row.provider as ProviderKind,
+    provider,
     iconKind: row.iconKind,
     iconValue: row.iconValue,
     iconColor: row.iconColor,
@@ -39,10 +58,8 @@ function serializeConnection(row: typeof connections.$inferSelect, crypto: Secre
     forcePathStyle: row.forcePathStyle,
     proxyMode: row.proxyMode,
     publicBaseUrl: row.publicBaseUrl,
-    allowedBuckets: row.allowedBuckets ? (JSON.parse(row.allowedBuckets) as string[]) : null,
-    capabilities: row.capabilitiesJson
-      ? (JSON.parse(row.capabilitiesJson) as ConnectionCapabilities)
-      : null,
+    allowedBuckets,
+    capabilities,
     lastTestedAt: row.lastTestedAt,
     accessKeyPreview,
     createdAt: row.createdAt,
@@ -63,8 +80,12 @@ export function createConnectionsRoutes(deps: {
   // List connections: Admins see all; Members see only connections with granted scope rules
   app.get("/", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
+    const tq = parseTableQuery((k) => c.req.query(k), 50);
+    const providerFilter = parseCsvFilter(c.req.query("provider"));
+    const modeFilter = parseCsvFilter(c.req.query("mode"));
 
     let rows: (typeof connections.$inferSelect)[];
+
     if (currentUser.role === "admin") {
       rows = await db.select().from(connections);
     } else {
@@ -74,14 +95,73 @@ export function createConnectionsRoutes(deps: {
         .where(eq(connectionPermissions.userId, currentUser.id));
 
       const allowedIds = [...new Set(perms.map((p) => p.connectionId))];
+
       if (allowedIds.length === 0) {
-        return c.json({ connections: [] });
+        return c.json({
+          connections: [],
+          pagination: { page: 1, pageSize: tq.pageSize, total: 0, pageCount: 1 },
+        });
       }
+
       rows = await db.select().from(connections).where(inArray(connections.id, allowedIds));
     }
 
+    const serialized = [];
+
+    for (const row of rows) {
+      const item = serializeConnection(row, crypto);
+
+      if (providerFilter.size > 0 && !providerFilter.has(item.provider.toLowerCase())) {
+        continue;
+      }
+
+      if (modeFilter.size > 0) {
+        const mode = item.proxyMode ? "proxy" : "direct";
+
+        if (!modeFilter.has(mode)) continue;
+      }
+
+      if (tq.q) {
+        const haystack = [
+          item.name,
+          item.provider,
+          item.endpoint ?? "",
+          item.region,
+          (item.allowedBuckets ?? []).join(" "),
+        ]
+          .join(" ")
+          .toLowerCase();
+
+        if (!haystack.includes(tq.q)) continue;
+      }
+
+      serialized.push(item);
+    }
+
+    const dir = tq.sortDir === "asc" ? 1 : -1;
+    serialized.sort((a, b) => {
+      if (tq.sortBy === "provider") return compareNullableStrings(a.provider, b.provider) * dir;
+
+      if (tq.sortBy === "region") return compareNullableStrings(a.region, b.region) * dir;
+
+      if (tq.sortBy === "lastTestedAt") {
+        return compareNullableNumbers(a.lastTestedAt, b.lastTestedAt) * dir;
+      }
+
+      if (tq.sortBy === "createdAt") return compareNullableNumbers(a.createdAt, b.createdAt) * dir;
+
+      return compareNullableStrings(a.name, b.name) * (tq.sortBy === "name" ? dir : 1);
+    });
+
+    const { items, pagination } = paginateRows(
+      serialized,
+      tq.page,
+      tq.hasPaginationParams ? tq.pageSize : Math.max(serialized.length, 50),
+    );
+
     return c.json({
-      connections: rows.map((row) => serializeConnection(row, crypto)),
+      connections: items,
+      pagination,
     });
   });
 
@@ -103,10 +183,12 @@ export function createConnectionsRoutes(deps: {
     }
 
     const data = parsed.data;
+
     if (data.endpoint) {
       const ssrf = await validateEndpointUrl(data.endpoint, {
         allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
       });
+
       if (!ssrf.allowed) {
         return c.json({ error: ssrf.reason, code: "ENDPOINT_BLOCKED" }, 400);
       }
@@ -114,6 +196,7 @@ export function createConnectionsRoutes(deps: {
 
     const now = Date.now();
     const id = ulid();
+
     const monogram =
       data.iconValue ||
       data.name
@@ -164,6 +247,7 @@ export function createConnectionsRoutes(deps: {
 
     const body = await c.req.json().catch(() => null);
     const parsed = updateConnectionSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         {
@@ -176,10 +260,12 @@ export function createConnectionsRoutes(deps: {
     }
 
     const data = parsed.data;
+
     if (data.endpoint) {
       const ssrf = await validateEndpointUrl(data.endpoint, {
         allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
       });
+
       if (!ssrf.allowed) {
         return c.json({ error: ssrf.reason, code: "ENDPOINT_BLOCKED" }, 400);
       }
@@ -188,25 +274,38 @@ export function createConnectionsRoutes(deps: {
     const updates: Partial<typeof connections.$inferInsert> = {
       updatedAt: Date.now(),
     };
+
     if (data.name !== undefined) updates.name = data.name;
+
     if (data.provider !== undefined) updates.provider = data.provider;
+
     if (data.iconKind !== undefined) updates.iconKind = data.iconKind;
+
     if (data.iconValue !== undefined) updates.iconValue = data.iconValue;
+
     if (data.iconColor !== undefined) updates.iconColor = data.iconColor;
+
     if (data.endpoint !== undefined) updates.endpoint = data.endpoint ?? null;
+
     if (data.region !== undefined) updates.region = data.region;
+
     if (data.forcePathStyle !== undefined) updates.forcePathStyle = data.forcePathStyle;
+
     if (data.proxyMode !== undefined) updates.proxyMode = data.proxyMode;
+
     if (data.publicBaseUrl !== undefined) updates.publicBaseUrl = data.publicBaseUrl ?? null;
+
     if (data.allowedBuckets !== undefined) {
       updates.allowedBuckets =
         data.allowedBuckets && data.allowedBuckets.length > 0
           ? JSON.stringify(data.allowedBuckets)
           : null;
     }
+
     if (data.accessKeyId) {
       updates.accessKeyEnc = crypto.encrypt(data.accessKeyId);
     }
+
     if (data.secretAccessKey) {
       updates.secretKeyEnc = crypto.encrypt(data.secretAccessKey);
     }
@@ -226,6 +325,7 @@ export function createConnectionsRoutes(deps: {
   // Delete connection (Admin only)
   app.delete("/:id", requireAdmin(), async (c) => {
     const id = c.req.param("id");
+
     const [existing] = await db
       .select({ id: connections.id })
       .from(connections)
@@ -254,17 +354,24 @@ export function createConnectionsRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    const body = (await c.req.json().catch(() => null)) as {
-      endpoint?: string | null;
-      region?: string;
-      forcePathStyle?: boolean;
-      allowedBuckets?: string[] | null;
-    } | null;
+    const rawBody = await c.req.json().catch(() => null);
+
+    const bodyParsed = z
+      .object({
+        endpoint: z.string().nullable().optional(),
+        region: z.string().optional(),
+        forcePathStyle: z.boolean().optional(),
+        allowedBuckets: z.array(z.string()).nullable().optional(),
+      })
+      .safeParse(rawBody);
+
+    const body = bodyParsed.success ? bodyParsed.data : null;
 
     if (body?.endpoint) {
       const ssrf = await validateEndpointUrl(body.endpoint, {
         allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
       });
+
       if (!ssrf.allowed) {
         return c.json({ error: ssrf.reason, code: "ENDPOINT_BLOCKED" }, 400);
       }
@@ -279,9 +386,12 @@ export function createConnectionsRoutes(deps: {
         }
       : conn;
 
+    // SAFETY: connections.provider is validated against ProviderKind on insert/update.
+    const effectiveProvider = effectiveConn.provider as ProviderKind;
+
     const client = body
       ? clientPool.createEphemeral({
-          provider: effectiveConn.provider as ProviderKind,
+          provider: effectiveProvider,
           endpoint: effectiveConn.endpoint,
           region: effectiveConn.region,
           forcePathStyle: effectiveConn.forcePathStyle,
@@ -290,16 +400,20 @@ export function createConnectionsRoutes(deps: {
         })
       : clientPool.getClient(conn);
 
+    // SAFETY: allowedBuckets is persisted as a JSON-serialized string[].
+    const persistedAllowedBuckets = conn.allowedBuckets
+      ? (JSON.parse(conn.allowedBuckets) as string[])
+      : null;
+
     const allowedBuckets =
-      body?.allowedBuckets !== undefined
-        ? body.allowedBuckets
-        : conn.allowedBuckets
-          ? (JSON.parse(conn.allowedBuckets) as string[])
-          : null;
+      body?.allowedBuckets !== undefined ? body.allowedBuckets : persistedAllowedBuckets;
 
     try {
+      // SAFETY: connections.provider is validated against ProviderKind on insert/update.
+      const connProvider = conn.provider as ProviderKind;
+
       const probe = await probeConnectionCapabilities(client, {
-        provider: conn.provider as ProviderKind,
+        provider: connProvider,
         allowedBuckets,
       });
 
@@ -325,6 +439,7 @@ export function createConnectionsRoutes(deps: {
   app.post("/test-draft", requireAdmin(), async (c) => {
     const body = await c.req.json().catch(() => null);
     const parsed = createConnectionSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         {
@@ -337,10 +452,12 @@ export function createConnectionsRoutes(deps: {
     }
 
     const data = parsed.data;
+
     if (data.endpoint) {
       const ssrf = await validateEndpointUrl(data.endpoint, {
         allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
       });
+
       if (!ssrf.allowed) {
         return c.json({ error: ssrf.reason, code: "ENDPOINT_BLOCKED" }, 400);
       }
@@ -360,6 +477,7 @@ export function createConnectionsRoutes(deps: {
         provider: data.provider,
         allowedBuckets: data.allowedBuckets ?? null,
       });
+
       return c.json(probe);
     } finally {
       client.destroy();
@@ -369,6 +487,7 @@ export function createConnectionsRoutes(deps: {
   // Upload connection avatar (Admin only; WebP/PNG <= 64 KB)
   app.put("/:id/icon", requireAdmin(), async (c) => {
     const id = c.req.param("id");
+
     const [conn] = await db
       .select({ id: connections.id })
       .from(connections)
@@ -381,18 +500,22 @@ export function createConnectionsRoutes(deps: {
 
     let rawBytes: Uint8Array;
     const contentType = c.req.header("content-type") ?? "";
+
     if (contentType.includes("multipart/form-data")) {
       const form = await c.req.formData();
       const file = form.get("file");
+
       if (!(file instanceof File)) {
         return c.json({ error: "Missing 'file' field", code: "BAD_REQUEST" }, 400);
       }
+
       rawBytes = new Uint8Array(await file.arrayBuffer());
     } else {
       rawBytes = new Uint8Array(await c.req.arrayBuffer());
     }
 
     let validated;
+
     try {
       validated = validateConnectionIcon(rawBytes);
     } catch (err) {
@@ -445,6 +568,7 @@ export function createConnectionsRoutes(deps: {
   // Serve connection avatar (immutable 1-year cache when ?v=<hash> matches)
   app.get("/:id/icon", requireAuth(), async (c) => {
     const id = c.req.param("id");
+
     const [icon] = await db
       .select()
       .from(connectionIcons)
@@ -456,6 +580,7 @@ export function createConnectionsRoutes(deps: {
     }
 
     const version = c.req.query("v");
+
     const cacheControl =
       version === icon.hash ? "public, max-age=31536000, immutable" : "private, max-age=300";
 
@@ -473,6 +598,7 @@ export function createConnectionsRoutes(deps: {
   // Delete connection avatar (Admin only)
   app.delete("/:id/icon", requireAdmin(), async (c) => {
     const id = c.req.param("id");
+
     const [conn] = await db
       .select({ id: connections.id, name: connections.name })
       .from(connections)

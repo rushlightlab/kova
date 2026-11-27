@@ -43,9 +43,11 @@ export async function listBucketsForConnection(
 ): Promise<CachedBucketInfo[]> {
   if (!options?.refresh) {
     const cached = cache.getBuckets(conn.id);
+
     if (cached) return cached;
   }
 
+  // SAFETY: allowedBuckets is persisted as a JSON-serialized string[] by connections routes.
   const allowed: string[] | null = conn.allowedBuckets
     ? (JSON.parse(conn.allowedBuckets) as string[])
     : null;
@@ -75,6 +77,7 @@ export async function listBucketsForConnection(
   }
 
   cache.setBuckets(conn.id, buckets);
+
   return buckets;
 }
 
@@ -90,28 +93,31 @@ export async function createBucketForConnection(
   },
 ): Promise<{ bucket: string; corsApplied: boolean; corsWarning?: string }> {
   const client = clientPool.getClient(conn);
+  // SAFETY: connections.provider is validated against ProviderKind on insert/update.
   const provider = conn.provider as ProviderKind;
 
   // AWS S3 rejects LocationConstraint when region === 'us-east-1';
   // Cloudflare R2 uses region: 'auto' and omits LocationConstraint.
   const shouldSetLocation = provider === "aws-s3" && conn.region && conn.region !== "us-east-1";
 
+  const createBucketInput: ConstructorParameters<typeof CreateBucketCommand>[0] = {
+    Bucket: input.bucket,
+  };
+
+  if (shouldSetLocation) {
+    // SAFETY: AWS S3 LocationConstraint accepts standard AWS region identifiers.
+    const locationConstraint = conn.region as BucketLocationConstraint;
+    createBucketInput.CreateBucketConfiguration = {
+      LocationConstraint: locationConstraint,
+    };
+  }
+
   try {
-    await client.send(
-      new CreateBucketCommand({
-        Bucket: input.bucket,
-        ...(shouldSetLocation
-          ? {
-              CreateBucketConfiguration: {
-                LocationConstraint: conn.region as BucketLocationConstraint,
-              },
-            }
-          : {}),
-      }),
-    );
+    await client.send(new CreateBucketCommand(createBucketInput));
   } catch (err) {
     // Runtime self-learning: cache createBuckets: "no" on 403 AccessDenied
     if (isAccessDeniedError(err)) {
+      // SAFETY: capabilitiesJson is persisted as a JSON-serialized ConnectionCapabilities object.
       const existingCaps: ConnectionCapabilities = conn.capabilitiesJson
         ? (JSON.parse(conn.capabilitiesJson) as ConnectionCapabilities)
         : {
@@ -121,6 +127,7 @@ export async function createBucketForConnection(
             createBuckets: "no",
             scopedKey: false,
           };
+
       existingCaps.createBuckets = "no";
       await db
         .update(connections)
@@ -130,13 +137,16 @@ export async function createBucketForConnection(
         })
         .where(eq(connections.id, conn.id));
     }
+
     throw normalizeS3Error(err, { provider, operation: "createBucket" });
   }
 
   // Record positive self-learning if previously unknown
   if (conn.capabilitiesJson) {
     try {
+      // SAFETY: capabilitiesJson is persisted as a JSON-serialized ConnectionCapabilities object.
       const caps = JSON.parse(conn.capabilitiesJson) as ConnectionCapabilities;
+
       if (caps.createBuckets !== "yes") {
         caps.createBuckets = "yes";
         await db
@@ -173,6 +183,7 @@ export async function createBucketForConnection(
   }
 
   cache.invalidateBuckets(conn.id);
+
   return { bucket: input.bucket, corsApplied, corsWarning };
 }
 
@@ -200,15 +211,19 @@ export async function getBucketCorsRules(
 }> {
   const client = clientPool.getClient(conn);
   const recommended = buildRecommendedCorsRules(baseUrl);
+
   try {
     const res = await client.send(new GetBucketCorsCommand({ Bucket: bucket }));
     const rules = res.CORSRules ?? [];
+
     return { rules, configured: rules.length > 0, recommended };
   } catch (err) {
     const info = extractS3ErrorInfo(err);
+
     if (info.code === "NoSuchCORSConfiguration" || info.status === 404) {
       return { rules: [], configured: false, recommended };
     }
+
     throw err;
   }
 }
@@ -220,6 +235,7 @@ export async function applyBucketCorsRules(
   origins: string[],
 ): Promise<CORSRule[]> {
   const client = clientPool.getClient(conn);
+
   const rules: CORSRule[] = [
     {
       AllowedHeaders: ["*"],
@@ -229,12 +245,14 @@ export async function applyBucketCorsRules(
       MaxAgeSeconds: 3600,
     },
   ];
+
   await client.send(
     new PutBucketCorsCommand({
       Bucket: bucket,
       CORSConfiguration: { CORSRules: rules },
     }),
   );
+
   return rules;
 }
 
@@ -262,9 +280,11 @@ export async function cleanupIncompleteMultipartUploads(
 
     for (const upload of res.Uploads ?? []) {
       if (!upload.Key || !upload.UploadId) continue;
+
       if (cutoff && upload.Initiated && upload.Initiated.getTime() > cutoff) {
         continue;
       }
+
       try {
         await client.send(
           new AbortMultipartUploadCommand({

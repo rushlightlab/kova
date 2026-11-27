@@ -27,6 +27,7 @@ export function securityHeadersMiddleware(isProd: boolean): MiddlewareHandler {
     c.header("X-Frame-Options", "SAMEORIGIN");
     c.header("Referrer-Policy", "strict-origin-when-cross-origin");
     c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+
     if (isProd) {
       c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }

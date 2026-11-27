@@ -34,13 +34,27 @@ const changePasswordRoute = createRoute({
   component: ChangePasswordPage,
 });
 
+interface SettingsSearchParams {
+  new?: string;
+  provider?: string;
+}
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/$tab",
-  validateSearch: (search: Record<string, unknown>): { new?: string; provider?: string } => ({
-    ...(search.new === "1" || search.new === 1 || search.new === true ? { new: "1" } : {}),
-    ...(typeof search.provider === "string" ? { provider: search.provider } : {}),
-  }),
+  validateSearch: (search): SettingsSearchParams => {
+    const out: SettingsSearchParams = {};
+
+    if (search.new === "1" || search.new === 1 || search.new === true) {
+      out.new = "1";
+    }
+
+    if (search.provider != null && String(search.provider).length > 0) {
+      out.provider = String(search.provider);
+    }
+
+    return out;
+  },
   component: SettingsPage,
 });
 

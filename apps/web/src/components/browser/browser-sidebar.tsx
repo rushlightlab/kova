@@ -93,19 +93,25 @@ export function BrowserSidebar({
 
   const handleCreateBucket = async (e: FormEvent) => {
     e.preventDefault();
+
     if (!activeConnection) return;
     const valid = bucketNameSchema.safeParse(newBucketName.trim());
+
     if (!valid.success) {
       toast.error(valid.error.issues[0]?.message ?? "Invalid bucket name");
+
       return;
     }
+
     setCreatingBucket(true);
+
     try {
       const res = await bucketsApi.create({
         connectionId: activeConnection.id,
         bucket: valid.data,
         configureCors,
       });
+
       toast.success(res.corsWarning ? res.corsWarning : `Created bucket ${res.bucket}`);
       onCreateBucketOpenChange(false);
       setNewBucketName("");

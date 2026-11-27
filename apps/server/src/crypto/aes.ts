@@ -16,6 +16,7 @@ export function parseEncryptionKey(raw: string): Buffer {
   }
 
   const fromBase64 = Buffer.from(trimmed, "base64");
+
   if (fromBase64.length === 32) {
     return fromBase64;
   }
@@ -25,9 +26,14 @@ export function parseEncryptionKey(raw: string): Buffer {
   );
 }
 
+export interface DecryptResult {
+  plaintext: string;
+  usedPreviousKey: boolean;
+}
+
 export interface SecretCrypto {
   encrypt: (plaintext: string) => string;
-  decrypt: (ciphertext: string) => { plaintext: string; usedPreviousKey: boolean };
+  decrypt: (ciphertext: string) => DecryptResult;
   hasPreviousKey: boolean;
 }
 
@@ -37,19 +43,24 @@ export function createSecretCrypto(primaryKeyRaw: string, previousKeyRaw?: strin
 
   function encryptWithKey(plaintext: string, key: Buffer): string {
     const iv = randomBytes(IV_LENGTH);
+
     const cipher = createCipheriv(ALGORITHM, key, iv, {
       authTagLength: AUTH_TAG_LENGTH,
     });
+
     const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
     const tag = cipher.getAuthTag();
+
     return `${VERSION_PREFIX}:${iv.toString("base64url")}:${tag.toString("base64url")}:${encrypted.toString("base64url")}`;
   }
 
   function decryptWithKey(payload: string, key: Buffer): string {
     const parts = payload.split(":");
+
     if (parts.length !== 4 || parts[0] !== VERSION_PREFIX) {
       throw new Error("Malformed encrypted secret format");
     }
+
     const iv = Buffer.from(parts[1]!, "base64url");
     const tag = Buffer.from(parts[2]!, "base64url");
     const data = Buffer.from(parts[3]!, "base64url");
@@ -61,8 +72,10 @@ export function createSecretCrypto(primaryKeyRaw: string, previousKeyRaw?: strin
     const decipher = createDecipheriv(ALGORITHM, key, iv, {
       authTagLength: AUTH_TAG_LENGTH,
     });
+
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+
     return decrypted.toString("utf8");
   }
 
@@ -71,7 +84,7 @@ export function createSecretCrypto(primaryKeyRaw: string, previousKeyRaw?: strin
     encrypt(plaintext: string): string {
       return encryptWithKey(plaintext, primaryKey);
     },
-    decrypt(ciphertext: string): { plaintext: string; usedPreviousKey: boolean } {
+    decrypt(ciphertext: string): DecryptResult {
       try {
         return {
           plaintext: decryptWithKey(ciphertext, primaryKey),
@@ -83,6 +96,7 @@ export function createSecretCrypto(primaryKeyRaw: string, previousKeyRaw?: strin
             cause: primaryErr,
           });
         }
+
         try {
           return {
             plaintext: decryptWithKey(ciphertext, previousKey),
@@ -104,6 +118,8 @@ export function createSecretCrypto(primaryKeyRaw: string, previousKeyRaw?: strin
  */
 export function maskSecret(value: string): string {
   if (!value) return "••••";
+
   if (value.length <= 4) return "••••";
+
   return `••••${value.slice(-4)}`;
 }

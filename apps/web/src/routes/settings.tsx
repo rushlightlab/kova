@@ -22,6 +22,7 @@ const SETTINGS_TABS = [
 export function SettingsPage() {
   const { tab } = useParams({ from: "/settings/$tab" });
   const search = useSearch({ from: "/settings/$tab" });
+
   const meQuery = useQuery({
     queryKey: ["auth", "me"],
     queryFn: authApi.me,
@@ -41,12 +42,14 @@ export function SettingsPage() {
   }
 
   const user = meQuery.data.user;
+
   if (user.mustChangePassword) {
     return <Navigate to="/change-password" replace />;
   }
 
   const visibleTabs = SETTINGS_TABS.filter((t) => !t.adminOnly || user.role === "admin");
   const currentTab = visibleTabs.find((t) => t.id === tab);
+
   if (!currentTab) {
     return <Navigate to="/settings/$tab" params={{ tab: "profile" }} replace />;
   }

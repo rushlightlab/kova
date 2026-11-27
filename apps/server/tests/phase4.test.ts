@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import type { S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
 import { StorageCache } from "../src/cache/storage-cache";
@@ -10,19 +9,9 @@ import { runAutoMigrations } from "../src/db/migrate";
 import { activityLogs } from "../src/db/schema";
 import { getEnv } from "../src/env";
 import { S3ClientPool } from "../src/storage/client-pool";
+import { makeMockS3Factory, readJson } from "./test-helpers";
 
 const TEST_KEY = randomBytes(32).toString("hex");
-
-function makeMockS3Factory(
-  handler: (cmdName: string, input: Record<string, unknown>) => Promise<unknown>,
-) {
-  return (_config: S3ClientConfig) =>
-    ({
-      send: async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) =>
-        handler(cmd.constructor.name, cmd.input ?? {}),
-      destroy: () => {},
-    }) as unknown as S3Client;
-}
 
 describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", () => {
   let dbHandle: DatabaseHandle | null = null;
@@ -57,14 +46,17 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
       makeMockS3Factory(async (cmdName, input) => {
         if (cmdName === "ListObjectsV2Command") {
           listCalls++;
+
           if (input["Prefix"] === "bulk/") {
             // Return 1,250 keys to verify sequential 1,000-key batching
             const contents = Array.from({ length: 1250 }, (_, i) => ({
               Key: `bulk/file-${i}.txt`,
               Size: 10,
             }));
+
             return { Contents: contents, IsTruncated: false };
           }
+
           return {
             CommonPrefixes: [{ Prefix: "invoices/" }],
             Contents: [
@@ -78,33 +70,46 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
             IsTruncated: false,
           };
         }
+
         if (cmdName === "CreateMultipartUploadCommand") {
           return { UploadId: "mp-123" };
         }
+
         if (cmdName === "CompleteMultipartUploadCommand") {
           return { ETag: '"mp-etag"' };
         }
+
         if (cmdName === "AbortMultipartUploadCommand") {
           abortedUploadId = String(input["UploadId"]);
+
           return {};
         }
+
         if (cmdName === "DeleteObjectsCommand") {
-          const objs = (input["Delete"] as { Objects?: Array<{ Key: string }> })?.Objects ?? [];
+          // SAFETY: DeleteObjectsCommand input always carries Delete.Objects in this test fixture.
+          const del = input["Delete"] as { Objects?: Array<{ Key: string }> } | undefined;
+          const objs = del?.Objects ?? [];
           deleteBatchSizes.push(objs.length);
+
           return { Deleted: objs, Errors: [] };
         }
+
         if (cmdName === "PutObjectCommand") {
           return { ETag: '"folder-etag"' };
         }
+
         if (cmdName === "CopyObjectCommand") {
           return {};
         }
+
         if (cmdName === "HeadObjectCommand") {
           return { ContentLength: 1024, ETag: '"copied-etag"' };
         }
+
         if (cmdName === "DeleteObjectCommand") {
           return {};
         }
+
         return {};
       }),
     );
@@ -127,6 +132,7 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         password: "KovaAdmin#2026!",
       }),
     });
+
     const cookie = setupRes.headers.get("set-cookie")!;
 
     const connRes = await app.request("/api/connections", {
@@ -140,12 +146,14 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         secretAccessKey: "SECRET1234",
       }),
     });
-    const { connection } = (await connRes.json()) as { connection: { id: string } };
+
+    const { connection } = await readJson<{ connection: { id: string } }>(connRes);
 
     // 1. Cached ListObjectsV2
     const l1 = await app.request(`/api/objects?connectionId=${connection.id}&bucket=assets`, {
       headers: { cookie },
     });
+
     expect(l1.status).toBe(200);
     expect(listCalls).toBe(1);
 
@@ -166,14 +174,16 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         etag: '"etag-pdf"',
       }),
     });
+
     expect(confirmRes.status).toBe(200);
 
     // Search via FTS5 trigram
     const searchRes = await app.request("/api/search?q=quarterly", {
       headers: { cookie },
     });
+
     expect(searchRes.status).toBe(200);
-    const searchJson = (await searchRes.json()) as { hits: Array<{ key: string }> };
+    const searchJson = await readJson<{ hits: Array<{ key: string }> }>(searchRes);
     expect(searchJson.hits.length).toBe(1);
     expect(searchJson.hits[0]?.key).toBe("invoices/q4-quarterly-report.pdf");
 
@@ -188,6 +198,7 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         contentType: "video/mp4",
       }),
     });
+
     expect(mpCreate.status).toBe(201);
 
     const mpComplete = await app.request("/api/multipart/complete", {
@@ -205,6 +216,7 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         ],
       }),
     });
+
     expect(mpComplete.status).toBe(200);
 
     const mpAbort = await app.request("/api/multipart/abort", {
@@ -217,8 +229,9 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         uploadId: "mp-abort-9",
       }),
     });
+
     expect(mpAbort.status).toBe(200);
-    expect(abortedUploadId as string | null).toBe("mp-abort-9");
+    expect<string | null>(abortedUploadId).toBe("mp-abort-9");
 
     // 4. Recursive folder delete batches 1,250 keys into [1000, 250]
     const delRes = await app.request("/api/objects/delete", {
@@ -230,8 +243,9 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         prefixes: ["bulk/"],
       }),
     });
+
     expect(delRes.status).toBe(200);
-    const delJson = (await delRes.json()) as { deleted: number; failed: number };
+    const delJson = await readJson<{ deleted: number; failed: number }>(delRes);
     expect(delJson.deleted).toBe(1250);
     expect(deleteBatchSizes).toEqual([1000, 250]);
 
@@ -246,12 +260,14 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
         label: "Invoices",
       }),
     });
-    expect(bmCreate.status).toBe(201);
-    const { bookmark } = (await bmCreate.json()) as { bookmark: { id: string } };
 
-    const bmList = (await (
-      await app.request("/api/bookmarks", { headers: { cookie } })
-    ).json()) as { bookmarks: Array<{ id: string }> };
+    expect(bmCreate.status).toBe(201);
+    const { bookmark } = await readJson<{ bookmark: { id: string } }>(bmCreate);
+
+    const bmList = await readJson<{ bookmarks: Array<{ id: string }> }>(
+      await app.request("/api/bookmarks", { headers: { cookie } }),
+    );
+
     expect(bmList.bookmarks.length).toBe(1);
 
     await app.request(`/api/bookmarks/${bookmark.id}`, {

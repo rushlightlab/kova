@@ -1,14 +1,83 @@
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { z } from "zod";
 import type { ProviderKind } from "@kova/shared";
 
-export interface NormalizedS3Error {
+export interface S3ErrorInfo {
   status: number;
+  code: string;
+  message: string;
+}
+
+export interface NormalizedS3Error {
+  status: ContentfulStatusCode;
   code: string;
   message: string;
   hint?: string;
 }
 
+const s3ErrorLikeSchema = z.object({
+  name: z.string().optional(),
+  Code: z.string().optional(),
+  code: z.string().optional(),
+  message: z.string().optional(),
+  $metadata: z
+    .object({
+      httpStatusCode: z.number().optional(),
+    })
+    .optional(),
+});
+
+function toHttpErrorStatus(status: number): ContentfulStatusCode {
+  switch (status) {
+    case 400:
+    case 401:
+    case 403:
+    case 404:
+    case 409:
+    case 412:
+    case 413:
+    case 429:
+    case 500:
+    case 502:
+    case 503:
+    case 504:
+      return status;
+    default:
+      return status >= 400 && status < 500 ? 400 : 502;
+  }
+}
+
+const normalizedS3ErrorSchema = z.object({
+  status: z.number(),
+  code: z.string(),
+  message: z.string(),
+  hint: z.string().optional(),
+});
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error parser
+export function extractS3ErrorInfo(err: unknown): S3ErrorInfo {
+  const parsed = s3ErrorLikeSchema.safeParse(err);
+
+  if (parsed.success) {
+    const e = parsed.data;
+    const status = e.$metadata?.httpStatusCode ?? 500;
+    const code = e.Code ?? e.code ?? e.name ?? "S3Error";
+    const message = e.message ?? "S3 request failed";
+
+    return { status, code, message };
+  }
+
+  return {
+    status: 500,
+    code: "S3Error",
+    message: err instanceof Error ? err.message : String(err),
+  };
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error predicate
 export function isAccessDeniedError(err: unknown): boolean {
   const info = extractS3ErrorInfo(err);
+
   return (
     info.status === 403 ||
     info.code === "AccessDenied" ||
@@ -18,35 +87,22 @@ export function isAccessDeniedError(err: unknown): boolean {
   );
 }
 
-export function extractS3ErrorInfo(err: unknown): {
-  status: number;
-  code: string;
-  message: string;
-} {
-  if (err && typeof err === "object") {
-    const e = err as {
-      name?: string;
-      Code?: string;
-      code?: string;
-      message?: string;
-      $metadata?: { httpStatusCode?: number };
-    };
-    const status = e.$metadata?.httpStatusCode ?? 500;
-    const code = e.Code ?? e.code ?? e.name ?? "S3Error";
-    const message = e.message ?? "S3 request failed";
-    return { status, code, message };
-  }
-  return {
-    status: 500,
-    code: "S3Error",
-    message: String(err),
-  };
-}
-
 export function normalizeS3Error(
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error normalizer
   err: unknown,
   context?: { provider?: ProviderKind; operation?: "createBucket" | "cors" | "general" },
 ): NormalizedS3Error {
+  const alreadyNormalized = normalizedS3ErrorSchema.safeParse(err);
+
+  if (alreadyNormalized.success) {
+    return {
+      status: toHttpErrorStatus(alreadyNormalized.data.status),
+      code: alreadyNormalized.data.code,
+      message: alreadyNormalized.data.message,
+      hint: alreadyNormalized.data.hint,
+    };
+  }
+
   const { status, code, message } = extractS3ErrorInfo(err);
   let hint: string | undefined;
 
@@ -72,7 +128,7 @@ export function normalizeS3Error(
   }
 
   return {
-    status: status >= 400 && status < 600 ? status : 502,
+    status: toHttpErrorStatus(status),
     code,
     message,
     hint,

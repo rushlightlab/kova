@@ -20,22 +20,25 @@ export default function ParquetViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const [columns, setColumns] = useState<ColumnInfo[]>([]);
-  const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [totalRows, setTotalRows] = useState<number>(0);
+  const loadKey = `${url}::${size}::${fullscreen ? "1" : "0"}`;
+
+  const [state, setState] = useState<{
+    key: string | null;
+    columns: ColumnInfo[];
+    rows: Record<string, string>[];
+    totalRows: number;
+    error: string | null;
+  }>({ key: null, columns: [], rows: [], totalRows: 0, error: null });
+
   const [tab, setTab] = useState<"data" | "schema">("data");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
 
     async function load() {
-      // Use HTTP Range requests via asyncBufferFromUrl so even multi-GB Parquet files preview fast
       const file = await asyncBufferFromUrl({ url, byteLength: size });
       const metadata = await parquetMetadataAsync(file);
+
       const schemaCols: ColumnInfo[] = metadata.schema
         .slice(1)
         .filter((s) => s.type !== undefined)
@@ -45,6 +48,7 @@ export default function ParquetViewer({
         }));
 
       const limit = fullscreen ? 250 : 60;
+
       const data = await parquetReadObjects({
         file,
         compressors,
@@ -52,43 +56,61 @@ export default function ParquetViewer({
         rowEnd: Math.min(Number(metadata.num_rows), limit),
       });
 
+      const formattedRows: Record<string, string>[] = data.map((rawRow) => {
+        const formatted: Record<string, string> = {};
+
+        for (const col of schemaCols) {
+          formatted[col.name] = formatCell(rawRow[col.name]);
+        }
+
+        return formatted;
+      });
+
       if (!cancelled) {
-        setColumns(schemaCols);
-        setRows(data);
-        setTotalRows(Number(metadata.num_rows));
+        setState({
+          key: loadKey,
+          columns: schemaCols,
+          rows: formattedRows,
+          totalRows: Number(metadata.num_rows),
+          error: null,
+        });
       }
     }
 
-    load()
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to read Parquet file");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    load().catch((err) => {
+      if (!cancelled) {
+        setState({
+          key: loadKey,
+          columns: [],
+          rows: [],
+          totalRows: 0,
+          error: err instanceof Error ? err.message : "Failed to read Parquet file",
+        });
+      }
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [url, size, fullscreen]);
+  }, [url, size, fullscreen, loadKey]);
 
-  if (loading) {
+  if (state.key !== loadKey) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
-        Reading Parquet schema & rows...
+        Reading Parquet schema &amp; rows...
       </div>
     );
   }
 
-  if (error) {
+  if (state.error) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {error}
+        {state.error}
       </div>
     );
   }
+
+  const { columns, rows, totalRows } = state;
 
   return (
     <div
@@ -169,7 +191,7 @@ export default function ParquetViewer({
                       key={c.name}
                       className="px-2.5 py-1 text-muted-foreground whitespace-nowrap"
                     >
-                      {formatCell(row[c.name])}
+                      {row[c.name] ?? "null"}
                     </td>
                   ))}
                 </tr>
@@ -182,10 +204,27 @@ export default function ParquetViewer({
   );
 }
 
-function formatCell(val: unknown): string {
+type ParquetCellValue =
+  | string
+  | number
+  | boolean
+  | bigint
+  | Date
+  | null
+  | undefined
+  | ParquetCellValue[]
+  | { [key: string]: ParquetCellValue };
+
+function formatCell(val: ParquetCellValue): string {
   if (val === null || val === undefined) return "null";
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Parquet cell union discrimination
   if (typeof val === "bigint") return val.toString();
+
   if (val instanceof Date) return val.toISOString();
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Parquet cell union discrimination
   if (typeof val === "object") return JSON.stringify(val);
+
   return String(val);
 }

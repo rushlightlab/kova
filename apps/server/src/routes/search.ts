@@ -28,6 +28,7 @@ export function createSearchRoutes(db: KovaDb) {
         bucket,
         limit,
       });
+
       return c.json({ hits });
     }
 
@@ -44,14 +45,20 @@ export function createSearchRoutes(db: KovaDb) {
           : eq(connectionPermissions.userId, currentUser.id),
       );
 
-    const parsedRules = rules.map((r) => ({
-      connectionId: r.connectionId,
-      bucket: r.bucket,
-      prefix: r.prefix,
-      permissions: JSON.parse(r.permissions) as ScopePermission[],
-    }));
+    const parsedRules = rules.map((r) => {
+      // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
+      const permissions = JSON.parse(r.permissions) as ScopePermission[];
+
+      return {
+        connectionId: r.connectionId,
+        bucket: r.bucket,
+        prefix: r.prefix,
+        permissions,
+      };
+    });
 
     const allowedConnIds = [...new Set(parsedRules.map((r) => r.connectionId))];
+
     if (allowedConnIds.length === 0) {
       return c.json({ hits: [] });
     }

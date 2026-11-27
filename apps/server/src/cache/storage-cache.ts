@@ -91,11 +91,13 @@ export class StorageCache {
   invalidateBucketObjects(connectionId: string, bucket: string, prefix?: string): void {
     if (prefix === undefined) {
       const matchAll = `${connectionId}::${bucket}::`;
+
       for (const key of this.objectsCache.keys()) {
         if (key.startsWith(matchAll)) {
           this.objectsCache.delete(key);
         }
       }
+
       return;
     }
 
@@ -103,6 +105,7 @@ export class StorageCache {
     // so uploading nested folder keys immediately reveals new folders at parent levels.
     const prefixesToClear = new Set<string>([prefix, ""]);
     let cur = prefix.replace(/\/+$/, "");
+
     while (cur.includes("/")) {
       cur = cur.slice(0, cur.lastIndexOf("/"));
       prefixesToClear.add(`${cur}/`);
@@ -110,6 +113,7 @@ export class StorageCache {
 
     for (const p of prefixesToClear) {
       const matchPrefix = `${connectionId}::${bucket}::${p}::`;
+
       for (const key of this.objectsCache.keys()) {
         if (key.startsWith(matchPrefix)) {
           this.objectsCache.delete(key);
@@ -121,6 +125,7 @@ export class StorageCache {
   invalidateConnection(connectionId: string): void {
     this.bucketsCache.delete(connectionId);
     const connPrefix = `${connectionId}::`;
+
     for (const key of this.objectsCache.keys()) {
       if (key.startsWith(connPrefix)) {
         this.objectsCache.delete(key);

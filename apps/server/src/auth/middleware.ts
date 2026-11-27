@@ -32,10 +32,12 @@ export function createSessionMiddleware(auth: KovaAuth): MiddlewareHandler<{
     });
 
     if (result?.user && result?.session) {
+      // SAFETY: Better Auth additionalFields attaches role and mustChangePassword to session users.
       const rawUser = result.user as typeof result.user & {
         role?: string;
         mustChangePassword?: boolean;
       };
+
       c.set("user", {
         id: rawUser.id,
         name: rawUser.name,
@@ -63,6 +65,7 @@ export function requireAuth(options?: {
 }): MiddlewareHandler<{ Variables: AppVariables }> {
   return async (c, next) => {
     const currentUser = c.get("user");
+
     if (!currentUser) {
       return c.json({ error: "Authentication required", code: "UNAUTHORIZED" }, 401);
     }
@@ -86,9 +89,11 @@ export function requireAdmin(): MiddlewareHandler<{
 }> {
   return async (c, next) => {
     const currentUser = c.get("user");
+
     if (!currentUser) {
       return c.json({ error: "Authentication required", code: "UNAUTHORIZED" }, 401);
     }
+
     if (currentUser.mustChangePassword) {
       return c.json(
         {
@@ -98,9 +103,11 @@ export function requireAdmin(): MiddlewareHandler<{
         403,
       );
     }
+
     if (currentUser.role !== "admin") {
       return c.json({ error: "Administrator access required", code: "FORBIDDEN" }, 403);
     }
+
     await next();
   };
 }

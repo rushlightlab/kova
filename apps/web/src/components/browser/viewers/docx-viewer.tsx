@@ -18,47 +18,54 @@ export default function DocxViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const [html, setHtml] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const tooLarge = size > MAX_DOCX_BYTES;
+
+  const [state, setState] = useState<{
+    url: string | null;
+    html: string | null;
+    error: string | null;
+  }>({ url: null, html: null, error: null });
 
   useEffect(() => {
+    if (tooLarge) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-
-    if (size > MAX_DOCX_BYTES) {
-      setError(`Document is ${formatBytes(size)} (inline preview is capped at 20 MB).`);
-      setLoading(false);
-      return;
-    }
 
     fetch(url)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
         return res.arrayBuffer();
       })
       .then((arrayBuffer) => mammoth.convertToHtml({ arrayBuffer }))
       .then((result) => {
         if (!cancelled) {
-          setHtml(DOMPurify.sanitize(result.value));
+          setState({ url, html: DOMPurify.sanitize(result.value), error: null });
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to render DOCX");
+          setState({
+            url,
+            html: null,
+            error: err instanceof Error ? err.message : "Failed to render DOCX",
+          });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [url, size]);
+  }, [url, tooLarge]);
 
-  if (loading) {
+  if (tooLarge) {
+    return (
+      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
+        Document is {formatBytes(size)} (inline preview is capped at 20 MB).
+      </div>
+    );
+  }
+
+  if (state.url !== url) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
         Rendering document...
@@ -66,10 +73,10 @@ export default function DocxViewer({
     );
   }
 
-  if (error || html === null) {
+  if (state.error || state.html === null) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {error ?? "Unable to preview document"}
+        {state.error ?? "Unable to preview document"}
       </div>
     );
   }
@@ -92,7 +99,7 @@ export default function DocxViewer({
       <div className="min-h-0 flex-1 overflow-auto p-4">
         <div
           className={`prose prose-sm dark:prose-invert ${fullscreen ? "mx-auto max-w-3xl" : "max-w-none text-xs"}`}
-          dangerouslySetInnerHTML={{ __html: html }}
+          dangerouslySetInnerHTML={{ __html: state.html }}
         />
       </div>
     </div>

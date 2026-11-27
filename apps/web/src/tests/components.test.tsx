@@ -33,6 +33,7 @@ describe("Kova Web Component Suite", () => {
     const lightBtn = screen.getByRole("button", {
       name: /switch to light mode/i,
     });
+
     fireEvent.click(lightBtn);
     expect(localStorage.getItem("kova:theme")).toBe("light");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
@@ -55,6 +56,7 @@ describe("Kova Web Component Suite", () => {
       "Sign-in was blocked by origin security check.",
       "Verify that KOVA_BASE_URL matches the URL in your browser.",
     );
+
     render(<InlineError error={originErr} />);
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Sign-in was blocked by origin security check.",

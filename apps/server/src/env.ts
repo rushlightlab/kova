@@ -18,19 +18,24 @@ function loadMonorepoDotenvOnce(): void {
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
     const raw = readFileSync(filePath, "utf8");
+
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
+
       if (!trimmed || trimmed.startsWith("#")) continue;
       const eqIdx = trimmed.indexOf("=");
+
       if (eqIdx === -1) continue;
       const key = trimmed.slice(0, eqIdx).trim();
       let val = trimmed.slice(eqIdx + 1).trim();
+
       if (
         (val.startsWith('"') && val.endsWith('"')) ||
         (val.startsWith("'") && val.endsWith("'"))
       ) {
         val = val.slice(1, -1);
       }
+
       if (key && process.env[key] === undefined) {
         process.env[key] = val;
       }
@@ -71,25 +76,30 @@ let cachedEnv: KovaEnv | null = null;
 export function getEnv(source: Record<string, string | undefined> = process.env): KovaEnv {
   if (source === process.env) {
     loadMonorepoDotenvOnce();
+
     if (cachedEnv) return cachedEnv;
   }
 
   const normalized: Record<string, string | undefined> = {};
+
   for (const [k, v] of Object.entries(source)) {
     normalized[k] = v === "" ? undefined : v;
   }
 
   const parsed = envSchema.safeParse(normalized);
+
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
       .join("\n");
+
     throw new Error(`Invalid Kova environment configuration:\n${details}`);
   }
 
   if (source === process.env) {
     cachedEnv = parsed.data;
   }
+
   return parsed.data;
 }
 

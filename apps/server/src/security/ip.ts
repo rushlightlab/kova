@@ -7,20 +7,26 @@ interface CidrRange {
 
 function ipv4ToInt(ip: string): number | null {
   const parts = ip.split(".").map((p) => Number.parseInt(p, 10));
+
   if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
     return null;
   }
+
   return (((parts[0]! << 24) >>> 0) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0;
 }
 
 function parseCidr(entry: string): CidrRange | null {
   const [ipPart, prefixPart] = entry.split("/");
+
   if (!ipPart) return null;
   const base = ipv4ToInt(ipPart);
+
   if (base === null) return null;
   const bits = prefixPart ? Number.parseInt(prefixPart, 10) : 32;
+
   if (Number.isNaN(bits) || bits < 0 || bits > 32) return null;
   const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+
   return { base: (base & mask) >>> 0, mask };
 }
 
@@ -40,6 +46,7 @@ export interface ClientIpResolver {
  */
 export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpResolver {
   const raw = trustedProxiesRaw?.trim() ?? "";
+
   if (!raw) {
     return {
       resolve(_headers, directPeerIp) {
@@ -59,6 +66,7 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
       .filter(Boolean)) {
       if (part.includes("/")) {
         const parsed = parseCidr(part);
+
         if (parsed) cidrs.push(parsed);
       } else {
         exactIps.add(part.toLowerCase());
@@ -68,14 +76,18 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
 
   function isTrustedProxy(ip: string): boolean {
     const clean = normalizeIp(ip);
+
     if (!clean) return false;
+
     if (exactIps.has(clean.toLowerCase())) return true;
     const ipInt = ipv4ToInt(clean);
+
     if (ipInt !== null) {
       for (const cidr of cidrs) {
         if ((ipInt & cidr.mask) >>> 0 === cidr.base) return true;
       }
     }
+
     return false;
   }
 
@@ -85,11 +97,15 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
 
       if (hopCount !== null) {
         const xff = parseXff(headers.get("x-forwarded-for"));
+
         if (xff.length > 0) {
           const idx = Math.max(0, xff.length - hopCount);
+
           return xff[idx] ?? peer;
         }
+
         const cfIp = normalizeIp(headers.get("cf-connecting-ip"));
+
         return cfIp ?? peer;
       }
 
@@ -98,12 +114,15 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
       }
 
       const cfIp = normalizeIp(headers.get("cf-connecting-ip"));
+
       if (cfIp) return cfIp;
 
       const xff = parseXff(headers.get("x-forwarded-for"));
+
       // Walk right-to-left skipping trusted proxies
       for (let i = xff.length - 1; i >= 0; i--) {
         const candidate = xff[i]!;
+
         if (!isTrustedProxy(candidate)) {
           return candidate;
         }
@@ -116,6 +135,7 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
 
 function parseXff(header: string | null): string[] {
   if (!header) return [];
+
   return header
     .split(",")
     .map((part) => normalizeIp(part))
@@ -125,8 +145,10 @@ function parseXff(header: string | null): string[] {
 function normalizeIp(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let value = raw.trim();
+
   if (value.startsWith("::ffff:")) {
     value = value.slice(7);
   }
+
   return isIP(value) !== 0 ? value : null;
 }

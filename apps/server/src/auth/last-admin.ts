@@ -17,6 +17,7 @@ export class LastAdminConflictError extends Error {
  */
 export async function countAdmins(db: KovaDb): Promise<number> {
   const rows = await db.select({ total: count() }).from(user).where(eq(user.role, "admin"));
+
   return rows[0]?.total ?? 0;
 }
 
@@ -36,6 +37,7 @@ export async function assertNotLastAdmin(db: KovaDb, targetUserId: string): Prom
   }
 
   const adminTotal = await countAdmins(db);
+
   if (adminTotal <= 1) {
     throw new LastAdminConflictError();
   }

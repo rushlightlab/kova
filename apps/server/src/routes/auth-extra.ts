@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
+import { z } from "zod";
 import { changePasswordSchema, setupAdminSchema } from "@kova/shared";
 import type { KovaDb } from "../db/client";
 import { session as sessionTable, user as userTable } from "../db/schema";
@@ -14,12 +15,14 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
   // First-run setup check: true only when zero users exist
   app.get("/setup-status", async (c) => {
     const total = await getUserCount(db);
+
     return c.json({ needsSetup: total === 0 });
   });
 
   // Tells /login which auth providers are enabled (hides OIDC button when unset)
   app.get("/providers", (c) => {
     const oidcEnabled = isOidcEnabled(env);
+
     return c.json({
       oidc: {
         enabled: oidcEnabled,
@@ -35,6 +38,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
   // First-run single-Admin bootstrap
   app.post("/setup", async (c) => {
     const total = await getUserCount(db);
+
     if (total > 0) {
       return c.json(
         {
@@ -47,6 +51,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
     const body = await c.req.json().catch(() => null);
     const parsed = setupAdminSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         {
@@ -69,21 +74,38 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
     if (!signUpResponse.ok) {
       let message = "Failed to create Admin account";
+
       try {
-        const errJson = (await signUpResponse.json()) as {
-          message?: string;
-          error?: string;
-        };
-        message = errJson.message ?? errJson.error ?? message;
+        const errParsed = z
+          .object({
+            message: z.string().optional(),
+            error: z.string().optional(),
+          })
+          .safeParse(await signUpResponse.json());
+
+        if (errParsed.success) {
+          message = errParsed.data.message ?? errParsed.data.error ?? message;
+        }
       } catch {
         // Fallback to default message
       }
+
       return c.json({ error: message, code: "SETUP_FAILED" }, 400);
     }
 
-    const payload = (await signUpResponse.json()) as {
-      user?: { id: string; email: string; name: string };
-    };
+    const payloadParsed = z
+      .object({
+        user: z
+          .object({
+            id: z.string(),
+            email: z.string(),
+            name: z.string(),
+          })
+          .optional(),
+      })
+      .safeParse(await signUpResponse.json());
+
+    const payload = payloadParsed.success ? payloadParsed.data : {};
 
     if (payload.user?.id) {
       await db
@@ -99,6 +121,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
     // Forward Better Auth's Set-Cookie header so the new Admin is signed in immediately
     const setCookie = signUpResponse.headers.get("set-cookie");
+
     if (setCookie) {
       c.header("Set-Cookie", setCookie);
     }
@@ -139,6 +162,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Current password is incorrect";
+
       return c.json({ error: message, code: "INVALID_CURRENT_PASSWORD" }, 400);
     }
 

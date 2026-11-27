@@ -16,6 +16,13 @@ import { assertNotLastAdmin, LastAdminConflictError } from "../auth/last-admin";
 import { requireAdmin, type AppVariables } from "../auth/middleware";
 import type { KovaDb } from "../db/client";
 import {
+  compareNullableNumbers,
+  compareNullableStrings,
+  paginateRows,
+  parseCsvFilter,
+  parseTableQuery,
+} from "../http/table-query";
+import {
   account as accountTable,
   connectionPermissions,
   session as sessionTable,
@@ -40,6 +47,10 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
 
   // List all users with their per-scope access rules (Admin only)
   app.get("/", requireAdmin(), async (c) => {
+    const tq = parseTableQuery((k) => c.req.query(k), 50);
+    const roleFilter = parseCsvFilter(c.req.query("role"));
+    const statusFilter = parseCsvFilter(c.req.query("status"));
+
     const users = await db.select().from(userTable);
     const allPerms = await db.select().from(connectionPermissions);
 
@@ -56,6 +67,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
     >();
 
     for (const p of allPerms) {
+      // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
       const perms = JSON.parse(p.permissions) as ScopePermission[];
       const list = permsByUser.get(p.userId) ?? [];
       list.push({
@@ -70,10 +82,28 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
     }
 
     const adminCount = users.filter((u) => u.role === "admin").length;
+    const totalUsers = users.length;
 
-    return c.json({
-      adminCount,
-      users: users.map((u) => ({
+    const filtered = [];
+
+    for (const u of users) {
+      if (roleFilter.size > 0 && !roleFilter.has(u.role.toLowerCase())) {
+        continue;
+      }
+
+      if (statusFilter.size > 0) {
+        const status = u.mustChangePassword ? "reset_required" : "active";
+
+        if (!statusFilter.has(status)) continue;
+      }
+
+      if (tq.q) {
+        const haystack = `${u.name} ${u.email} ${u.role}`.toLowerCase();
+
+        if (!haystack.includes(tq.q)) continue;
+      }
+
+      filtered.push({
         id: u.id,
         name: u.name,
         email: u.email,
@@ -81,7 +111,36 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
         mustChangePassword: u.mustChangePassword,
         createdAt: u.createdAt,
         scopes: permsByUser.get(u.id) ?? [],
-      })),
+      });
+    }
+
+    const dir = tq.sortDir === "asc" ? 1 : -1;
+    filtered.sort((a, b) => {
+      if (tq.sortBy === "email") return compareNullableStrings(a.email, b.email) * dir;
+
+      if (tq.sortBy === "role") return compareNullableStrings(a.role, b.role) * dir;
+
+      if (tq.sortBy === "createdAt") {
+        const ta = new Date(a.createdAt).getTime();
+        const tb = new Date(b.createdAt).getTime();
+
+        return compareNullableNumbers(ta, tb) * dir;
+      }
+
+      return compareNullableStrings(a.name, b.name) * (tq.sortBy === "name" ? dir : 1);
+    });
+
+    const { items, pagination } = paginateRows(
+      filtered,
+      tq.page,
+      tq.hasPaginationParams ? tq.pageSize : Math.max(filtered.length, 50),
+    );
+
+    return c.json({
+      adminCount,
+      totalUsers,
+      users: items,
+      pagination,
     });
   });
 
@@ -90,6 +149,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
     const actor = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = createUserSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         {
@@ -112,6 +172,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
           password: data.password,
         },
       });
+
       createdUserId = created?.user?.id ?? null;
     } catch (err) {
       return c.json(
@@ -138,6 +199,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
       .where(eq(userTable.id, createdUserId));
 
     const now = Date.now();
+
     if (data.role === "member" && data.scopes.length > 0) {
       await db.insert(connectionPermissions).values(
         data.scopes.map((s) => ({
@@ -196,11 +258,13 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
 
     const body = await c.req.json().catch(() => null);
     const parsed = updateUserSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid update payload", code: "VALIDATION_ERROR" }, 400);
     }
 
     const data = parsed.data;
+
     if (data.role && data.role !== "admin" && existing.role === "admin") {
       try {
         await assertNotLastAdmin(db, targetId);
@@ -208,6 +272,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
         if (err instanceof LastAdminConflictError) {
           return c.json({ error: err.message, code: err.code }, 409);
         }
+
         throw err;
       }
     }
@@ -215,7 +280,9 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
     const updates: Partial<typeof userTable.$inferInsert> = {
       updatedAt: new Date(),
     };
+
     if (data.name !== undefined) updates.name = data.name;
+
     if (data.role !== undefined) updates.role = data.role;
 
     await db.update(userTable).set(updates).where(eq(userTable.id, targetId));
@@ -224,6 +291,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
       await db.delete(connectionPermissions).where(eq(connectionPermissions.userId, targetId));
 
       const now = Date.now();
+
       if (data.scopes.length > 0) {
         await db.insert(connectionPermissions).values(
           data.scopes.map((s) => ({
@@ -272,6 +340,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
 
     const body = await c.req.json().catch(() => null);
     const parsed = resetPasswordSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         {
@@ -339,6 +408,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
       if (err instanceof LastAdminConflictError) {
         return c.json({ error: err.message, code: err.code }, 409);
       }
+
       throw err;
     }
 

@@ -14,6 +14,7 @@ export const PROVIDER_KINDS = [
 ] as const;
 
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
 export const providerKindSchema = z.enum(PROVIDER_KINDS);
 
 export interface ProviderPreset {
@@ -131,9 +132,13 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
 };
 
 export const ICON_KINDS = ["monogram", "lucide", "image"] as const;
+
 export type IconKind = (typeof ICON_KINDS)[number];
+
 export const iconKindSchema = z.enum(ICON_KINDS);
 
 export const ICON_COLORS = ["concrete", "signal", "ink", "emerald", "sky", "amber"] as const;
+
 export type IconColor = (typeof ICON_COLORS)[number];
+
 export const iconColorSchema = z.enum(ICON_COLORS);

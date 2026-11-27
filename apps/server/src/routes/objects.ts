@@ -94,6 +94,7 @@ const updateMetadataSchema = z.object({
 function parentPrefixOf(key: string): string {
   const trimmed = key.endsWith("/") ? key.slice(0, -1) : key;
   const idx = trimmed.lastIndexOf("/");
+
   return idx === -1 ? "" : trimmed.slice(0, idx + 1);
 }
 
@@ -115,6 +116,7 @@ export function createObjectsRoutes(deps: {
       .from(connections)
       .where(eq(connections.id, connectionId))
       .limit(1);
+
     return conn ?? null;
   }
 
@@ -126,9 +128,11 @@ export function createObjectsRoutes(deps: {
     const stats: Record<string, PrefixStat> = {};
     // Cap at 150 folders per page to keep list responses instant
     const slice = prefixes.slice(0, 150);
+
     for (const p of slice) {
       if (!p) continue;
       const upper = p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1);
+
       const [row] = await db
         .select({
           count: sql<number>`count(*)`,
@@ -144,6 +148,7 @@ export function createObjectsRoutes(deps: {
             lt(objectIndex.key, upper),
           ),
         );
+
       if (row && Number(row.count) > 0) {
         stats[p] = {
           count: Number(row.count),
@@ -152,6 +157,7 @@ export function createObjectsRoutes(deps: {
         };
       }
     }
+
     return stats;
   }
 
@@ -174,28 +180,33 @@ export function createObjectsRoutes(deps: {
       key: prefix,
       permission: "objects:read",
     });
+
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
     }
 
     if (!refresh) {
       const cached = cache.getObjectPage(connectionId, bucket, prefix, continuationToken);
+
       if (cached) {
         const prefixStats =
           cached.prefixes.length > 0
             ? await computePrefixStats(connectionId, bucket, cached.prefixes)
             : {};
+
         return c.json({ ...cached, prefixStats });
       }
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     try {
       const client = clientPool.getClient(conn);
+
       const res = await client.send(
         new ListObjectsV2Command({
           Bucket: bucket,
@@ -232,12 +243,14 @@ export function createObjectsRoutes(deps: {
       };
 
       cache.setObjectPage(connectionId, bucket, prefix, page, continuationToken);
+
       return c.json(page);
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -247,28 +260,33 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = presignGetSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, download, expiresIn } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:read",
     });
+
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     const client = clientPool.getClient(conn);
     const filename = key.split("/").pop() || "download";
+
     const url = await getSignedUrl(
       client,
       new GetObjectCommand({
@@ -289,27 +307,32 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = presignPutSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, contentType } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     const client = clientPool.getClient(conn);
+
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({
@@ -328,17 +351,20 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = confirmUploadSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid confirm payload", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, size, etag } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
     }
@@ -380,11 +406,13 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = createFolderSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid folder path", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket } = parsed.data;
+
     const folderKey = parsed.data.prefix.endsWith("/")
       ? parsed.data.prefix
       : `${parsed.data.prefix}/`;
@@ -395,11 +423,13 @@ export function createObjectsRoutes(deps: {
       key: folderKey,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -433,7 +463,8 @@ export function createObjectsRoutes(deps: {
       return c.json({ ok: true, key: folderKey }, 201);
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -442,11 +473,13 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = renameObjectSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid rename request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, sourceKey, destKey } = parsed.data;
+
     if (sourceKey === destKey) {
       return c.json({ ok: true, key: destKey });
     }
@@ -457,12 +490,14 @@ export function createObjectsRoutes(deps: {
       key: destKey,
       permission: "objects:edit",
     });
+
     const canDelete = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key: sourceKey,
       permission: "objects:delete",
     });
+
     if (!canWrite || !canDelete) {
       return c.json(
         { error: "Edit and delete permissions are required to rename or move", code: "FORBIDDEN" },
@@ -471,6 +506,7 @@ export function createObjectsRoutes(deps: {
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -521,7 +557,8 @@ export function createObjectsRoutes(deps: {
       return c.json({ ok: true, key: destKey });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -530,12 +567,14 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = deleteObjectsSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid delete payload", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, keys, prefixes } = parsed.data;
     const allChecks = [...keys, ...prefixes];
+
     if (allChecks.length === 0) {
       return c.json({ deleted: 0, failed: 0, errors: [] });
     }
@@ -547,12 +586,14 @@ export function createObjectsRoutes(deps: {
         key: k,
         permission: "objects:delete",
       });
+
       if (!allowed) {
         return c.json({ error: `Delete permission denied for ${k}`, code: "FORBIDDEN" }, 403);
       }
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -563,6 +604,7 @@ export function createObjectsRoutes(deps: {
     // Paginate ListObjectsV2 for each selected folder prefix
     for (const prefix of prefixes) {
       let token: string | undefined;
+
       do {
         const listRes = await client.send(
           new ListObjectsV2Command({
@@ -572,9 +614,11 @@ export function createObjectsRoutes(deps: {
             ContinuationToken: token,
           }),
         );
+
         for (const obj of listRes.Contents ?? []) {
           if (obj.Key) expandedKeys.add(obj.Key);
         }
+
         token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
       } while (token);
     }
@@ -587,6 +631,7 @@ export function createObjectsRoutes(deps: {
     // Execute in sequential 1,000-key S3 DeleteObjects batches
     for (let i = 0; i < targetList.length; i += 1000) {
       const batch = targetList.slice(i, i + 1000);
+
       const res = await client.send(
         new DeleteObjectsCommand({
           Bucket: bucket,
@@ -596,12 +641,14 @@ export function createObjectsRoutes(deps: {
           },
         }),
       );
+
       for (const d of res.Deleted ?? []) {
         if (d.Key) {
           deleted++;
           deletedKeys.push(d.Key);
         }
       }
+
       for (const e of res.Errors ?? []) {
         errors.push({
           key: e.Key ?? "unknown",
@@ -641,11 +688,13 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = zipDownloadSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid zip request", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, keys, filename } = parsed.data;
+
     for (const key of keys) {
       const allowed = await hasScopePermission(db, currentUser, {
         connectionId,
@@ -653,12 +702,14 @@ export function createObjectsRoutes(deps: {
         key,
         permission: "objects:read",
       });
+
       if (!allowed) {
         return c.json({ error: `Access denied for ${key}`, code: "FORBIDDEN" }, 403);
       }
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -671,11 +722,14 @@ export function createObjectsRoutes(deps: {
         const zip = new Zip((err, data, final) => {
           if (err) {
             controller.error(err);
+
             return;
           }
+
           if (data && data.length > 0) {
             controller.enqueue(data);
           }
+
           if (final) {
             controller.close();
           }
@@ -690,14 +744,19 @@ export function createObjectsRoutes(deps: {
             if (obj.Body) {
               const webStream = obj.Body.transformToWebStream();
               const reader = webStream.getReader();
+
               while (true) {
                 const { done, value } = await reader.read();
+
                 if (done) break;
+
                 if (value) entry.push(value, false);
               }
             }
+
             entry.push(new Uint8Array(0), true);
           }
+
           zip.end();
         } catch (err) {
           controller.error(err);
@@ -735,11 +794,13 @@ export function createObjectsRoutes(deps: {
       key,
       permission: "objects:upload",
     });
+
     if (!allowed) {
       return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -749,6 +810,7 @@ export function createObjectsRoutes(deps: {
 
     try {
       const client = clientPool.getClient(conn);
+
       const res = await client.send(
         new PutObjectCommand({
           Bucket: bucket,
@@ -789,7 +851,8 @@ export function createObjectsRoutes(deps: {
       return c.json({ ok: true, etag: res.ETag ?? null, size: bytes.byteLength });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -814,11 +877,13 @@ export function createObjectsRoutes(deps: {
       key,
       permission: "objects:read",
     });
+
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -826,35 +891,46 @@ export function createObjectsRoutes(deps: {
     try {
       const client = clientPool.getClient(conn);
       const range = c.req.header("range");
-      const obj = await client.send(
-        new GetObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          ...(range ? { Range: range } : {}),
-        }),
-      );
+
+      const getInput: ConstructorParameters<typeof GetObjectCommand>[0] = {
+        Bucket: bucket,
+        Key: key,
+      };
+
+      if (range) {
+        getInput.Range = range;
+      }
+
+      const obj = await client.send(new GetObjectCommand(getInput));
 
       const headers = new Headers();
+
       if (obj.ContentType) headers.set("Content-Type", obj.ContentType);
+
       if (obj.ContentLength !== undefined) {
         headers.set("Content-Length", String(obj.ContentLength));
       }
+
       if (obj.ETag) headers.set("ETag", obj.ETag);
+
       if (obj.ContentRange) headers.set("Content-Range", obj.ContentRange);
       headers.set("Accept-Ranges", "bytes");
+
       if (download) {
         const filename = key.split("/").pop() || "download";
         headers.set("Content-Disposition", `attachment; filename="${filename.replace(/"/g, "")}"`);
       }
 
       const bodyStream = obj.Body ? obj.Body.transformToWebStream() : null;
+
       return new Response(bodyStream, {
         status: obj.ContentRange ? 206 : 200,
         headers,
       });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -878,11 +954,13 @@ export function createObjectsRoutes(deps: {
       key,
       permission: "objects:read",
     });
+
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -890,6 +968,7 @@ export function createObjectsRoutes(deps: {
     try {
       const client = clientPool.getClient(conn);
       const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+
       return c.json({
         key,
         size: head.ContentLength ?? 0,
@@ -903,7 +982,8 @@ export function createObjectsRoutes(deps: {
       });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -912,22 +992,26 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = saveContentSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid edit payload", code: "VALIDATION_ERROR" }, 400);
     }
 
     const { connectionId, bucket, key, content, contentType, ifMatch } = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
       key,
       permission: "objects:edit",
     });
+
     if (!allowed) {
       return c.json({ error: "Edit permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
@@ -939,6 +1023,7 @@ export function createObjectsRoutes(deps: {
       try {
         const current = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
         const stripQuotes = (v: string) => v.replace(/^"+|"+$/g, "");
+
         if (current.ETag && stripQuotes(current.ETag) !== stripQuotes(ifMatch)) {
           return c.json(
             {
@@ -957,6 +1042,7 @@ export function createObjectsRoutes(deps: {
 
     try {
       const encoded = new TextEncoder().encode(content);
+
       const res = await client.send(
         new PutObjectCommand({
           Bucket: bucket,
@@ -1000,7 +1086,8 @@ export function createObjectsRoutes(deps: {
       });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -1009,6 +1096,7 @@ export function createObjectsRoutes(deps: {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = updateMetadataSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid metadata payload", code: "VALIDATION_ERROR" }, 400);
     }
@@ -1022,29 +1110,38 @@ export function createObjectsRoutes(deps: {
       key,
       permission: "objects:edit",
     });
+
     if (!allowed) {
       return c.json({ error: "Edit permission required", code: "FORBIDDEN" }, 403);
     }
 
     const conn = await loadConnection(connectionId);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     try {
       const client = clientPool.getClient(conn);
-      await client.send(
-        new CopyObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          CopySource: encodeCopySource(bucket, key),
-          MetadataDirective: "REPLACE",
-          ContentType: contentType,
-          ...(cacheControl ? { CacheControl: cacheControl } : {}),
-          ...(contentDisposition ? { ContentDisposition: contentDisposition } : {}),
-          Metadata: metadata,
-        }),
-      );
+
+      const copyInput: ConstructorParameters<typeof CopyObjectCommand>[0] = {
+        Bucket: bucket,
+        Key: key,
+        CopySource: encodeCopySource(bucket, key),
+        MetadataDirective: "REPLACE",
+        ContentType: contentType,
+        Metadata: metadata,
+      };
+
+      if (cacheControl) {
+        copyInput.CacheControl = cacheControl;
+      }
+
+      if (contentDisposition) {
+        copyInput.ContentDisposition = contentDisposition;
+      }
+
+      await client.send(new CopyObjectCommand(copyInput));
 
       cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(key));
 
@@ -1069,7 +1166,8 @@ export function createObjectsRoutes(deps: {
       return c.json({ ok: true });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 

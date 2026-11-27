@@ -1,9 +1,12 @@
-import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, type FormEvent } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ChevronDown, Download, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
+import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,30 +18,63 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { activityApi, ApiError, type AuditPolicyDto, type AuthUserDto } from "@/lib/api";
+import {
+  activityApi,
+  ApiError,
+  type ActivityLogDto,
+  type AuditPolicyDto,
+  type AuthUserDto,
+} from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const CATEGORIES = [
-  { id: "all", label: "All" },
-  { id: "object", label: "Objects" },
-  { id: "share", label: "Shares" },
-  { id: "connection", label: "Connections" },
-  { id: "user", label: "Users" },
-  { id: "auth", label: "Auth" },
-] as const;
+const ACTIVITY_FILTERS: FacetedFilterConfig[] = [
+  {
+    id: "category",
+    title: "Category",
+    options: [
+      { label: "Objects", value: "object" },
+      { label: "Shares", value: "share" },
+      { label: "Connections", value: "connection" },
+      { label: "Users", value: "user" },
+      { label: "Auth", value: "auth" },
+    ],
+  },
+  {
+    id: "status",
+    title: "Status",
+    options: [
+      { label: "OK", value: "ok" },
+      { label: "Failed", value: "failed" },
+    ],
+  },
+];
 
 export function ActivityPanel({ user }: { user: AuthUserDto }) {
   const queryClient = useQueryClient();
-  const [category, setCategory] = useState("all");
   const [windowVal, setWindowVal] = useState("all");
-  const [search, setSearch] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [rawMode, setRawMode] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
 
+  const serverState = useServerTable({
+    defaultPageSize: 20,
+    defaultSortBy: "createdAt",
+    defaultSortDesc: true,
+  });
+
+  const categoryCsv = serverState.getFilterCsv("category");
+  const statusCsv = serverState.getFilterCsv("status");
+
   const logsQuery = useQuery({
-    queryKey: ["activity", category, windowVal, search],
-    queryFn: () => activityApi.list({ category, window: windowVal, q: search, limit: 100 }),
+    queryKey: ["activity", "table", serverState.queryParams, categoryCsv, statusCsv, windowVal],
+    queryFn: () =>
+      activityApi.list({
+        ...serverState.queryParams,
+        category: categoryCsv,
+        status: statusCsv,
+        window: windowVal,
+      }),
+    placeholderData: keepPreviousData,
   });
 
   const policyQuery = useQuery({
@@ -47,15 +83,130 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
   });
 
   const items = logsQuery.data?.items ?? [];
+  const pagination = logsQuery.data?.pagination;
   const policy = policyQuery.data?.policy;
 
   const exportUrl = (format: "csv" | "json") => {
     const qs = new URLSearchParams({ format });
-    if (category !== "all") qs.set("category", category);
+
+    if (categoryCsv) qs.set("category", categoryCsv);
+
     if (windowVal !== "all") qs.set("window", windowVal);
-    if (search) qs.set("q", search);
+
+    if (serverState.debouncedSearch) qs.set("q", serverState.debouncedSearch);
+
     return `/api/activity/export?${qs.toString()}`;
   };
+
+  const columns = useMemo<DataTableColumnDef<ActivityLogDto>[]>(
+    () => [
+      {
+        id: "action",
+        accessorKey: "action",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Action" />,
+        cell: ({ row }) => {
+          const item = row.original;
+
+          return (
+            <Badge
+              variant={
+                item.status === "failed"
+                  ? "destructive"
+                  : item.category === "share"
+                    ? "amber"
+                    : "concrete"
+              }
+            >
+              {item.action}
+            </Badge>
+          );
+        },
+      },
+      {
+        id: "category",
+        accessorKey: "category",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Category" />,
+        cell: ({ row }) => (
+          <span className="font-mono text-[11px] text-muted-foreground capitalize">
+            {row.original.category}
+          </span>
+        ),
+      },
+      {
+        id: "actorName",
+        accessorKey: "actorName",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Actor" />,
+        cell: ({ row }) => (
+          <div className="min-w-0">
+            <div className="truncate font-mono text-xs text-foreground">
+              {row.original.actorName}
+            </div>
+            {row.original.actorEmail && (
+              <div className="truncate font-mono text-[10px] text-muted-foreground">
+                {row.original.actorEmail}
+              </div>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: "resource",
+        enableSorting: false,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Resource" />,
+        cell: ({ row }) => {
+          const item = row.original;
+
+          if (!item.bucket) {
+            return <span className="font-mono text-[11px] text-muted-foreground">—</span>;
+          }
+
+          return (
+            <span className="block max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
+              {item.bucket}
+              {item.key ? `/${item.key}` : ""}
+            </span>
+          );
+        },
+      },
+      {
+        id: "createdAt",
+        accessorKey: "createdAt",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Timestamp" />,
+        cell: ({ row }) => (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {new Date(row.original.createdAt).toLocaleString()}
+          </span>
+        ),
+      },
+      {
+        id: "details",
+        enableSorting: false,
+        enableHiding: false,
+        header: () => <div className="text-right">Details</div>,
+        cell: ({ row }) => {
+          const open = expandedId === row.original.id;
+
+          return (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="h-7 w-7"
+                aria-label={open ? "Collapse details" : "Expand details"}
+                onClick={() => setExpandedId(open ? null : row.original.id)}
+              >
+                <ChevronDown
+                  className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")}
+                />
+              </Button>
+            </div>
+          );
+        },
+      },
+    ],
+    [expandedId],
+  );
 
   return (
     <div className="space-y-4">
@@ -90,159 +241,91 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap gap-0.5 rounded-md border border-input bg-background p-0.5">
-          {CATEGORIES.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => setCategory(c.id)}
-              className={cn(
-                "rounded px-2 py-1 font-mono text-[10.5px] transition-colors",
-                category === c.id
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
-
-        <select
-          value={windowVal}
-          onChange={(e) => setWindowVal(e.target.value)}
-          className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
-        >
-          <option value="all">Show: All</option>
-          <option value="24h">Last 24h</option>
-          <option value="7d">Last 7d</option>
-        </select>
-
-        <Input
-          mono
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search actor, action, bucket, key..."
-          className="max-w-xs"
-        />
-      </div>
-
-      {logsQuery.isError && (
+      {logsQuery.isError ? (
         <InlineError
           error={logsQuery.error}
           fallback="Could not load activity log."
           onRetry={() => void logsQuery.refetch()}
         />
-      )}
-
-      {/* Append-only rows */}
-      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-        {logsQuery.isLoading ? (
-          Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="flex items-center justify-between gap-3 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-5 w-24 rounded-full" />
-                <Skeleton className="h-3.5 w-28" />
-                <Skeleton className="h-3.5 w-40" />
-              </div>
-              <Skeleton className="h-3 w-24" />
-            </div>
-          ))
-        ) : items.length === 0 ? (
-          <div className="p-8 text-center font-mono text-xs text-muted-foreground">
-            No matching audit events.
-          </div>
-        ) : (
-          items.map((item) => {
-            const open = expandedId === item.id;
-            return (
-              <div key={item.id} className="px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => setExpandedId(open ? null : item.id)}
-                  className="flex w-full items-center justify-between gap-3 text-left"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 font-mono text-xs">
-                    <Badge
-                      variant={
-                        item.status === "failed"
-                          ? "destructive"
-                          : item.category === "share"
-                            ? "amber"
-                            : "concrete"
-                      }
-                    >
-                      {item.action}
-                    </Badge>
-                    <span className="truncate text-foreground">{item.actorName}</span>
-                    {item.bucket && (
-                      <span className="truncate text-muted-foreground">
-                        {item.bucket}
-                        {item.key ? `/${item.key}` : ""}
-                      </span>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={items}
+          totalRows={pagination?.total ?? items.length}
+          pageCount={pagination?.pageCount ?? 1}
+          serverState={serverState}
+          loading={logsQuery.isLoading}
+          fetching={logsQuery.isFetching}
+          searchPlaceholder="Search action, actor, bucket, or key..."
+          facetedFilters={ACTIVITY_FILTERS}
+          toolbarExtra={
+            <select
+              aria-label="Time window"
+              value={windowVal}
+              onChange={(e) => {
+                setWindowVal(e.target.value);
+                serverState.onPaginationChange((prev) => ({ ...prev, pageIndex: 0 }));
+              }}
+              className="h-8 rounded-md border border-input bg-background px-2 font-mono text-[11px]"
+            >
+              <option value="all">All time</option>
+              <option value="24h">Last 24h</option>
+              <option value="7d">Last 7d</option>
+            </select>
+          }
+          getRowId={(row) => row.id}
+          expandedRowId={expandedId}
+          renderExpandedRow={(item) => (
+            <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  IP: {item.ipAddress ?? "—"} · ID: {item.id}
+                </span>
+                <div className="flex gap-1 font-mono text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setRawMode(false)}
+                    className={cn(
+                      "rounded px-2 py-0.5",
+                      !rawMode ? "bg-foreground text-background" : "text-muted-foreground",
                     )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
-                    <span>{new Date(item.createdAt).toLocaleString()}</span>
-                    <ChevronDown
-                      className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")}
-                    />
-                  </div>
-                </button>
+                  >
+                    Parsed
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRawMode(true)}
+                    className={cn(
+                      "rounded px-2 py-0.5",
+                      rawMode ? "bg-foreground text-background" : "text-muted-foreground",
+                    )}
+                  >
+                    Raw JSON
+                  </button>
+                </div>
+              </div>
 
-                {open && (
-                  <div className="mt-3 space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        IP: {item.ipAddress ?? "—"} · ID: {item.id}
-                      </span>
-                      <div className="flex gap-1 font-mono text-[10px]">
-                        <button
-                          type="button"
-                          onClick={() => setRawMode(false)}
-                          className={cn(
-                            "rounded px-2 py-0.5",
-                            !rawMode ? "bg-foreground text-background" : "text-muted-foreground",
-                          )}
-                        >
-                          Parsed
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRawMode(true)}
-                          className={cn(
-                            "rounded px-2 py-0.5",
-                            rawMode ? "bg-foreground text-background" : "text-muted-foreground",
-                          )}
-                        >
-                          Raw JSON
-                        </button>
-                      </div>
+              {rawMode ? (
+                <pre className="overflow-auto font-mono text-[10.5px]">
+                  {JSON.stringify(item, null, 2)}
+                </pre>
+              ) : (
+                <div className="grid gap-1 font-mono text-[11px] sm:grid-cols-2">
+                  {Object.entries(item.metadata).map(([k, v]) => (
+                    <div key={k} className="flex gap-2">
+                      <span className="text-muted-foreground">{k}:</span>
+                      <span className="truncate">{String(v)}</span>
                     </div>
-
-                    {rawMode ? (
-                      <pre className="overflow-auto font-mono text-[10.5px]">
-                        {JSON.stringify(item, null, 2)}
-                      </pre>
-                    ) : (
-                      <div className="grid gap-1 font-mono text-[11px] sm:grid-cols-2">
-                        {Object.entries(item.metadata).map(([k, v]) => (
-                          <div key={k} className="flex gap-2">
-                            <span className="text-muted-foreground">{k}:</span>
-                            <span className="truncate">{String(v)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          emptyState={
+            <div className="font-mono text-xs text-muted-foreground">No matching audit events.</div>
+          }
+        />
+      )}
 
       {policyOpen && policy && (
         <AuditPolicyDialog
@@ -277,6 +360,7 @@ function AuditPolicyDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
+
     try {
       await activityApi.updatePolicy({
         retentionDays,

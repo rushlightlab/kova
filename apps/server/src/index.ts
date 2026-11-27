@@ -21,6 +21,7 @@ async function main() {
 
   const auth = createAuth(dbHandle.db, env);
   const seeded = await seedAdminFromEnvIfNeeded(dbHandle.db, auth, env);
+
   if (seeded) {
     console.log(`[kova] Bootstrapped initial Admin account (${env.KOVA_ADMIN_EMAIL})`);
   }
@@ -39,6 +40,7 @@ async function main() {
     port: env.KOVA_PORT,
     fetch(req, srv) {
       const peer = srv.requestIP(req);
+
       return app.fetch(req, { remoteAddress: peer?.address });
     },
   });
@@ -49,6 +51,7 @@ async function main() {
 
   // Graceful shutdown: stop accepting requests, drain, WAL checkpoint & close SQLite
   let shuttingDown = false;
+
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -58,6 +61,7 @@ async function main() {
       console.error("[kova] Shutdown drain timeout exceeded, forcing exit.");
       process.exit(1);
     }, 10_000);
+
     forceTimer.unref();
 
     try {

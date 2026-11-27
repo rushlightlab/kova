@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import { z } from "zod";
 import { LastAdminConflictError } from "../auth/last-admin";
 
 export interface ApiErrorPayload {
@@ -7,7 +8,12 @@ export interface ApiErrorPayload {
   hint?: string;
 }
 
-const BETTER_AUTH_FRIENDLY_MAP: Record<string, { error: string; hint?: string }> = {
+interface FriendlyErrorMessage {
+  error: string;
+  hint?: string;
+}
+
+const BETTER_AUTH_FRIENDLY_MAP = {
   INVALID_ORIGIN: {
     error: "Sign-in was blocked by origin security check.",
     hint: "Ensure KOVA_BASE_URL matches the address you are using to access Kova.",
@@ -30,7 +36,34 @@ const BETTER_AUTH_FRIENDLY_MAP: Record<string, { error: string; hint?: string }>
   SESSION_EXPIRED: {
     error: "Your session has expired. Please sign in again.",
   },
-};
+} satisfies Record<string, FriendlyErrorMessage>;
+
+const betterAuthErrorBodySchema = z.object({
+  code: z.string().optional(),
+  message: z.string().optional(),
+  error: z.string().optional(),
+});
+
+function lookupFriendlyMessage(code: string): FriendlyErrorMessage | undefined {
+  switch (code) {
+    case "INVALID_ORIGIN":
+      return BETTER_AUTH_FRIENDLY_MAP.INVALID_ORIGIN;
+    case "INVALID_EMAIL_OR_PASSWORD":
+      return BETTER_AUTH_FRIENDLY_MAP.INVALID_EMAIL_OR_PASSWORD;
+    case "USER_ALREADY_EXISTS":
+      return BETTER_AUTH_FRIENDLY_MAP.USER_ALREADY_EXISTS;
+    case "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL":
+      return BETTER_AUTH_FRIENDLY_MAP.USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL;
+    case "PASSWORD_TOO_SHORT":
+      return BETTER_AUTH_FRIENDLY_MAP.PASSWORD_TOO_SHORT;
+    case "INVALID_PASSWORD":
+      return BETTER_AUTH_FRIENDLY_MAP.INVALID_PASSWORD;
+    case "SESSION_EXPIRED":
+      return BETTER_AUTH_FRIENDLY_MAP.SESSION_EXPIRED;
+    default:
+      return undefined;
+  }
+}
 
 /**
  * Normalizes a Better Auth error response so raw technical messages
@@ -45,14 +78,14 @@ export async function normalizeBetterAuthResponse(res: Response): Promise<Respon
 
   try {
     const clone = res.clone();
+
     if (contentType.includes("application/json")) {
-      const json = (await clone.json()) as {
-        code?: string;
-        message?: string;
-        error?: string;
-      };
-      rawCode = (json.code ?? "").toUpperCase();
-      rawMessage = json.message ?? json.error ?? "";
+      const parsed = betterAuthErrorBodySchema.safeParse(await clone.json());
+
+      if (parsed.success) {
+        rawCode = (parsed.data.code ?? "").toUpperCase();
+        rawMessage = parsed.data.message ?? parsed.data.error ?? "";
+      }
     } else {
       rawMessage = (await clone.text()).trim();
     }
@@ -60,8 +93,8 @@ export async function normalizeBetterAuthResponse(res: Response): Promise<Respon
     return res;
   }
 
-  // Match by explicit code or well-known Better Auth message text
-  let matched = BETTER_AUTH_FRIENDLY_MAP[rawCode];
+  let matched = lookupFriendlyMessage(rawCode);
+
   if (!matched && /invalid origin/i.test(rawMessage)) {
     rawCode = "INVALID_ORIGIN";
     matched = BETTER_AUTH_FRIENDLY_MAP.INVALID_ORIGIN;
@@ -71,7 +104,6 @@ export async function normalizeBetterAuthResponse(res: Response): Promise<Respon
   }
 
   if (!matched) {
-    // Still ensure JSON format if Better Auth returned plain text
     if (!contentType.includes("application/json") && rawMessage) {
       return new Response(
         JSON.stringify({
@@ -87,6 +119,7 @@ export async function normalizeBetterAuthResponse(res: Response): Promise<Respon
         },
       );
     }
+
     return res;
   }
 
@@ -94,14 +127,16 @@ export async function normalizeBetterAuthResponse(res: Response): Promise<Respon
   headers.set("Content-Type", "application/json");
   headers.delete("content-length");
 
-  return new Response(
-    JSON.stringify({
-      error: matched.error,
-      code: rawCode || "AUTH_ERROR",
-      ...(matched.hint ? { hint: matched.hint } : {}),
-    }),
-    { status: res.status, headers },
-  );
+  const payload: ApiErrorPayload = {
+    error: matched.error,
+    code: rawCode || "AUTH_ERROR",
+  };
+
+  if (matched.hint) {
+    payload.hint = matched.hint;
+  }
+
+  return new Response(JSON.stringify(payload), { status: res.status, headers });
 }
 
 /**

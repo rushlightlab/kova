@@ -22,6 +22,7 @@
     "cli:reencrypt": "bun run --filter '@kova/server' cli:reencrypt"
   },
   "devDependencies": {
+    "@oxlint/plugins": "1.95.0",
     "@types/bun": "latest",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",

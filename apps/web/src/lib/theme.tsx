@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 
 export type ThemePreference = "system" | "light" | "dark";
+
 export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "kova:theme";
@@ -16,21 +17,25 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined") return "light";
+
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 function readStoredPreference(): ThemePreference {
   try {
     const val = localStorage.getItem(STORAGE_KEY);
+
     if (val === "light" || val === "dark" || val === "system") return val;
   } catch {
     // Ignore storage errors
   }
+
   return "system";
 }
 
 function applyDomTheme(resolved: ResolvedTheme) {
   const root = document.documentElement;
+
   if (resolved === "dark") {
     root.classList.add("dark");
   } else {
@@ -53,6 +58,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = (e: MediaQueryListEvent) => setSystemTheme(e.matches ? "dark" : "light");
     mq.addEventListener("change", onChange);
+
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
@@ -63,7 +69,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setPreference(readStoredPreference());
       }
     };
+
     window.addEventListener("storage", onStorage);
+
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
@@ -79,6 +87,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+      // SAFETY: View Transitions API is optional on Document and checked before invocation.
       const startViewTransition = (
         document as Document & {
           startViewTransition?: (cb: () => void) => { ready: Promise<void> };
@@ -88,6 +97,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       if (!startViewTransition || reducedMotion || nextResolved === resolved || !origin) {
         setPreference(next);
         applyDomTheme(nextResolved);
+
         return;
       }
 
@@ -138,8 +148,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
 export function useTheme(): ThemeContextValue {
   const ctx = useContext(ThemeContext);
+
   if (!ctx) {
     throw new Error("useTheme must be used inside <ThemeProvider>");
   }
+
   return ctx;
 }

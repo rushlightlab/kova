@@ -3,6 +3,19 @@ import type { ActivityCategory } from "@kova/shared";
 import type { KovaDb } from "../db/client";
 import { activityLogs } from "../db/schema";
 
+export type AuditMetadataValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | AuditMetadataValue[]
+  | { [key: string]: AuditMetadataValue };
+
+export interface AuditMetadata {
+  [key: string]: AuditMetadataValue;
+}
+
 const REDACTED_KEYS = new Set([
   "accesskey",
   "accesskeyid",
@@ -18,39 +31,46 @@ const REDACTED_KEYS = new Set([
   "x-amz-security-token",
 ]);
 
+function isMetadataRecord(val: AuditMetadataValue): val is AuditMetadata {
+  return val !== null && val !== undefined && !Array.isArray(val) && Object(val) === val;
+}
+
 /**
  * Recursively strips secrets, passwords, tokens, and presigned query signatures
  * before writing audit metadata to SQLite.
  */
-export function redactMetadata(value: unknown): unknown {
+export function redactMetadata(value: AuditMetadataValue): AuditMetadataValue {
   if (value === null || value === undefined) return value;
-  if (typeof value === "string") {
-    // Strip AWS presigned URL query signatures if a URL ever appears
-    if (value.includes("X-Amz-Signature=")) {
-      try {
-        const u = new URL(value);
-        u.search = "";
-        return `${u.toString()}?[redacted]`;
-      } catch {
-        return "[redacted-url]";
-      }
-    }
-    return value;
-  }
+
   if (Array.isArray(value)) {
     return value.map(redactMetadata);
   }
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+
+  if (isMetadataRecord(value)) {
+    const out: AuditMetadata = {};
+
+    for (const [k, v] of Object.entries(value)) {
       if (REDACTED_KEYS.has(k.toLowerCase())) {
         out[k] = "[redacted]";
       } else {
         out[k] = redactMetadata(v);
       }
     }
+
     return out;
   }
+
+  if (String(value) === value && value.includes("X-Amz-Signature=")) {
+    try {
+      const u = new URL(value);
+      u.search = "";
+
+      return `${u.toString()}?[redacted]`;
+    } catch {
+      return "[redacted-url]";
+    }
+  }
+
   return value;
 }
 
@@ -67,7 +87,7 @@ export interface ActivityEventInput {
   bucket?: string | null;
   key?: string | null;
   ipAddress?: string | null;
-  metadata?: Record<string, unknown>;
+  metadata?: AuditMetadata;
 }
 
 /**

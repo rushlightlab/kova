@@ -19,6 +19,7 @@ describe.skipIf(!ENDPOINT)("Live S3 Provider Integration (MinIO / Garage / RustF
   it("probes capabilities, creates bucket, puts/gets/deletes object", async () => {
     const crypto = createSecretCrypto(randomBytes(32).toString("hex"));
     const pool = new S3ClientPool(crypto);
+
     const client = pool.createEphemeral({
       provider: "minio",
       endpoint: ENDPOINT!,
@@ -29,10 +30,12 @@ describe.skipIf(!ENDPOINT)("Live S3 Provider Integration (MinIO / Garage / RustF
     });
 
     const bucket = `kova-it-${Date.now()}`;
+
     try {
       const probe = await probeConnectionCapabilities(client, {
         provider: "minio",
       });
+
       expect(probe.ok).toBe(true);
 
       await client.send(new CreateBucketCommand({ Bucket: bucket }));

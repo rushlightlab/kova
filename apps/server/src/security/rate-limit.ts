@@ -25,6 +25,7 @@ export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler 
   });
 
   return async (c, next) => {
+    // SAFETY: Bun/Node HTTP adapters optionally attach remoteAddress on c.env.
     const peerIp = (c.env as { remoteAddress?: string } | undefined)?.remoteAddress;
     const ip = options.ipResolver.resolve(c.req.raw.headers, peerIp);
     const key = `${options.keyPrefix}:${ip}`;
@@ -32,11 +33,13 @@ export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler 
 
     const existing = store.get(key);
     let entry: BucketEntry;
+
     if (!existing || existing.resetAt <= now) {
       entry = { count: 1, resetAt: now + options.windowMs };
     } else {
       entry = { count: existing.count + 1, resetAt: existing.resetAt };
     }
+
     store.set(key, entry, { ttl: Math.max(1, entry.resetAt - now) });
 
     const remaining = Math.max(0, options.max - entry.count);
@@ -47,6 +50,7 @@ export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler 
     if (entry.count > options.max) {
       const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
       c.header("Retry-After", String(retryAfterSec));
+
       return c.json(
         {
           error: "Too many requests. Please try again shortly.",

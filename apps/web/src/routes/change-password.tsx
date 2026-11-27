@@ -31,16 +31,22 @@ export function ChangePasswordPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+
     if (!pw.valid) {
       setError("New password must satisfy all security rules.");
+
       return;
     }
+
     if (newPassword !== confirmPassword) {
       setError("Passwords do not match.");
+
       return;
     }
+
     setSubmitting(true);
     setError(null);
+
     try {
       await authApi.changePassword({
         currentPassword,

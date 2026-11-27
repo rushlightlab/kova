@@ -30,14 +30,21 @@ export default function Model3dViewer({
 
   useEffect(() => {
     const root = rootGroupRef.current;
+
     if (!root) return;
     root.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mat = (obj as THREE.Mesh).material;
-        const mats = Array.isArray(mat) ? mat : [mat];
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
         for (const m of mats) {
-          if ("wireframe" in m) {
-            (m as THREE.MeshStandardMaterial).wireframe = wireframe;
+          if (
+            m instanceof THREE.MeshStandardMaterial ||
+            m instanceof THREE.MeshBasicMaterial ||
+            m instanceof THREE.MeshLambertMaterial ||
+            m instanceof THREE.MeshPhongMaterial ||
+            m instanceof THREE.MeshPhysicalMaterial
+          ) {
+            m.wireframe = wireframe;
           }
         }
       }
@@ -46,6 +53,7 @@ export default function Model3dViewer({
 
   useEffect(() => {
     const container = containerRef.current;
+
     if (!container) return;
 
     let cancelled = false;
@@ -84,6 +92,7 @@ export default function Model3dViewer({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
     };
+
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(container);
@@ -117,11 +126,13 @@ export default function Model3dViewer({
       if (ext === "glb" || ext === "gltf") {
         const loader = new GLTFLoader();
         const gltf = await loader.loadAsync(url);
+
         if (!cancelled) frameObject(gltf.scene);
       } else if (ext === "stl") {
         const loader = new STLLoader();
         const geom = await loader.loadAsync(url);
         geom.computeVertexNormals();
+
         const mesh = new THREE.Mesh(
           geom,
           new THREE.MeshStandardMaterial({
@@ -130,18 +141,20 @@ export default function Model3dViewer({
             metalness: 0.15,
           }),
         );
+
         if (!cancelled) frameObject(mesh);
       } else {
         const loader = new OBJLoader();
         const obj = await loader.loadAsync(url);
         obj.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh && !(child as THREE.Mesh).material) {
-            (child as THREE.Mesh).material = new THREE.MeshStandardMaterial({
+          if (child instanceof THREE.Mesh && !child.material) {
+            child.material = new THREE.MeshStandardMaterial({
               color: 0xd9e0dc,
               roughness: 0.5,
             });
           }
         });
+
         if (!cancelled) frameObject(obj);
       }
     };
@@ -161,6 +174,7 @@ export default function Model3dViewer({
       controls.update();
       renderer.render(scene, camera);
     };
+
     animate();
 
     return () => {

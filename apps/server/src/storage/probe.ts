@@ -36,6 +36,7 @@ export async function probeConnectionCapabilities(
   },
 ): Promise<ProbeResult> {
   const started = Date.now();
+
   const capabilities: ConnectionCapabilities = {
     listBuckets: false,
     readObjects: false,
@@ -79,6 +80,7 @@ export async function probeConnectionCapabilities(
       }
     } else {
       const normalized = normalizeS3Error(err, { provider: options.provider });
+
       return {
         ok: false,
         latencyMs: Date.now() - started,
@@ -110,6 +112,7 @@ export async function probeConnectionCapabilities(
     } catch (err) {
       if (!isAccessDeniedError(err)) {
         const normalized = normalizeS3Error(err, { provider: options.provider });
+
         return {
           ok: false,
           latencyMs: Date.now() - started,
@@ -123,6 +126,7 @@ export async function probeConnectionCapabilities(
           },
         };
       }
+
       capabilities.readObjects = false;
     }
 
@@ -133,6 +137,7 @@ export async function probeConnectionCapabilities(
       corsConfigured = (corsRes.CORSRules?.length ?? 0) > 0;
     } catch (err) {
       const info = extractS3ErrorInfo(err);
+
       if (info.code === "NoSuchCORSConfiguration" || info.status === 404) {
         capabilities.manageCors = true;
         corsConfigured = false;

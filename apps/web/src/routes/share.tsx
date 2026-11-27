@@ -39,6 +39,7 @@ export function PublicSharePage() {
     queryKey: ["public-share", token, subPath],
     queryFn: () => {
       const qs = subPath ? `?subPath=${encodeURIComponent(subPath)}` : "";
+
       return apiFetch<PublicShareResponse>(`/api/public/shares/${encodeURIComponent(token)}${qs}`);
     },
     retry: false,
@@ -48,6 +49,7 @@ export function PublicSharePage() {
     e.preventDefault();
     setUnlocking(true);
     setUnlockError(null);
+
     try {
       await apiFetch<{ ok: boolean }>(`/api/public/shares/${encodeURIComponent(token)}/unlock`, {
         method: "POST",
@@ -64,9 +66,11 @@ export function PublicSharePage() {
 
   const handlePublicUpload = async (files: FileList) => {
     setUploading(true);
+
     try {
       for (const file of Array.from(files)) {
         const filename = `${subPath}${file.name}`;
+
         const { url } = await apiFetch<{ url: string }>(
           `/api/public/shares/${encodeURIComponent(token)}/upload-url`,
           {
@@ -77,6 +81,7 @@ export function PublicSharePage() {
             }),
           },
         );
+
         const putRes = await fetch(url, {
           method: "PUT",
           headers: {
@@ -84,8 +89,10 @@ export function PublicSharePage() {
           },
           body: file,
         });
+
         if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`);
       }
+
       toast.success("Upload complete");
       await queryClient.invalidateQueries({ queryKey: ["public-share", token] });
     } catch (err) {
@@ -168,6 +175,7 @@ export function PublicSharePage() {
                   .filter(Boolean)
                   .map((seg, i, arr) => {
                     const next = `${arr.slice(0, i + 1).join("/")}/`;
+
                     return (
                       <span key={next} className="flex items-center gap-1">
                         <ChevronRight className="h-3 w-3 text-muted-foreground" />

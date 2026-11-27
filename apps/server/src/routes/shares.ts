@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { desc, eq, sql } from "drizzle-orm";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { ulid } from "ulidx";
 import { z } from "zod";
@@ -13,6 +13,13 @@ import { hasScopePermission } from "../auth/rbac-check";
 import type { KovaDb } from "../db/client";
 import { connections, shareLinks } from "../db/schema";
 import type { KovaEnv } from "../env";
+import {
+  compareNullableNumbers,
+  compareNullableStrings,
+  paginateRows,
+  parseCsvFilter,
+  parseTableQuery,
+} from "../http/table-query";
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
 
@@ -47,9 +54,12 @@ const publicUploadSchema = z.object({
 export function sanitizeShareSubPath(subPath: string): string | null {
   if (subPath.includes("\0") || subPath.includes("\\")) return null;
   const trimmed = subPath.replace(/^\/+/, "");
+
   if (subPath.startsWith("/")) return null;
   const segments = trimmed.split("/");
+
   if (segments.some((s) => s === "..")) return null;
+
   return trimmed;
 }
 
@@ -62,6 +72,7 @@ function verifyUnlockCookie(cookieVal: string | undefined, token: string, secret
   const expected = signUnlockCookie(token, secret);
   const a = Buffer.from(cookieVal);
   const b = Buffer.from(expected);
+
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
@@ -72,51 +83,115 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
   // List shares: Admins see all; Members see links matching their shares:manage scopes
   app.get("/", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
+    const tq = parseTableQuery((k) => c.req.query(k), 50);
+    const modeFilter = parseCsvFilter(c.req.query("mode"));
+    const protectionFilter = parseCsvFilter(c.req.query("protection"));
+    const statusFilter = parseCsvFilter(c.req.query("status"));
+
     const rows = await db.select().from(shareLinks).orderBy(desc(shareLinks.createdAt));
+    const now = Date.now();
+    const baseUrl = env.KOVA_BASE_URL.replace(/\/+$/, "");
 
     const visible = [];
-    for (const row of rows) {
-      if (currentUser.role === "admin") {
-        visible.push(row);
-        continue;
-      }
-      const canManage = await hasScopePermission(db, currentUser, {
-        connectionId: row.connectionId,
-        bucket: row.bucket,
-        key: row.prefix,
-        permission: "shares:manage",
-      });
-      if (!canManage) continue;
 
-      if (row.createdBy === currentUser.id) {
-        visible.push(row);
-      } else {
-        const canDeleteScope = await hasScopePermission(db, currentUser, {
+    for (const row of rows) {
+      if (currentUser.role !== "admin") {
+        const canManage = await hasScopePermission(db, currentUser, {
           connectionId: row.connectionId,
           bucket: row.bucket,
           key: row.prefix,
-          permission: "objects:delete",
+          permission: "shares:manage",
         });
-        if (canDeleteScope) visible.push(row);
+
+        if (!canManage) continue;
+
+        if (row.createdBy !== currentUser.id) {
+          const canDeleteScope = await hasScopePermission(db, currentUser, {
+            connectionId: row.connectionId,
+            bucket: row.bucket,
+            key: row.prefix,
+            permission: "objects:delete",
+          });
+
+          if (!canDeleteScope) continue;
+        }
       }
+
+      if (modeFilter.size > 0 && !modeFilter.has(row.mode.toLowerCase())) {
+        continue;
+      }
+
+      const passwordProtected = Boolean(row.passwordHash);
+
+      if (protectionFilter.size > 0) {
+        const prot = passwordProtected ? "password" : "public";
+
+        if (!protectionFilter.has(prot)) continue;
+      }
+
+      const isExpired =
+        (row.expiresAt !== null && row.expiresAt <= now) ||
+        (row.maxDownloads !== null && row.downloadCount >= row.maxDownloads);
+
+      if (statusFilter.size > 0) {
+        const st = isExpired ? "expired" : "active";
+
+        if (!statusFilter.has(st)) continue;
+      }
+
+      if (tq.q) {
+        const haystack = `${row.bucket}/${row.prefix} ${row.token} ${row.mode}`.toLowerCase();
+
+        if (!haystack.includes(tq.q)) continue;
+      }
+
+      visible.push({
+        id: row.id,
+        token: row.token,
+        url: `${baseUrl}/s/${row.token}`,
+        connectionId: row.connectionId,
+        bucket: row.bucket,
+        prefix: row.prefix,
+        mode: row.mode,
+        passwordProtected,
+        expiresAt: row.expiresAt,
+        maxDownloads: row.maxDownloads,
+        downloadCount: row.downloadCount,
+        createdBy: row.createdBy,
+        createdAt: row.createdAt,
+      });
     }
 
+    const dir = tq.sortDir === "asc" ? 1 : -1;
+    visible.sort((a, b) => {
+      if (tq.sortBy === "bucket") {
+        return compareNullableStrings(`${a.bucket}/${a.prefix}`, `${b.bucket}/${b.prefix}`) * dir;
+      }
+
+      if (tq.sortBy === "mode") return compareNullableStrings(a.mode, b.mode) * dir;
+
+      if (tq.sortBy === "downloadCount") {
+        return compareNullableNumbers(a.downloadCount, b.downloadCount) * dir;
+      }
+
+      if (tq.sortBy === "expiresAt") {
+        return compareNullableNumbers(a.expiresAt, b.expiresAt) * dir;
+      }
+
+      return (
+        compareNullableNumbers(a.createdAt, b.createdAt) * (tq.sortBy === "createdAt" ? dir : -1)
+      );
+    });
+
+    const { items, pagination } = paginateRows(
+      visible,
+      tq.page,
+      tq.hasPaginationParams ? tq.pageSize : Math.max(visible.length, 50),
+    );
+
     return c.json({
-      shares: visible.map((s) => ({
-        id: s.id,
-        token: s.token,
-        url: `${env.KOVA_BASE_URL.replace(/\/+$/, "")}/s/${s.token}`,
-        connectionId: s.connectionId,
-        bucket: s.bucket,
-        prefix: s.prefix,
-        mode: s.mode,
-        passwordProtected: Boolean(s.passwordHash),
-        expiresAt: s.expiresAt,
-        maxDownloads: s.maxDownloads,
-        downloadCount: s.downloadCount,
-        createdBy: s.createdBy,
-        createdAt: s.createdAt,
-      })),
+      shares: items,
+      pagination,
     });
   });
 
@@ -125,17 +200,20 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = createShareSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid share link payload", code: "VALIDATION_ERROR" }, 400);
     }
 
     const data = parsed.data;
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId: data.connectionId,
       bucket: data.bucket,
       key: data.prefix,
       permission: "shares:manage",
     });
+
     if (!allowed) {
       return c.json({ error: "Share management permission required", code: "FORBIDDEN" }, 403);
     }
@@ -145,14 +223,17 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       .from(connections)
       .where(eq(connections.id, data.connectionId))
       .limit(1);
+
     if (!conn) {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
     const token = randomBytes(12).toString("base64url");
+
     const passwordHash = data.password
       ? await Bun.password.hash(data.password, { algorithm: "argon2id" })
       : null;
+
     const now = Date.now();
     const expiresAt = data.expiresInHours ? now + data.expiresInHours * 3600_000 : null;
 
@@ -227,6 +308,7 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         key: existing.prefix,
         permission: "objects:delete",
       });
+
       if (!canDelete) {
         return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
       }
@@ -267,17 +349,20 @@ export function createPublicSharesRoutes(deps: {
     const [share] = await db.select().from(shareLinks).where(eq(shareLinks.token, token)).limit(1);
 
     if (!share) return null;
+
     if (share.expiresAt && share.expiresAt < Date.now()) return null;
+
     if (share.maxDownloads !== null && share.downloadCount >= share.maxDownloads) {
       return null;
     }
+
     return share;
   }
 
-  function isUnlocked(c: { req: { raw: Request } }, share: typeof shareLinks.$inferSelect) {
+  function isUnlocked(c: Context, share: typeof shareLinks.$inferSelect) {
     if (!share.passwordHash) return true;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const cookieVal = getCookie(c as any, `kova_share_${share.token}`);
+    const cookieVal = getCookie(c, `kova_share_${share.token}`);
+
     return verifyUnlockCookie(cookieVal, share.token, env.KOVA_ENCRYPTION_KEY);
   }
 
@@ -285,6 +370,7 @@ export function createPublicSharesRoutes(deps: {
   app.get("/:token", async (c) => {
     const token = c.req.param("token");
     const share = await resolveActiveShare(token);
+
     if (!share) {
       return c.json({ error: "Share link not found or expired", code: "NOT_FOUND" }, 404);
     }
@@ -299,6 +385,7 @@ export function createPublicSharesRoutes(deps: {
 
     const subPathRaw = c.req.query("subPath") ?? "";
     const safeSub = sanitizeShareSubPath(subPathRaw);
+
     if (safeSub === null) {
       return c.json({ error: "Invalid path", code: "INVALID_PATH" }, 400);
     }
@@ -308,13 +395,16 @@ export function createPublicSharesRoutes(deps: {
       .from(connections)
       .where(eq(connections.id, share.connectionId))
       .limit(1);
+
     if (!conn) {
       return c.json({ error: "Share target unavailable", code: "NOT_FOUND" }, 404);
     }
 
     const fullPrefix = `${share.prefix}${safeSub}`;
+
     try {
       const client = clientPool.getClient(conn);
+
       const res = await client.send(
         new ListObjectsV2Command({
           Bucket: share.bucket,
@@ -349,7 +439,8 @@ export function createPublicSharesRoutes(deps: {
       });
     } catch (err) {
       const normalized = normalizeS3Error(err);
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status as 400);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
   });
 
@@ -357,17 +448,20 @@ export function createPublicSharesRoutes(deps: {
   app.post("/:token/unlock", async (c) => {
     const token = c.req.param("token");
     const share = await resolveActiveShare(token);
+
     if (!share) {
       return c.json({ error: "Share link not found or expired" }, 404);
     }
 
     const body = await c.req.json().catch(() => null);
     const parsed = unlockShareSchema.safeParse(body);
+
     if (!parsed.success || !share.passwordHash) {
       return c.json({ error: "Passcode required" }, 400);
     }
 
     const valid = await Bun.password.verify(parsed.data.password, share.passwordHash);
+
     if (!valid) {
       await recordActivity(db, {
         category: "share",
@@ -382,6 +476,7 @@ export function createPublicSharesRoutes(deps: {
         ipAddress: c.get("clientIp"),
         metadata: { token_id: share.id },
       });
+
       return c.json({ error: "Incorrect passcode", code: "INVALID_PASSCODE" }, 401);
     }
 
@@ -405,23 +500,28 @@ export function createPublicSharesRoutes(deps: {
   app.get("/:token/download", async (c) => {
     const token = c.req.param("token");
     const share = await resolveActiveShare(token);
+
     if (!share) {
       return c.json({ error: "Share link not found or expired" }, 404);
     }
+
     if (share.mode === "upload") {
       return c.json({ error: "Downloads are disabled on this link" }, 403);
     }
+
     if (!isUnlocked(c, share)) {
       return c.json({ error: "Passcode required", code: "LOCKED" }, 401);
     }
 
     const subPathRaw = c.req.query("subPath") ?? "";
     const safeSub = sanitizeShareSubPath(subPathRaw);
+
     if (safeSub === null) {
       return c.json({ error: "Invalid path", code: "INVALID_PATH" }, 400);
     }
 
     const fullKey = `${share.prefix}${safeSub}`;
+
     if (!fullKey) {
       return c.json({ error: "Object path is required" }, 400);
     }
@@ -431,6 +531,7 @@ export function createPublicSharesRoutes(deps: {
       .from(connections)
       .where(eq(connections.id, share.connectionId))
       .limit(1);
+
     if (!conn) {
       return c.json({ error: "Share target unavailable" }, 404);
     }
@@ -456,6 +557,7 @@ export function createPublicSharesRoutes(deps: {
 
     const client = clientPool.getClient(conn);
     const filename = fullKey.split("/").pop() || "download";
+
     const url = await getSignedUrl(
       client,
       new GetObjectCommand({
@@ -473,23 +575,28 @@ export function createPublicSharesRoutes(deps: {
   app.post("/:token/upload-url", async (c) => {
     const token = c.req.param("token");
     const share = await resolveActiveShare(token);
+
     if (!share) {
       return c.json({ error: "Share link not found or expired" }, 404);
     }
+
     if (share.mode === "download") {
       return c.json({ error: "Uploads are disabled on this link" }, 403);
     }
+
     if (!isUnlocked(c, share)) {
       return c.json({ error: "Passcode required", code: "LOCKED" }, 401);
     }
 
     const body = await c.req.json().catch(() => null);
     const parsed = publicUploadSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json({ error: "Invalid upload request" }, 400);
     }
 
     const safeName = sanitizeShareSubPath(parsed.data.filename);
+
     if (!safeName) {
       return c.json({ error: "Invalid filename", code: "INVALID_PATH" }, 400);
     }
@@ -499,15 +606,18 @@ export function createPublicSharesRoutes(deps: {
       .from(connections)
       .where(eq(connections.id, share.connectionId))
       .limit(1);
+
     if (!conn) {
       return c.json({ error: "Share target unavailable" }, 404);
     }
 
     const basePrefix =
       share.prefix && !share.prefix.endsWith("/") ? `${share.prefix}/` : share.prefix;
+
     const fullKey = `${basePrefix}${safeName}`;
 
     const client = clientPool.getClient(conn);
+
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({

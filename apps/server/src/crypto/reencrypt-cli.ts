@@ -13,6 +13,7 @@ import { createSecretCrypto } from "./aes";
  */
 async function main() {
   const env = getEnv();
+
   if (!env.KOVA_ENCRYPTION_KEY_PREVIOUS) {
     console.error(
       "KOVA_ENCRYPTION_KEY_PREVIOUS is not set. Set both KOVA_ENCRYPTION_KEY (new) and KOVA_ENCRYPTION_KEY_PREVIOUS (old) to rotate.",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -27,23 +27,40 @@ export interface PdfViewerProps {
 }
 
 export default function PdfViewer({ url, filename, fullscreen = false, onExpand }: PdfViewerProps) {
-  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
-  const [numPages, setNumPages] = useState(0);
-  const [pageNum, setPageNum] = useState(1);
+  const [docState, setDocState] = useState<{
+    url: string | null;
+    doc: PDFDocumentProxy | null;
+    numPages: number;
+    fallbackIframe: boolean;
+  }>({ url: null, doc: null, numPages: 0, fallbackIframe: false });
+
+  const [pageState, setPageState] = useState<{ url: string; page: number }>({ url, page: 1 });
   const [scale, setScale] = useState(fullscreen ? 1.25 : 0.85);
   const [rotation, setRotation] = useState(0);
   const [fitWidth, setFitWidth] = useState(true);
   const [scrollMode, setScrollMode] = useState<"single" | "all">(fullscreen ? "all" : "single");
-  const [loading, setLoading] = useState(true);
-  const [fallbackIframe, setFallbackIframe] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const loading = docState.url !== url;
+  const pdfDoc = docState.url === url ? docState.doc : null;
+  const numPages = docState.url === url ? docState.numPages : 0;
+  const fallbackIframe = docState.url === url ? docState.fallbackIframe : false;
+  const pageNum = pageState.url === url ? pageState.page : 1;
+
+  const setPageNum = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      setPageState((prev) => {
+        const base = prev.url === url ? prev.page : 1;
+        const page = next instanceof Function ? next(base) : next;
+
+        return { url, page };
+      });
+    },
+    [url],
+  );
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setFallbackIframe(false);
-    setPdfDoc(null);
-    setPageNum(1);
 
     const loadingTask = pdfjsLib.getDocument({
       url,
@@ -54,19 +71,17 @@ export default function PdfViewer({ url, filename, fullscreen = false, onExpand 
       .then((doc) => {
         if (cancelled) {
           void loadingTask.destroy();
+
           return;
         }
-        setPdfDoc(doc);
-        setNumPages(doc.numPages);
+
+        setDocState({ url, doc, numPages: doc.numPages, fallbackIframe: false });
       })
       .catch(() => {
         if (!cancelled) {
           // If direct S3 URL lacks CORS for XHR/fetch, fall back cleanly to native iframe
-          setFallbackIframe(true);
+          setDocState({ url, doc: null, numPages: 0, fallbackIframe: true });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
       });
 
     return () => {
@@ -78,6 +93,7 @@ export default function PdfViewer({ url, filename, fullscreen = false, onExpand 
   // Keyboard navigation in fullscreen mode
   useEffect(() => {
     if (!fullscreen || scrollMode !== "single" || numPages <= 1) return;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft") {
         setPageNum((p) => Math.max(1, p - 1));
@@ -85,9 +101,11 @@ export default function PdfViewer({ url, filename, fullscreen = false, onExpand 
         setPageNum((p) => Math.min(numPages, p + 1));
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
+
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fullscreen, scrollMode, numPages]);
+  }, [fullscreen, scrollMode, numPages, setPageNum]);
 
   if (fallbackIframe) {
     return (
@@ -330,6 +348,7 @@ function PdfCanvasPage({
         if (cancelled || !canvasRef.current) return;
         const baseViewport = page.getViewport({ scale: 1, rotation });
         let effectiveScale = scale;
+
         if (fitWidth && containerRef.current) {
           const availW = Math.max(containerRef.current.clientWidth - 36, 180);
           const availH = Math.max(containerRef.current.clientHeight - 28, 180);
@@ -338,6 +357,7 @@ function PdfCanvasPage({
             ? Math.min(widthScale, availH / baseViewport.height)
             : widthScale;
         }
+
         const viewport = page.getViewport({ scale: effectiveScale, rotation });
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const canvas = canvasRef.current;
@@ -347,6 +367,7 @@ function PdfCanvasPage({
         canvas.style.height = `${Math.floor(viewport.height)}px`;
 
         const ctx = canvas.getContext("2d");
+
         if (!ctx) return;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -355,6 +376,7 @@ function PdfCanvasPage({
           canvasContext: ctx,
           viewport,
         });
+
         return renderTask.promise;
       })
       .catch(() => {});

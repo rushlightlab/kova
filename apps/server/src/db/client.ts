@@ -26,6 +26,7 @@ export function createDatabase(env: KovaEnv): DatabaseHandle {
       url: env.KOVA_TURSO_URL,
       authToken: env.KOVA_TURSO_AUTH_TOKEN,
     });
+
     const db = drizzleLibsql(client, { schema });
 
     return {
@@ -37,6 +38,7 @@ export function createDatabase(env: KovaEnv): DatabaseHandle {
       async ping() {
         try {
           await client.execute("SELECT 1");
+
           return true;
         } catch {
           return false;
@@ -61,6 +63,8 @@ export function createDatabase(env: KovaEnv): DatabaseHandle {
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec("PRAGMA busy_timeout = 5000;");
 
+  // SAFETY: BunSQLiteDatabase and LibSQLDatabase share the identical Drizzle SQLite query builder API at runtime.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions
   const db = drizzleBun(sqlite, { schema }) as unknown as KovaDb;
 
   return {
@@ -72,6 +76,7 @@ export function createDatabase(env: KovaEnv): DatabaseHandle {
     async ping() {
       try {
         sqlite.query("SELECT 1").get();
+
         return true;
       } catch {
         return false;
@@ -83,6 +88,7 @@ export function createDatabase(env: KovaEnv): DatabaseHandle {
       } catch {
         // Ignore checkpoint error for :memory: or already-closed DB
       }
+
       sqlite.close(false);
     },
   };

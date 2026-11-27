@@ -17,19 +17,21 @@ export default function DecodedImageViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const loadKey = `${url}::${format}`;
+
+  const [state, setState] = useState<{
+    key: string | null;
+    src: string | null;
+    error: string | null;
+  }>({ key: null, src: null, error: null });
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
-    setLoading(true);
-    setError(null);
-    setSrc(null);
 
     async function decode() {
       const res = await fetch(url);
+
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       if (format === "heic") {
@@ -37,10 +39,12 @@ export default function DecodedImageViewer({
         const converted = await heic2any({ blob, toType: "image/png" });
         const outBlob = Array.isArray(converted) ? converted[0]! : converted;
         objectUrl = URL.createObjectURL(outBlob);
-        if (!cancelled) setSrc(objectUrl);
+
+        if (!cancelled) setState({ key: loadKey, src: objectUrl, error: null });
       } else {
         const buf = await res.arrayBuffer();
         const ifds = UTIF.decode(buf);
+
         if (ifds.length === 0) throw new Error("Empty TIFF image");
         UTIF.decodeImage(buf, ifds[0]!);
         const rgba = UTIF.toRGBA8(ifds[0]!);
@@ -48,34 +52,36 @@ export default function DecodedImageViewer({
         canvas.width = ifds[0]!.width;
         canvas.height = ifds[0]!.height;
         const ctx = canvas.getContext("2d");
+
         if (!ctx) throw new Error("Canvas context unavailable");
         const imgData = ctx.createImageData(canvas.width, canvas.height);
         imgData.data.set(rgba);
         ctx.putImageData(imgData, 0, 0);
         const dataUrl = canvas.toDataURL("image/png");
-        if (!cancelled) setSrc(dataUrl);
+
+        if (!cancelled) setState({ key: loadKey, src: dataUrl, error: null });
       }
     }
 
-    decode()
-      .catch((err) => {
-        if (!cancelled) {
-          setError(
+    decode().catch((err) => {
+      if (!cancelled) {
+        setState({
+          key: loadKey,
+          src: null,
+          error:
             err instanceof Error ? err.message : `Failed to decode ${format.toUpperCase()} image`,
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+        });
+      }
+    });
 
     return () => {
       cancelled = true;
+
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [url, format]);
+  }, [url, format, loadKey]);
 
-  if (loading) {
+  if (state.key !== loadKey) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
         Decoding {format.toUpperCase()} image...
@@ -83,10 +89,10 @@ export default function DecodedImageViewer({
     );
   }
 
-  if (error || !src) {
+  if (state.error || !state.src) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {error ?? `Unable to decode ${format.toUpperCase()} image`}
+        {state.error ?? `Unable to decode ${format.toUpperCase()} image`}
       </div>
     );
   }
@@ -98,7 +104,7 @@ export default function DecodedImageViewer({
       }`}
     >
       <img
-        src={src}
+        src={state.src}
         alt={alt}
         onClick={() => !fullscreen && onExpand?.()}
         className={`${

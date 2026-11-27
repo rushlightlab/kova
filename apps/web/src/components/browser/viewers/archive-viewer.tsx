@@ -12,6 +12,7 @@ interface ZipEntry {
 }
 
 const MAX_ZIP_BYTES = 25 * 1024 * 1024; // 25 MB safety cap
+
 const TEXT_PREVIEW_EXTS = new Set([
   "txt",
   "md",
@@ -48,31 +49,30 @@ export default function ArchiveViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const [entries, setEntries] = useState<ZipEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<ZipEntry | null>(null);
+  const tooLarge = size > MAX_ZIP_BYTES;
+
+  const [state, setState] = useState<{
+    url: string | null;
+    entries: ZipEntry[];
+    error: string | null;
+  }>({ url: null, entries: [], error: null });
+
+  const [selected, setSelected] = useState<{ url: string; entry: ZipEntry } | null>(null);
 
   useEffect(() => {
+    if (tooLarge) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setSelected(null);
-
-    if (size > MAX_ZIP_BYTES) {
-      setError(`Archive is ${formatBytes(size)} (inline inspection is capped at 25 MB).`);
-      setLoading(false);
-      return;
-    }
 
     fetch(url)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
         return res.arrayBuffer();
       })
       .then((buf) => {
         if (cancelled) return;
         const unzipped = unzipSync(new Uint8Array(buf));
+
         const list: ZipEntry[] = Object.entries(unzipped)
           .map(([path, data]) => ({
             path,
@@ -81,23 +81,33 @@ export default function ArchiveViewer({
             data,
           }))
           .sort((a, b) => a.path.localeCompare(b.path));
-        setEntries(list);
+
+        setState({ url, entries: list, error: null });
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to inspect archive");
+          setState({
+            url,
+            entries: [],
+            error: err instanceof Error ? err.message : "Failed to inspect archive",
+          });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [url, size]);
+  }, [url, tooLarge]);
 
-  if (loading) {
+  if (tooLarge) {
+    return (
+      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
+        Archive is {formatBytes(size)} (inline inspection is capped at 25 MB).
+      </div>
+    );
+  }
+
+  if (state.url !== url) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
         Inspecting archive...
@@ -105,20 +115,23 @@ export default function ArchiveViewer({
     );
   }
 
-  if (error) {
+  if (state.error) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {error}
+        {state.error}
       </div>
     );
   }
 
+  const entries = state.entries;
+  const activeEntry = selected?.url === url ? selected.entry : null;
   const fileEntries = entries.filter((e) => !e.isDir);
   const totalUncompressed = fileEntries.reduce((sum, e) => sum + e.size, 0);
 
-  if (selected) {
-    const ext = selected.path.split(".").pop()?.toLowerCase() ?? "";
-    const canText = TEXT_PREVIEW_EXTS.has(ext) && selected.size <= 512 * 1024;
+  if (activeEntry) {
+    const ext = activeEntry.path.split(".").pop()?.toLowerCase() ?? "";
+    const canText = TEXT_PREVIEW_EXTS.has(ext) && activeEntry.size <= 512 * 1024;
+
     return (
       <div
         className={`flex flex-col overflow-hidden rounded-lg border border-border bg-card ${fullscreen ? "h-full" : "max-h-80"}`}
@@ -133,20 +146,20 @@ export default function ArchiveViewer({
             >
               <ArrowLeft className="h-3.5 w-3.5" />
             </Button>
-            <span className="truncate font-mono text-[11px]">{selected.path}</span>
+            <span className="truncate font-mono text-[11px]">{activeEntry.path}</span>
           </div>
           <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-            {formatBytes(selected.size)}
+            {formatBytes(activeEntry.size)}
           </span>
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-3">
           {canText ? (
             <pre className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
-              {strFromU8(selected.data)}
+              {strFromU8(activeEntry.data)}
             </pre>
           ) : (
             <div className="font-mono text-xs text-muted-foreground">
-              Binary entry ({formatBytes(selected.size)}). Download the archive to extract this
+              Binary entry ({formatBytes(activeEntry.size)}). Download the archive to extract this
               file.
             </div>
           )}
@@ -181,12 +194,14 @@ export default function ArchiveViewer({
         ) : (
           entries.map((entry) => {
             const ext = entry.path.split(".").pop()?.toLowerCase() ?? "";
+
             const clickable =
               !entry.isDir && TEXT_PREVIEW_EXTS.has(ext) && entry.size <= 512 * 1024;
+
             return (
               <div
                 key={entry.path}
-                onClick={() => clickable && setSelected(entry)}
+                onClick={() => clickable && setSelected({ url, entry })}
                 className={`flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] ${
                   clickable ? "cursor-pointer hover:bg-muted/60" : ""
                 }`}

@@ -6,10 +6,17 @@ import {
   type AuditPolicy,
   type ScopePermission,
 } from "@kova/shared";
-import { recordActivity } from "../audit/writer";
+import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAdmin, requireAuth, type AppVariables } from "../auth/middleware";
 import type { KovaDb } from "../db/client";
 import { activityLogs, appSettings, connectionPermissions } from "../db/schema";
+import {
+  compareNullableNumbers,
+  compareNullableStrings,
+  paginateRows,
+  parseCsvFilter,
+  parseTableQuery,
+} from "../http/table-query";
 
 const DEFAULT_AUDIT_POLICY: AuditPolicy = {
   retentionDays: 90,
@@ -31,6 +38,7 @@ export async function getAuditPolicy(db: KovaDb): Promise<AuditPolicy> {
     trackDirectDownloads: trackRaw
       ? Boolean(JSON.parse(trackRaw))
       : DEFAULT_AUDIT_POLICY.trackDirectDownloads,
+    // SAFETY: audit.webhookUrl is persisted as JSON-serialized string | null.
     webhookUrl: webhookRaw
       ? (JSON.parse(webhookRaw) as string | null)
       : DEFAULT_AUDIT_POLICY.webhookUrl,
@@ -39,9 +47,11 @@ export async function getAuditPolicy(db: KovaDb): Promise<AuditPolicy> {
 
 function csvEscape(v: string | number | null | undefined): string {
   const s = v === null || v === undefined ? "" : String(v);
+
   if (s.includes(",") || s.includes('"') || s.includes("\n")) {
     return `"${s.replace(/"/g, '""')}"`;
   }
+
   return s;
 }
 
@@ -53,26 +63,25 @@ export function createActivityRoutes(db: KovaDb) {
     params: {
       cursor?: string;
       category?: string;
+      status?: string;
       window?: string;
       q?: string;
+      sortBy?: string;
+      sortDir?: "asc" | "desc";
+      page?: number;
+      pageSize?: number;
       limit: number;
     },
   ) {
     const conditions = [];
+
     if (params.cursor) {
       conditions.push(lt(activityLogs.id, params.cursor));
     }
-    if (
-      params.category &&
-      ["object", "share", "connection", "user", "auth"].includes(params.category)
-    ) {
-      conditions.push(
-        eq(
-          activityLogs.category,
-          params.category as "object" | "share" | "connection" | "user" | "auth",
-        ),
-      );
-    }
+
+    const categorySet = parseCsvFilter(params.category);
+    const statusSet = parseCsvFilter(params.status);
+
     if (params.window === "24h") {
       conditions.push(gte(activityLogs.createdAt, Date.now() - 24 * 3600_000));
     } else if (params.window === "7d") {
@@ -84,7 +93,7 @@ export function createActivityRoutes(db: KovaDb) {
       .from(activityLogs)
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(desc(activityLogs.id))
-      .limit(Math.min(params.limit * 3, 500));
+      .limit(2000);
 
     let memberRules: Array<{
       connectionId: string;
@@ -98,21 +107,36 @@ export function createActivityRoutes(db: KovaDb) {
         .select()
         .from(connectionPermissions)
         .where(eq(connectionPermissions.userId, currentUser.id));
-      memberRules = perms.map((p) => ({
-        connectionId: p.connectionId,
-        bucket: p.bucket,
-        prefix: p.prefix,
-        permissions: JSON.parse(p.permissions) as ScopePermission[],
-      }));
+
+      memberRules = perms.map((p) => {
+        // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
+        const permissions = JSON.parse(p.permissions) as ScopePermission[];
+
+        return {
+          connectionId: p.connectionId,
+          bucket: p.bucket,
+          prefix: p.prefix,
+          permissions,
+        };
+      });
     }
 
     const qLower = params.q?.trim().toLowerCase() ?? "";
 
     const filtered = rawRows.filter((row) => {
+      if (categorySet.size > 0 && !categorySet.has(row.category.toLowerCase())) {
+        return false;
+      }
+
+      if (statusSet.size > 0 && !statusSet.has(row.status.toLowerCase())) {
+        return false;
+      }
+
       if (currentUser.role !== "admin") {
         // Members see own auth/share events or scoped activity:read events
         const isOwnAuthOrShare =
           (row.category === "auth" || row.category === "share") && row.actorId === currentUser.id;
+
         const matchesScope =
           Boolean(row.connectionId) &&
           memberRules.some((r) =>
@@ -123,6 +147,7 @@ export function createActivityRoutes(db: KovaDb) {
               permission: "activity:read",
             }),
           );
+
         if (!isOwnAuthOrShare && !matchesScope) return false;
       }
 
@@ -138,38 +163,89 @@ export function createActivityRoutes(db: KovaDb) {
           .filter(Boolean)
           .join(" ")
           .toLowerCase();
+
         if (!haystack.includes(qLower)) return false;
       }
 
       return true;
     });
 
+    const dir = params.sortDir === "asc" ? 1 : -1;
+
+    if (params.sortBy) {
+      filtered.sort((a, b) => {
+        if (params.sortBy === "action") return compareNullableStrings(a.action, b.action) * dir;
+
+        if (params.sortBy === "category") {
+          return compareNullableStrings(a.category, b.category) * dir;
+        }
+
+        if (params.sortBy === "status") return compareNullableStrings(a.status, b.status) * dir;
+
+        if (params.sortBy === "actorName") {
+          return compareNullableStrings(a.actorName, b.actorName) * dir;
+        }
+
+        return compareNullableNumbers(a.createdAt, b.createdAt) * dir;
+      });
+    }
+
+    if (params.page !== undefined && params.pageSize !== undefined) {
+      const { items, pagination } = paginateRows(filtered, params.page, params.pageSize);
+
+      const nextCursor =
+        pagination.page < pagination.pageCount ? (items[items.length - 1]?.id ?? null) : null;
+
+      return { items, nextCursor, pagination };
+    }
+
     const page = filtered.slice(0, params.limit);
     const nextCursor = filtered.length > params.limit ? (page[page.length - 1]?.id ?? null) : null;
 
-    return { items: page, nextCursor };
+    return {
+      items: page,
+      nextCursor,
+      pagination: {
+        page: 1,
+        pageSize: params.limit,
+        total: filtered.length,
+        pageCount: Math.max(1, Math.ceil(filtered.length / params.limit)),
+      },
+    };
   }
 
-  // Cursor-paginated activity log (append-only, role-scoped)
+  // Paginated activity log (append-only, role-scoped; supports both page/pageSize and cursor)
   app.get("/", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
+    const tq = parseTableQuery((k) => c.req.query(k), 20);
     const limitRaw = Number.parseInt(c.req.query("limit") ?? "50", 10);
     const limit = Number.isNaN(limitRaw) ? 50 : Math.min(Math.max(limitRaw, 1), 200);
 
-    const { items, nextCursor } = await queryScopedLogs(currentUser, {
+    const { items, nextCursor, pagination } = await queryScopedLogs(currentUser, {
       cursor: c.req.query("cursor") || undefined,
       category: c.req.query("category") || undefined,
+      status: c.req.query("status") || undefined,
       window: c.req.query("window") || undefined,
-      q: c.req.query("q") || undefined,
+      q: tq.q || undefined,
+      sortBy: tq.sortBy || undefined,
+      sortDir: tq.sortDir,
+      page: tq.hasPaginationParams ? tq.page : undefined,
+      pageSize: tq.hasPaginationParams ? tq.pageSize : undefined,
       limit,
     });
 
     return c.json({
-      items: items.map((r) => ({
-        ...r,
-        metadata: JSON.parse(r.metadata) as Record<string, unknown>,
-      })),
+      items: items.map((r) => {
+        // SAFETY: activity_logs.metadata is written via recordActivity as AuditMetadata JSON.
+        const metadata = JSON.parse(r.metadata) as AuditMetadata;
+
+        return {
+          ...r,
+          metadata,
+        };
+      }),
       nextCursor,
+      pagination,
     });
   });
 
@@ -188,6 +264,7 @@ export function createActivityRoutes(db: KovaDb) {
     if (format === "csv") {
       const header =
         "id,created_at,category,action,status,actor_name,actor_email,connection_name,bucket,key,ip_address";
+
       const lines = items.map((r) =>
         [
           csvEscape(r.id),
@@ -203,6 +280,7 @@ export function createActivityRoutes(db: KovaDb) {
           csvEscape(r.ipAddress),
         ].join(","),
       );
+
       return new Response([header, ...lines].join("\n"), {
         status: 200,
         headers: {
@@ -214,10 +292,15 @@ export function createActivityRoutes(db: KovaDb) {
 
     return new Response(
       JSON.stringify(
-        items.map((r) => ({
-          ...r,
-          metadata: JSON.parse(r.metadata) as Record<string, unknown>,
-        })),
+        items.map((r) => {
+          // SAFETY: activity_logs.metadata is written via recordActivity as AuditMetadata JSON.
+          const metadata = JSON.parse(r.metadata) as AuditMetadata;
+
+          return {
+            ...r,
+            metadata,
+          };
+        }),
         null,
         2,
       ),
@@ -240,6 +323,7 @@ export function createActivitySettingsRoutes(db: KovaDb) {
   // Read-only policy summary for all authenticated users
   app.get("/", requireAuth(), async (c) => {
     const policy = await getAuditPolicy(db);
+
     return c.json({ policy });
   });
 
@@ -248,6 +332,7 @@ export function createActivitySettingsRoutes(db: KovaDb) {
     const actor = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = auditPolicySchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         {

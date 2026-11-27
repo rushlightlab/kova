@@ -26,15 +26,18 @@ export async function hasScopePermission(
       ),
     );
 
-  return rules.some((row) =>
-    ruleMatchesScope(
+  return rules.some((row) => {
+    // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
+    const permissions = JSON.parse(row.permissions) as ScopePermission[];
+
+    return ruleMatchesScope(
       {
         connectionId: row.connectionId,
         bucket: row.bucket,
         prefix: row.prefix,
-        permissions: JSON.parse(row.permissions) as ScopePermission[],
+        permissions,
       },
       target,
-    ),
-  );
+    );
+  });
 }

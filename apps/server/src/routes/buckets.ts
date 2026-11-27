@@ -18,7 +18,7 @@ import {
   listBucketsForConnection,
 } from "../storage/buckets";
 import type { S3ClientPool } from "../storage/client-pool";
-import { normalizeS3Error, type NormalizedS3Error } from "../storage/errors";
+import { normalizeS3Error } from "../storage/errors";
 
 const createBucketBodySchema = z.object({
   connectionId: z.string().min(1),
@@ -53,17 +53,20 @@ async function userHasConnectionPermission(
       ),
     );
 
-  return rules.some((row) =>
-    ruleMatchesScope(
+  return rules.some((row) => {
+    // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
+    const permissions = JSON.parse(row.permissions) as ScopePermission[];
+
+    return ruleMatchesScope(
       {
         connectionId: row.connectionId,
         bucket: row.bucket,
         prefix: row.prefix,
-        permissions: JSON.parse(row.permissions) as ScopePermission[],
+        permissions,
       },
       { connectionId, bucket: bucket ?? null, permission },
-    ),
-  );
+    );
+  });
 }
 
 export function createBucketsRoutes(deps: {
@@ -100,6 +103,7 @@ export function createBucketsRoutes(deps: {
 
     // For Members, check which buckets they have at least one scope rule for
     let memberAllowedBuckets: Set<string> | null = null;
+
     if (currentUser.role !== "admin") {
       const rules = await db
         .select()
@@ -116,6 +120,7 @@ export function createBucketsRoutes(deps: {
       }
 
       const hasWildcardBucket = rules.some((r) => r.bucket === null);
+
       if (!hasWildcardBucket) {
         memberAllowedBuckets = new Set(
           rules.map((r) => r.bucket).filter((b): b is string => Boolean(b)),
@@ -135,9 +140,10 @@ export function createBucketsRoutes(deps: {
       return c.json({ buckets });
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -160,12 +166,14 @@ export function createBucketsRoutes(deps: {
     }
 
     const { connectionId, bucket, configureCors } = parsed.data;
+
     const allowed = await userHasConnectionPermission(
       db,
       currentUser,
       connectionId,
       "buckets:create",
     );
+
     if (!allowed) {
       return c.json(
         {
@@ -192,19 +200,18 @@ export function createBucketsRoutes(deps: {
         configureCors,
         baseUrl: env.KOVA_BASE_URL,
       });
+
       return c.json(result, 201);
     } catch (err) {
-      const normalized =
-        err && typeof err === "object" && "status" in err && "code" in err
-          ? (err as NormalizedS3Error)
-          : normalizeS3Error(err);
+      const normalized = normalizeS3Error(err);
+
       return c.json(
         {
           error: normalized.message,
           code: normalized.code,
           hint: normalized.hint,
         },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -222,6 +229,7 @@ export function createBucketsRoutes(deps: {
       "buckets:manage",
       bucket,
     );
+
     if (!allowed) {
       return c.json(
         { error: "You do not have permission to delete buckets", code: "FORBIDDEN" },
@@ -241,12 +249,14 @@ export function createBucketsRoutes(deps: {
 
     try {
       await deleteBucketForConnection(conn, clientPool, cache, bucket);
+
       return c.json({ ok: true });
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -264,6 +274,7 @@ export function createBucketsRoutes(deps: {
       "buckets:manage",
       bucket,
     );
+
     if (!allowed) {
       return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
     }
@@ -280,12 +291,14 @@ export function createBucketsRoutes(deps: {
 
     try {
       const cors = await getBucketCorsRules(conn, clientPool, bucket, env.KOVA_BASE_URL);
+
       return c.json(cors);
     } catch (err) {
       const normalized = normalizeS3Error(err, { operation: "cors" });
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -303,6 +316,7 @@ export function createBucketsRoutes(deps: {
       "buckets:manage",
       bucket,
     );
+
     if (!allowed) {
       return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
     }
@@ -319,17 +333,20 @@ export function createBucketsRoutes(deps: {
 
     const body = await c.req.json().catch(() => ({}));
     const parsed = putCorsBodySchema.safeParse(body);
+
     const origins =
       parsed.success && parsed.data.origins ? parsed.data.origins : [env.KOVA_BASE_URL];
 
     try {
       const rules = await applyBucketCorsRules(conn, clientPool, bucket, origins);
+
       return c.json({ ok: true, rules });
     } catch (err) {
       const normalized = normalizeS3Error(err, { operation: "cors" });
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -347,6 +364,7 @@ export function createBucketsRoutes(deps: {
       "buckets:manage",
       bucket,
     );
+
     if (!allowed) {
       return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
     }
@@ -372,12 +390,14 @@ export function createBucketsRoutes(deps: {
         bucket,
         olderThanHours,
       );
+
       return c.json(result);
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });
@@ -395,11 +415,13 @@ export function createBucketsRoutes(deps: {
       "objects:read",
       bucket,
     );
+
     if (!allowed) {
       return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
     }
 
     const status = await getBucketIndexStatus(db, connectionId, bucket);
+
     return c.json(status);
   });
 
@@ -416,6 +438,7 @@ export function createBucketsRoutes(deps: {
       "objects:read",
       bucket,
     );
+
     if (!allowed) {
       return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
     }
@@ -454,9 +477,10 @@ export function createBucketsRoutes(deps: {
       return c.json(result);
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status as 400,
+        normalized.status,
       );
     }
   });

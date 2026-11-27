@@ -17,6 +17,18 @@ docker run -d \
 
 Open `http://localhost:3000/setup` to create your initial Admin account.
 
+## Supported File Previews
+
+Kova previews **100+ formats** inline in the Inspector and in a Fullscreen Lightbox (with heavy viewers lazy-loaded on demand):
+
+- **Images**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.gif`, `.ico`, `.bmp`, `.svg` + client-decoded `.heic`, `.heif`, `.tif`, `.tiff`
+- **Documents**: `.pdf` (PDF.js with pagination, zoom, rotate, Fit-to-panel), `.docx` (Mammoth)
+- **Spreadsheets & Data**: `.xlsx`, `.xls`, `.ods` (multi-sheet SheetJS), `.csv`, `.tsv`, `.parquet` (HTTP Range Data + Schema tabs), `.sqlite`, `.sqlite3`, `.db` (sql.js WASM)
+- **3D Models**: `.glb`, `.gltf`, `.stl`, `.obj` (Three.js orbit viewer + wireframe)
+- **Archives**: `.zip` (Archive Inspector with inline text entry preview)
+- **Media & Fonts**: `.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, `.ogv`, `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, `.opus`, `.weba`, `.wma`, `.woff2`, `.woff`, `.ttf`, `.otf`
+- **Web, JSON & Code**: `.md`/`.mdx`, `.html`/`.htm` (sandboxed render / source / edit), `.json` (interactive tree / raw / edit), 75+ code/config/subtitle formats with inline edit (`⌘S`) & ETag conflict protection, plus a 1 KB Hex + ASCII peek for any binary file
+
 ## Development
 
 ```bash
@@ -25,5 +37,7 @@ bun run dev
 ```
 
 - `bun run typecheck` — Strict TypeScript check across all workspaces (Turborepo)
-- `bun run build` — Production Vite SPA + Bun server bundle
+- `bun run lint` / `bun run lint:fix` — Fast linting with `oxlint`
+- `bun run format` / `bun run format:check` — Fast formatting with `oxfmt`
+- `bun run build` — Production Vite SPA (with React Compiler) + Bun server bundle
 - `bun run test` — Server API tests (`bun test`) + Web component tests (`Vitest`)

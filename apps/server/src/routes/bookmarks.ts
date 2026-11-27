@@ -19,6 +19,7 @@ export function createBookmarksRoutes(db: KovaDb) {
   app.get("/", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const rows = await db.select().from(bookmarks).where(eq(bookmarks.userId, currentUser.id));
+
     return c.json({ bookmarks: rows });
   });
 
@@ -26,6 +27,7 @@ export function createBookmarksRoutes(db: KovaDb) {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = createBookmarkSchema.safeParse(body);
+
     if (!parsed.success) {
       return c.json(
         { error: "Invalid bookmark", code: "VALIDATION_ERROR", issues: parsed.error.issues },

@@ -41,8 +41,10 @@ export function createApp(options: CreateAppOptions) {
   const startedAtMs = options.startedAtMs ?? Date.now();
   const isProd = env.NODE_ENV === "production";
   const ipResolver = createClientIpResolver(env.KOVA_TRUSTED_PROXIES);
+
   const crypto =
     options.crypto ?? createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
+
   const clientPool = options.clientPool ?? new S3ClientPool(crypto);
   const storageCache = options.storageCache ?? new StorageCache();
 
@@ -54,6 +56,7 @@ export function createApp(options: CreateAppOptions) {
   // Global security headers & resolved client IP
   app.use("*", securityHeadersMiddleware(isProd));
   app.use("*", async (c, next) => {
+    // SAFETY: Bun/Node HTTP adapters optionally attach remoteAddress on c.env.
     const peerIp = (c.env as { remoteAddress?: string } | undefined)?.remoteAddress;
     c.set("clientIp", ipResolver.resolve(c.req.raw.headers, peerIp));
     await next();
@@ -70,12 +73,14 @@ export function createApp(options: CreateAppOptions) {
       keyPrefix: "auth",
       ipResolver,
     });
+
     const publicLimiter = createRateLimiter({
       windowMs: 60_000,
       max: 60,
       keyPrefix: "public",
       ipResolver,
     });
+
     app.use("/api/auth/*", authLimiter);
     app.use("/api/public/*", publicLimiter);
   }
@@ -101,6 +106,7 @@ export function createApp(options: CreateAppOptions) {
   // Better Auth handler (sign-in, sign-out, passkeys, OIDC callbacks, etc.)
   app.on(["POST", "GET"], "/api/auth/*", async (c) => {
     const res = await auth.handler(c.req.raw);
+
     return normalizeBetterAuthResponse(res);
   });
 
@@ -155,14 +161,18 @@ export function createApp(options: CreateAppOptions) {
 
   // Serve prebuilt Vite SPA in single-container production mode
   const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
+
   if (existsSync(staticDir)) {
     app.use("/*", serveStatic({ root: staticDir }));
     app.get("*", async (c) => {
       const indexPath = join(staticDir, "index.html");
+
       if (existsSync(indexPath)) {
         const html = await Bun.file(indexPath).text();
+
         return c.html(html);
       }
+
       return c.text("Kova frontend not built yet.", 404);
     });
   }

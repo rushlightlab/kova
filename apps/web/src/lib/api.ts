@@ -142,6 +142,10 @@ export interface ShareLinkDto {
   createdAt: number;
 }
 
+export type ActivityMetadataValue = string | number | boolean | null | string[];
+
+export type ActivityMetadataDto = Record<string, ActivityMetadataValue>;
+
 export interface ActivityLogDto {
   id: string;
   createdAt: number;
@@ -155,7 +159,7 @@ export interface ActivityLogDto {
   bucket: string | null;
   key: string | null;
   ipAddress: string | null;
-  metadata: Record<string, unknown>;
+  metadata: ActivityMetadataDto;
 }
 
 export interface AuditPolicyDto {
@@ -182,18 +186,28 @@ export interface ProbeResultDto {
   error?: { code: string; message: string; hint?: string };
 }
 
+interface ApiErrorPayload {
+  code?: string;
+  error?: string;
+  message?: string;
+  hint?: string;
+  issues?: Array<{ message?: string }>;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
+
+  const headers = new Headers(init?.headers);
+
+  if (init?.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
   try {
     res = await fetch(path, {
       credentials: "include",
       ...init,
-      headers: {
-        ...(init?.body && !(init.body instanceof FormData)
-          ? { "Content-Type": "application/json" }
-          : {}),
-        ...init?.headers,
-      },
+      headers,
     });
   } catch {
     throw new ApiError(
@@ -215,15 +229,18 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   }
 
   const text = await res.text();
-  let json: Record<string, unknown> | null = null;
+  let json: ApiErrorPayload | null = null;
+
   try {
-    json = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    // SAFETY: Kova API responses are JSON objects; error fields are optional and guarded below.
+    json = text ? (JSON.parse(text) as ApiErrorPayload) : null;
   } catch {
     json = null;
   }
 
   if (!res.ok) {
-    const rawCode = (json?.code as string | undefined) ?? "";
+    const rawCode = json?.code ?? "";
+
     const code =
       rawCode ||
       (res.status === 401
@@ -237,18 +254,18 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
               : "API_ERROR");
 
     // Extract first Zod field validation message if available
-    const issues = Array.isArray(json?.issues) ? (json.issues as Array<{ message?: string }>) : [];
+    const issues = Array.isArray(json?.issues) ? json.issues : [];
     const issueMessage = issues[0]?.message;
 
     let message =
       issueMessage ??
-      (json?.error as string | undefined) ??
-      (json?.message as string | undefined) ??
+      json?.error ??
+      json?.message ??
       (res.status >= 500
         ? "Something went wrong on the server. Please try again."
         : `Request failed (${res.status})`);
 
-    let hint = json?.hint as string | undefined;
+    let hint = json?.hint;
 
     if (/invalid origin/i.test(message)) {
       message = "Sign-in was blocked by origin security check.";
@@ -258,6 +275,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     throw new ApiError(res.status, code, message, hint);
   }
 
+  // SAFETY: Callers specify the typed response contract for their Kova API endpoint.
   return (json ?? {}) as T;
 }
 
@@ -300,8 +318,46 @@ export const authApi = {
     }),
 };
 
+export interface TablePaginationDto {
+  page: number;
+  pageSize: number;
+  total: number;
+  pageCount: number;
+}
+
+export interface ConnectionListParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  provider?: string;
+  mode?: string;
+}
+
 export const connectionsApi = {
-  list: () => apiFetch<{ connections: ConnectionDto[] }>("/api/connections"),
+  list: (params?: ConnectionListParams) => {
+    const qs = new URLSearchParams();
+
+    if (params?.page) qs.set("page", String(params.page));
+
+    if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+
+    if (params?.q) qs.set("q", params.q);
+
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
+
+    if (params?.sortDir) qs.set("sortDir", params.sortDir);
+
+    if (params?.provider) qs.set("provider", params.provider);
+
+    if (params?.mode) qs.set("mode", params.mode);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+    return apiFetch<{ connections: ConnectionDto[]; pagination?: TablePaginationDto }>(
+      `/api/connections${suffix}`,
+    );
+  },
   create: (body: {
     name: string;
     provider: ProviderKind;
@@ -321,7 +377,24 @@ export const connectionsApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  update: (id: string, body: Record<string, unknown>) =>
+  update: (
+    id: string,
+    body: {
+      name?: string;
+      provider?: ProviderKind;
+      iconKind?: string;
+      iconValue?: string | null;
+      iconColor?: string | null;
+      endpoint?: string | null;
+      region?: string;
+      forcePathStyle?: boolean;
+      proxyMode?: boolean;
+      publicBaseUrl?: string | null;
+      allowedBuckets?: string[] | null;
+      accessKeyId?: string;
+      secretAccessKey?: string;
+    },
+  ) =>
     apiFetch<{ connection: ConnectionDto }>(`/api/connections/${id}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -335,12 +408,26 @@ export const connectionsApi = {
       forcePathStyle?: boolean;
       allowedBuckets?: string[] | null;
     },
-  ) =>
-    apiFetch<ProbeResultDto>(`/api/connections/${id}/test`, {
-      method: "POST",
-      ...(overrides ? { body: JSON.stringify(overrides) } : {}),
-    }),
-  testDraft: (body: Record<string, unknown>) =>
+  ) => {
+    const reqInit: RequestInit = { method: "POST" };
+
+    if (overrides) {
+      reqInit.body = JSON.stringify(overrides);
+    }
+
+    return apiFetch<ProbeResultDto>(`/api/connections/${id}/test`, reqInit);
+  },
+  testDraft: (body: {
+    name?: string;
+    provider: ProviderKind;
+    endpoint?: string | null;
+    region?: string;
+    forcePathStyle?: boolean;
+    proxyMode?: boolean;
+    allowedBuckets?: string[] | null;
+    accessKeyId: string;
+    secretAccessKey: string;
+  }) =>
     apiFetch<ProbeResultDto>("/api/connections/test-draft", {
       method: "POST",
       body: JSON.stringify(body),
@@ -348,6 +435,7 @@ export const connectionsApi = {
   uploadIcon: (id: string, file: Blob) => {
     const form = new FormData();
     form.append("file", file, "icon.webp");
+
     return apiFetch<{ ok: boolean; hash: string; url: string }>(`/api/connections/${id}/icon`, {
       method: "PUT",
       body: form,
@@ -387,10 +475,14 @@ export const objectsApi = {
     const qs = new URLSearchParams({
       connectionId: params.connectionId,
       bucket: params.bucket,
-      ...(params.prefix ? { prefix: params.prefix } : {}),
-      ...(params.continuationToken ? { continuationToken: params.continuationToken } : {}),
-      ...(params.refresh ? { refresh: "1" } : {}),
     });
+
+    if (params.prefix) qs.set("prefix", params.prefix);
+
+    if (params.continuationToken) qs.set("continuationToken", params.continuationToken);
+
+    if (params.refresh) qs.set("refresh", "1");
+
     return apiFetch<ObjectPageDto>(`/api/objects?${qs.toString()}`);
   },
   presignGet: (body: {
@@ -441,6 +533,7 @@ export const objectsApi = {
     }),
   head: (connectionId: string, bucket: string, key: string) => {
     const qs = new URLSearchParams({ connectionId, bucket, key });
+
     return apiFetch<ObjectHeadDto>(`/api/objects/head?${qs.toString()}`);
   },
   saveContent: (body: {
@@ -518,18 +611,54 @@ export const bookmarksApi = {
 
 export const searchApi = {
   query: (params: { q: string; connectionId?: string; bucket?: string; limit?: number }) => {
-    const qs = new URLSearchParams({
-      q: params.q,
-      ...(params.connectionId ? { connectionId: params.connectionId } : {}),
-      ...(params.bucket ? { bucket: params.bucket } : {}),
-      ...(params.limit ? { limit: String(params.limit) } : {}),
-    });
+    const qs = new URLSearchParams({ q: params.q });
+
+    if (params.connectionId) qs.set("connectionId", params.connectionId);
+
+    if (params.bucket) qs.set("bucket", params.bucket);
+
+    if (params.limit) qs.set("limit", String(params.limit));
+
     return apiFetch<{ hits: SearchHitDto[] }>(`/api/search?${qs.toString()}`);
   },
 };
 
+export interface UserListParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  role?: string;
+  status?: string;
+}
+
 export const usersApi = {
-  list: () => apiFetch<{ adminCount: number; users: UserWithScopesDto[] }>("/api/users"),
+  list: (params?: UserListParams) => {
+    const qs = new URLSearchParams();
+
+    if (params?.page) qs.set("page", String(params.page));
+
+    if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+
+    if (params?.q) qs.set("q", params.q);
+
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
+
+    if (params?.sortDir) qs.set("sortDir", params.sortDir);
+
+    if (params?.role) qs.set("role", params.role);
+
+    if (params?.status) qs.set("status", params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+    return apiFetch<{
+      adminCount: number;
+      totalUsers?: number;
+      users: UserWithScopesDto[];
+      pagination?: TablePaginationDto;
+    }>(`/api/users${suffix}`);
+  },
   create: (body: {
     name: string;
     email: string;
@@ -547,7 +676,19 @@ export const usersApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  update: (id: string, body: Record<string, unknown>) =>
+  update: (
+    id: string,
+    body: {
+      name?: string;
+      role?: AccountRole;
+      scopes?: Array<{
+        connectionId: string;
+        bucket: string | null;
+        prefix: string | null;
+        permissions: string[];
+      }>;
+    },
+  ) =>
     apiFetch<{ ok: boolean }>(`/api/users/${id}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -563,8 +704,42 @@ export const usersApi = {
   remove: (id: string) => apiFetch<{ ok: boolean }>(`/api/users/${id}`, { method: "DELETE" }),
 };
 
+export interface ShareListParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  mode?: string;
+  protection?: string;
+  status?: string;
+}
+
 export const sharesApi = {
-  list: () => apiFetch<{ shares: ShareLinkDto[] }>("/api/shares"),
+  list: (params?: ShareListParams) => {
+    const qs = new URLSearchParams();
+
+    if (params?.page) qs.set("page", String(params.page));
+
+    if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+
+    if (params?.q) qs.set("q", params.q);
+
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
+
+    if (params?.sortDir) qs.set("sortDir", params.sortDir);
+
+    if (params?.mode) qs.set("mode", params.mode);
+
+    if (params?.protection) qs.set("protection", params.protection);
+
+    if (params?.status) qs.set("status", params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+    return apiFetch<{ shares: ShareLinkDto[]; pagination?: TablePaginationDto }>(
+      `/api/shares${suffix}`,
+    );
+  },
   create: (body: {
     connectionId: string;
     bucket: string;
@@ -583,21 +758,44 @@ export const sharesApi = {
 
 export const activityApi = {
   list: (params: {
+    page?: number;
+    pageSize?: number;
+    sortBy?: string;
+    sortDir?: "asc" | "desc";
     cursor?: string;
     category?: string;
+    status?: string;
     window?: string;
     q?: string;
     limit?: number;
   }) => {
     const qs = new URLSearchParams();
+
+    if (params.page) qs.set("page", String(params.page));
+
+    if (params.pageSize) qs.set("pageSize", String(params.pageSize));
+
+    if (params.sortBy) qs.set("sortBy", params.sortBy);
+
+    if (params.sortDir) qs.set("sortDir", params.sortDir);
+
     if (params.cursor) qs.set("cursor", params.cursor);
+
     if (params.category && params.category !== "all") qs.set("category", params.category);
+
+    if (params.status) qs.set("status", params.status);
+
     if (params.window && params.window !== "all") qs.set("window", params.window);
+
     if (params.q) qs.set("q", params.q);
+
     if (params.limit) qs.set("limit", String(params.limit));
-    return apiFetch<{ items: ActivityLogDto[]; nextCursor: string | null }>(
-      `/api/activity?${qs.toString()}`,
-    );
+
+    return apiFetch<{
+      items: ActivityLogDto[];
+      nextCursor: string | null;
+      pagination?: TablePaginationDto;
+    }>(`/api/activity?${qs.toString()}`);
   },
   getPolicy: () => apiFetch<{ policy: AuditPolicyDto }>("/api/settings/activity"),
   updatePolicy: (body: AuditPolicyDto) =>

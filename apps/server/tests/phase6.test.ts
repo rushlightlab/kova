@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import type { S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
 import { StorageCache } from "../src/cache/storage-cache";
@@ -10,19 +9,9 @@ import { runAutoMigrations } from "../src/db/migrate";
 import { getEnv } from "../src/env";
 import { sanitizeShareSubPath } from "../src/routes/shares";
 import { S3ClientPool } from "../src/storage/client-pool";
+import { makeMockS3Factory, readJson } from "./test-helpers";
 
 const TEST_KEY = randomBytes(32).toString("hex");
-
-function makeMockS3Factory(
-  handler: (cmdName: string, input: Record<string, unknown>) => Promise<unknown>,
-) {
-  return (_config: S3ClientConfig) =>
-    ({
-      send: async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) =>
-        handler(cmd.constructor.name, cmd.input ?? {}),
-      destroy: () => {},
-    }) as unknown as S3Client;
-}
 
 describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
   let dbHandle: DatabaseHandle | null = null;
@@ -72,6 +61,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
             IsTruncated: false,
           };
         }
+
         return {};
       }),
     );
@@ -88,10 +78,12 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
         password: "KovaAdmin#2026!",
       }),
     });
+
     const adminCookie = setupRes.headers.get("set-cookie")!;
-    const { user: adminUser } = (await setupRes.json()) as {
+
+    const { user: adminUser } = await readJson<{
       user: { id: string };
-    };
+    }>(setupRes);
 
     // Create a connection
     const connRes = await app.request("/api/connections", {
@@ -105,7 +97,8 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
         secretAccessKey: "SECRET1234",
       }),
     });
-    const { connection } = (await connRes.json()) as { connection: { id: string } };
+
+    const { connection } = await readJson<{ connection: { id: string } }>(connRes);
 
     // 2. Last-Admin lock blocks demoting sole Admin
     const demoteSole = await app.request(`/api/users/${adminUser.id}`, {
@@ -113,6 +106,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
       headers: { "content-type": "application/json", cookie: adminCookie },
       body: JSON.stringify({ role: "member" }),
     });
+
     expect(demoteSole.status).toBe(409);
 
     // 3. Create Member with Viewer scope on prod-r2/assets/client-a/
@@ -135,6 +129,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
         ],
       }),
     });
+
     expect(memberCreate.status).toBe(201);
 
     // Sign in as Member
@@ -146,6 +141,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
         password: "MemberPass#2026!",
       }),
     });
+
     expect(memberLogin.status).toBe(200);
     const memberCookie = memberLogin.headers.get("set-cookie")!;
 
@@ -180,15 +176,23 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
         maxDownloads: 5,
       }),
     });
+
     expect(shareRes.status).toBe(201);
-    const { share } = (await shareRes.json()) as {
+
+    const { share } = await readJson<{
       share: { id: string; token: string };
-    };
+    }>(shareRes);
 
     // Locked public share reveals ZERO filenames or bucket names
     const lockedRes = await app.request(`/api/public/shares/${share.token}`);
     expect(lockedRes.status).toBe(200);
-    const lockedJson = (await lockedRes.json()) as Record<string, unknown>;
+
+    const lockedJson = await readJson<{
+      locked: boolean;
+      objects?: unknown[];
+      bucket?: string;
+    }>(lockedRes);
+
     expect(lockedJson.locked).toBe(true);
     expect(lockedJson.objects).toBeUndefined();
     expect(lockedJson.bucket).toBeUndefined();
@@ -199,6 +203,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ password: "wrong" }),
     });
+
     expect(badUnlock.status).toBe(401);
 
     // Correct passcode sets HttpOnly cookie and lists prefix-jailed objects
@@ -207,16 +212,19 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ password: "share-pass-99" }),
     });
+
     expect(goodUnlock.status).toBe(200);
     const shareCookie = goodUnlock.headers.get("set-cookie")!;
 
     const unlockedRes = await app.request(`/api/public/shares/${share.token}`, {
       headers: { cookie: shareCookie },
     });
-    const unlockedJson = (await unlockedRes.json()) as {
+
+    const unlockedJson = await readJson<{
       locked: boolean;
       objects: Array<{ name: string }>;
-    };
+    }>(unlockedRes);
+
     expect(unlockedJson.locked).toBe(false);
     expect(unlockedJson.objects[0]?.name).toBe("proposal.pdf");
 
@@ -225,6 +233,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
       `/api/public/shares/${share.token}/download?subPath=../secret.env`,
       { headers: { cookie: shareCookie } },
     );
+
     expect(traversalRes.status).toBe(400);
 
     // 5. Admin updates audit policy & exports CSV
@@ -237,11 +246,13 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
         webhookUrl: null,
       }),
     });
+
     expect(policyRes.status).toBe(200);
 
     const csvRes = await app.request("/api/activity/export?format=csv", {
       headers: { cookie: adminCookie },
     });
+
     expect(csvRes.status).toBe(200);
     expect(csvRes.headers.get("content-type")).toContain("text/csv");
     const csvText = await csvRes.text();

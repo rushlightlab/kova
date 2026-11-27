@@ -47,6 +47,7 @@ import { KovaShell } from "@/components/kova-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -88,21 +89,26 @@ type FileCategoryFilter = "all" | "images" | "media" | "docs" | "code";
 function extOf(key: string): string {
   const name = key.split("/").pop() ?? "";
   const idx = name.lastIndexOf(".");
+
   return idx === -1 ? "" : name.slice(idx + 1).toLowerCase();
 }
 
 function matchesCategory(key: string, filter: FileCategoryFilter): boolean {
   if (filter === "all") return true;
   const ext = extOf(key);
+
   if (filter === "images") {
     return ["png", "jpg", "jpeg", "webp", "avif", "gif", "svg", "ico", "bmp"].includes(ext);
   }
+
   if (filter === "media") {
     return ["mp4", "webm", "mov", "mp3", "wav", "ogg", "flac", "m4a", "aac"].includes(ext);
   }
+
   if (filter === "docs") {
     return ["pdf", "md", "mdx", "txt", "csv", "tsv", "doc", "docx"].includes(ext);
   }
+
   if (filter === "code") {
     return [
       "ts",
@@ -125,28 +131,35 @@ function matchesCategory(key: string, filter: FileCategoryFilter): boolean {
       "xml",
     ].includes(ext);
   }
+
   return true;
 }
 
 function FileIcon({ filename }: { filename: string }) {
   const ext = extOf(filename);
+
   if (["png", "jpg", "jpeg", "webp", "avif", "gif", "svg"].includes(ext)) {
     return <FileImage strokeWidth={1.5} className="h-4 w-4 text-primary" />;
   }
+
   if (["mp4", "webm", "mov", "mp3", "wav"].includes(ext)) {
     return <Film strokeWidth={1.5} className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
   }
+
   if (["zip", "tar", "gz", "zst"].includes(ext)) {
     return <FileArchive strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
   }
+
   if (["ts", "tsx", "js", "json", "yaml", "yml", "sql", "py", "go", "rs"].includes(ext)) {
     return (
       <FileCode2 strokeWidth={1.5} className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
     );
   }
+
   if (["pdf", "md", "txt", "csv"].includes(ext)) {
     return <FileText strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
   }
+
   return <File strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
 }
 
@@ -169,17 +182,21 @@ export function BrowserPage() {
   const [newFolderName, setNewFolderName] = useState("");
   const [draggingOver, setDraggingOver] = useState(false);
   const [uploads, setUploads] = useState<UploadTaskState[]>([]);
+
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
+
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("kova:inspector-width"));
+
       return Number.isFinite(saved) && saved >= 300 && saved <= 900 ? saved : 420;
     } catch {
       return 420;
     }
   });
+
   const [resizingInspector, setResizingInspector] = useState(false);
 
   const startInspectorResize = useCallback(
@@ -190,13 +207,16 @@ export function BrowserPage() {
       document.body.style.userSelect = "none";
 
       let latestWidth = startWidth;
+
       const updateWidth = (clientX: number) => {
         const maxWidth = Math.max(360, Math.min(880, Math.floor(window.innerWidth * 0.65)));
         latestWidth = Math.max(300, Math.min(maxWidth, startWidth + (startX - clientX)));
         setInspectorWidth(latestWidth);
       };
+
       const onPointerMove = (ev: PointerEvent) => updateWidth(ev.clientX);
       const onMouseMove = (ev: MouseEvent) => updateWidth(ev.clientX);
+
       const onEnd = () => {
         setResizingInspector(false);
         document.body.style.cursor = "";
@@ -205,12 +225,14 @@ export function BrowserPage() {
         window.removeEventListener("mousemove", onMouseMove);
         window.removeEventListener("pointerup", onEnd);
         window.removeEventListener("mouseup", onEnd);
+
         try {
           localStorage.setItem("kova:inspector-width", String(Math.round(latestWidth)));
         } catch {
           // ignore storage errors
         }
       };
+
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("mousemove", onMouseMove);
       window.addEventListener("pointerup", onEnd);
@@ -224,6 +246,7 @@ export function BrowserPage() {
     const update = () => setIsDesktop(mq.matches);
     update();
     mq.addEventListener("change", update);
+
     return () => mq.removeEventListener("change", update);
   }, []);
 
@@ -244,11 +267,12 @@ export function BrowserPage() {
 
   const connectionsQuery = useQuery({
     queryKey: ["connections"],
-    queryFn: connectionsApi.list,
+    queryFn: () => connectionsApi.list(),
     enabled: isAuthed,
   });
 
   const connections = connectionsQuery.data?.connections ?? [];
+
   const activeConnection =
     connections.find((c) => c.id === selectedConnId) ?? connections[0] ?? null;
 
@@ -259,6 +283,7 @@ export function BrowserPage() {
   });
 
   const buckets = bucketsQuery.data?.buckets ?? [];
+
   const activeBucket =
     buckets.find((b) => b.name === selectedBucket)?.name ?? buckets[0]?.name ?? null;
 
@@ -278,18 +303,21 @@ export function BrowserPage() {
     queryFn: bookmarksApi.list,
     enabled: isAuthed,
   });
+
   const bookmarks = bookmarksQuery.data?.bookmarks ?? [];
 
   const sharesQuery = useQuery({
     queryKey: ["shares"],
-    queryFn: sharesApi.list,
+    queryFn: () => sharesApi.list(),
     enabled: isAuthed,
   });
 
   const sharedKeysInBucket = useMemo(() => {
     const set = new Set<string>();
+
     if (!activeConnection || !activeBucket) return set;
     const now = Date.now();
+
     for (const s of sharesQuery.data?.shares ?? []) {
       if (
         s.connectionId === activeConnection.id &&
@@ -299,6 +327,7 @@ export function BrowserPage() {
         set.add(s.prefix);
       }
     }
+
     return set;
   }, [sharesQuery.data, activeConnection, activeBucket]);
 
@@ -311,6 +340,7 @@ export function BrowserPage() {
   const handleReindexBucket = async () => {
     if (!activeConnection || !activeBucket) return;
     setReindexing(true);
+
     try {
       const res = await bucketsApi.reindex(activeConnection.id, activeBucket);
       toast.success(`Indexed ${res.indexedCount} object(s) in ${res.durationMs}ms`);
@@ -341,15 +371,19 @@ export function BrowserPage() {
         }
       }
     };
+
     window.addEventListener("beforeunload", onUnload);
+
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [uploads]);
 
   // Keyboard shortcuts: '/' focuses filter, Backspace goes up a folder
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
+      const tag = e.target instanceof HTMLElement ? e.target.tagName : undefined;
+
       if (tag === "INPUT" || tag === "TEXTAREA") return;
+
       if (e.key === "/") {
         e.preventDefault();
         filterInputRef.current?.focus();
@@ -361,21 +395,34 @@ export function BrowserPage() {
         setSelectedKeys(new Set());
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
+
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [prefix]);
 
   const rows = useMemo(() => {
     const data = objectsQuery.data;
+
     if (!data) return [];
     const q = quickFilter.trim().toLowerCase();
 
-    const folderRows = data.prefixes
+    interface BrowserRow {
+      kind: "folder" | "file";
+      key: string;
+      name: string;
+      size: number | null;
+      itemCount: number | null;
+      lastModified: string | null;
+    }
+
+    const folderRows: BrowserRow[] = data.prefixes
       .filter((p) => !q || p.toLowerCase().includes(q))
       .map((p) => {
         const stat = data.prefixStats?.[p];
+
         return {
-          kind: "folder" as const,
+          kind: "folder",
           key: p,
           name: p.slice(prefix.length).replace(/\/$/, ""),
           size: stat ? stat.size : null,
@@ -384,15 +431,15 @@ export function BrowserPage() {
         };
       });
 
-    const fileRows = data.objects
+    const fileRows: BrowserRow[] = data.objects
       .filter((o) => matchesCategory(o.key, typeFilter))
       .filter((o) => !q || o.key.toLowerCase().includes(q))
       .map((o) => ({
-        kind: "file" as const,
+        kind: "file",
         key: o.key,
         name: o.key.slice(prefix.length),
-        size: o.size as number | null,
-        itemCount: null as number | null,
+        size: o.size,
+        itemCount: null,
         lastModified: o.lastModified,
       }));
 
@@ -400,20 +447,26 @@ export function BrowserPage() {
 
     folderRows.sort((a, b) => {
       if (sortBy === "size") return ((a.size ?? -1) - (b.size ?? -1)) * dir;
+
       if (sortBy === "modified") {
         const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
         const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+
         return (ta - tb) * dir;
       }
+
       return a.name.localeCompare(b.name) * dir;
     });
     fileRows.sort((a, b) => {
       if (sortBy === "size") return ((a.size ?? 0) - (b.size ?? 0)) * dir;
+
       if (sortBy === "modified") {
         const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
         const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+
         return (ta - tb) * dir;
       }
+
       return a.name.localeCompare(b.name) * dir;
     });
 
@@ -440,20 +493,22 @@ export function BrowserPage() {
     async (files: FileList | File[] | Array<{ file: File; relativePath?: string }>) => {
       if (!activeConnection || !activeBucket) {
         toast.error("Select a bucket first");
+
         return;
       }
 
-      const items = Array.from(
-        files as ArrayLike<File | { file: File; relativePath?: string }>,
-      ).map((entry) => {
+      const rawEntries = files instanceof FileList ? Array.from(files) : files;
+
+      const items = rawEntries.map((entry) => {
         if ("file" in entry) {
           return {
             file: entry.file,
             relPath: (entry.relativePath || entry.file.name).replace(/^\/+/, ""),
           };
         }
-        const rel =
-          (entry as File & { webkitRelativePath?: string }).webkitRelativePath || entry.name;
+
+        const rel = entry.webkitRelativePath || entry.name;
+
         return { file: entry, relPath: rel.replace(/^\/+/, "") };
       });
 
@@ -467,6 +522,7 @@ export function BrowserPage() {
       const queued = items.map(({ file, relPath }) => {
         const key = `${basePrefix}${relPath}`;
         const taskId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
         return { file, key, taskId };
       });
 
@@ -487,9 +543,11 @@ export function BrowserPage() {
       // Upload up to 6 files concurrently so large folders don't flood the browser
       const CONCURRENCY = 6;
       let cursor = 0;
+
       const runWorker = async () => {
         while (cursor < queued.length) {
           const item = queued[cursor++];
+
           if (!item || cancelledRef.current.has(item.taskId)) continue;
           const { file, key, taskId } = item;
 
@@ -553,7 +611,9 @@ export function BrowserPage() {
         void startUploads(e.clipboardData.files);
       }
     };
+
     window.addEventListener("paste", onPaste);
+
     return () => window.removeEventListener("paste", onPaste);
   }, [startUploads]);
 
@@ -564,10 +624,13 @@ export function BrowserPage() {
       </div>
     );
   }
+
   if (meQuery.isError || !meQuery.data?.user) {
     return <Navigate to="/login" replace />;
   }
+
   const user = meQuery.data.user;
+
   if (user.mustChangePassword) {
     return <Navigate to="/change-password" replace />;
   }
@@ -583,10 +646,12 @@ export function BrowserPage() {
 
   const togglePinCurrent = async () => {
     if (!activeConnection || !activeBucket) return;
+
     const existing = bookmarks.find(
       (b) =>
         b.connectionId === activeConnection.id && b.bucket === activeBucket && b.prefix === prefix,
     );
+
     if (existing) {
       await bookmarksApi.remove(existing.id);
       toast.success("Unpinned folder");
@@ -600,12 +665,15 @@ export function BrowserPage() {
       });
       toast.success(`Pinned ${label}`);
     }
+
     await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
   };
 
   const handleCreateFolder = async (e: FormEvent) => {
     e.preventDefault();
+
     if (!activeConnection || !activeBucket || !newFolderName.trim()) return;
+
     try {
       await objectsApi.createFolder({
         connectionId: activeConnection.id,
@@ -625,6 +693,7 @@ export function BrowserPage() {
 
   const handleDownloadFile = async (key: string) => {
     if (!activeConnection || !activeBucket) return;
+
     try {
       if (activeConnection.proxyMode) {
         const qs = new URLSearchParams({
@@ -633,29 +702,37 @@ export function BrowserPage() {
           key,
           download: "1",
         });
+
         window.open(`/api/objects/proxy?${qs.toString()}`, "_blank");
+
         return;
       }
+
       const { url } = await objectsApi.presignGet({
         connectionId: activeConnection.id,
         bucket: activeBucket,
         key,
         download: true,
       });
+
       window.open(url, "_blank");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Download failed");
     }
   };
 
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
   const handleDeleteSelected = async () => {
     if (!activeConnection || !activeBucket || selectedKeys.size === 0) return;
     const keys: string[] = [];
     const prefixes: string[] = [];
+
     for (const k of selectedKeys) {
       if (k.endsWith("/")) prefixes.push(k);
       else keys.push(k);
     }
+
     try {
       const res = await objectsApi.remove({
         connectionId: activeConnection.id,
@@ -663,6 +740,7 @@ export function BrowserPage() {
         keys,
         prefixes,
       });
+
       toast.success(`Deleted ${res.deleted} item(s)`);
       setSelectedKeys(new Set());
       await queryClient.invalidateQueries({
@@ -676,10 +754,13 @@ export function BrowserPage() {
   const handleDownloadZip = async () => {
     if (!activeConnection || !activeBucket) return;
     const fileKeys = [...selectedKeys].filter((k) => !k.endsWith("/"));
+
     if (fileKeys.length === 0) {
       toast.error("Select at least one file to download as ZIP");
+
       return;
     }
+
     try {
       const res = await fetch("/api/objects/zip", {
         method: "POST",
@@ -692,6 +773,7 @@ export function BrowserPage() {
           filename: `${activeBucket}-selection.zip`,
         }),
       });
+
       if (!res.ok) throw new Error("ZIP download failed");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -724,47 +806,65 @@ export function BrowserPage() {
     e.preventDefault();
     setDraggingOver(true);
   };
+
   const onDrop = async (e: DragEvent) => {
     e.preventDefault();
     setDraggingOver(false);
 
     const items = e.dataTransfer.items;
-    if (items && items.length > 0 && typeof items[0]?.webkitGetAsEntry === "function") {
+
+    if (items && items.length > 0 && items[0]?.webkitGetAsEntry instanceof Function) {
       const entries: FileSystemEntry[] = [];
+
       for (let i = 0; i < items.length; i++) {
         const entry = items[i]?.webkitGetAsEntry();
+
         if (entry) entries.push(entry);
       }
+
       if (entries.length > 0) {
         const collected: Array<{ file: File; relativePath: string }> = [];
+
         const walk = async (entry: FileSystemEntry, parentPath: string) => {
           if (entry.isFile) {
+            // SAFETY: entry.isFile guarantees FileSystemFileEntry per File and Directory Entries API.
+            const fileEntry = entry as FileSystemFileEntry;
+
             const file = await new Promise<File>((resolve, reject) =>
-              (entry as FileSystemFileEntry).file(resolve, reject),
+              fileEntry.file(resolve, reject),
             );
+
             collected.push({
               file,
               relativePath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
             });
           } else if (entry.isDirectory) {
-            const reader = (entry as FileSystemDirectoryEntry).createReader();
+            // SAFETY: entry.isDirectory guarantees FileSystemDirectoryEntry per File and Directory Entries API.
+            const dirEntry = entry as FileSystemDirectoryEntry;
+            const reader = dirEntry.createReader();
             const dirPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+
             while (true) {
               const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
                 reader.readEntries(resolve, reject),
               );
+
               if (batch.length === 0) break;
+
               for (const child of batch) {
                 await walk(child, dirPath);
               }
             }
           }
         };
+
         for (const entry of entries) {
           await walk(entry, "");
         }
+
         if (collected.length > 0) {
           void startUploads(collected);
+
           return;
         }
       }
@@ -836,6 +936,7 @@ export function BrowserPage() {
                 </button>
                 {breadcrumbs.map((seg, idx) => {
                   const target = `${breadcrumbs.slice(0, idx + 1).join("/")}/`;
+
                   return (
                     <span key={target} className="flex items-center gap-1">
                       <ChevronRight className="h-3 w-3 text-muted-foreground" />
@@ -901,23 +1002,36 @@ export function BrowserPage() {
               </ToggleGroupItem>
             </ToggleGroup>
 
-            <Button
-              variant={inspectedKey ? "ink" : "outline"}
-              size="icon-sm"
-              type="button"
-              title={inspectedKey ? "Close inspector" : "Open file inspector & preview"}
-              aria-label={inspectedKey ? "Close inspector" : "Open file inspector & preview"}
-              onClick={() => {
-                if (inspectedKey) {
-                  setInspectedKey(null);
-                } else {
-                  const firstFile = rows.find((r) => r.kind === "file");
-                  if (firstFile) setInspectedKey(firstFile.key);
-                }
-              }}
-            >
-              <Eye strokeWidth={1.5} className="h-3.5 w-3.5" />
-            </Button>
+            {(() => {
+              const firstFile = rows.find((r) => r.kind === "file");
+              const canInspect = Boolean(inspectedKey || firstFile);
+
+              const inspectLabel = inspectedKey
+                ? "Close inspector"
+                : firstFile
+                  ? "Open file inspector & preview"
+                  : "No files in this folder to preview";
+
+              return (
+                <Button
+                  variant={inspectedKey ? "ink" : "outline"}
+                  size="icon-sm"
+                  type="button"
+                  disabled={!canInspect}
+                  title={inspectLabel}
+                  aria-label={inspectLabel}
+                  onClick={() => {
+                    if (inspectedKey) {
+                      setInspectedKey(null);
+                    } else if (firstFile) {
+                      setInspectedKey(firstFile.key);
+                    }
+                  }}
+                >
+                  <Eye strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              );
+            })()}
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -954,7 +1068,11 @@ export function BrowserPage() {
               ref={folderInputRef}
               type="file"
               multiple
-              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+              // SAFETY: webkitdirectory and directory are standard browser folder-picker attributes omitted from React's InputHTMLAttributes.
+              {...({
+                webkitdirectory: "",
+                directory: "",
+              } as React.InputHTMLAttributes<HTMLInputElement>)}
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
@@ -1142,7 +1260,7 @@ export function BrowserPage() {
                         variant="destructive"
                         size="xs"
                         className="h-7 px-2.5"
-                        onClick={() => void handleDeleteSelected()}
+                        onClick={() => setConfirmDeleteOpen(true)}
                       >
                         <Trash2 strokeWidth={1.5} className="h-3 w-3" />
                         <span>Delete</span>
@@ -1343,6 +1461,7 @@ export function BrowserPage() {
                     {rowVirtualizer.getVirtualItems().map((vRow) => {
                       const item = rows[vRow.index]!;
                       const checked = selectedKeys.has(item.key);
+
                       return (
                         <div
                           key={item.key}
@@ -1364,6 +1483,7 @@ export function BrowserPage() {
                             checked={checked}
                             onCheckedChange={(v) => {
                               const next = new Set(selectedKeys);
+
                               if (v) next.add(item.key);
                               else next.delete(item.key);
                               setSelectedKeys(next);
@@ -1487,6 +1607,7 @@ export function BrowserPage() {
                   } else {
                     pausedRef.current.add(id);
                   }
+
                   setUploads((prev) => [...prev]);
                 }}
                 onCancel={(id) => {
@@ -1520,6 +1641,7 @@ export function BrowserPage() {
               }}
               onDoubleClick={() => {
                 setInspectorWidth(420);
+
                 try {
                   localStorage.setItem("kova:inspector-width", "420");
                 } catch {
@@ -1633,6 +1755,37 @@ export function BrowserPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {(() => {
+        const selectedList = [...selectedKeys];
+        const folderCount = selectedList.filter((k) => k.endsWith("/")).length;
+        const fileCount = selectedList.length - folderCount;
+        const parts: string[] = [];
+
+        if (fileCount > 0) parts.push(`${fileCount} file${fileCount === 1 ? "" : "s"}`);
+
+        if (folderCount > 0) parts.push(`${folderCount} folder${folderCount === 1 ? "" : "s"}`);
+
+        return (
+          <ConfirmDialog
+            open={confirmDeleteOpen}
+            onOpenChange={setConfirmDeleteOpen}
+            title={`Delete ${parts.join(" and ") || "selected items"}?`}
+            description={
+              <>
+                Permanently delete {parts.join(" and ")} from{" "}
+                <span className="font-mono text-foreground">{activeBucket}</span>
+                {folderCount > 0
+                  ? ", including all nested objects inside the selected folders"
+                  : ""}
+                ? This cannot be undone.
+              </>
+            }
+            confirmLabel={`Delete ${selectedList.length === 1 ? "item" : `${selectedList.length} items`}`}
+            onConfirm={handleDeleteSelected}
+          />
+        );
+      })()}
 
       <CommandPalette
         open={cmdOpen}

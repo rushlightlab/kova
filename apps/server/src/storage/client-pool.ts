@@ -77,6 +77,7 @@ export class S3ClientPool {
 
   getClient(conn: ConnectionRecordForClient): S3Client {
     const existing = this.pool.get(conn.id);
+
     if (existing && existing.updatedAt === conn.updatedAt) {
       return existing.client;
     }
@@ -89,9 +90,12 @@ export class S3ClientPool {
     const accessKeyId = this.crypto.decrypt(conn.accessKeyEnc).plaintext;
     const secretAccessKey = this.crypto.decrypt(conn.secretKeyEnc).plaintext;
 
+    // SAFETY: connections.provider is validated against ProviderKind on insert/update.
+    const provider = conn.provider as ProviderKind;
+
     const client = this.clientFactory(
       this.buildConfig({
-        provider: conn.provider as ProviderKind,
+        provider,
         endpoint: conn.endpoint,
         region: conn.region,
         forcePathStyle: conn.forcePathStyle,
@@ -101,11 +105,13 @@ export class S3ClientPool {
     );
 
     this.pool.set(conn.id, { client, updatedAt: conn.updatedAt });
+
     return client;
   }
 
   invalidate(connectionId: string): void {
     const existing = this.pool.get(connectionId);
+
     if (existing) {
       existing.client.destroy();
       this.pool.delete(connectionId);
@@ -116,6 +122,7 @@ export class S3ClientPool {
     for (const entry of this.pool.values()) {
       entry.client.destroy();
     }
+
     this.pool.clear();
   }
 }
