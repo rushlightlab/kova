@@ -33,7 +33,7 @@ createRoot(document.getElementById("root")!).render(
         <ErrorBoundary>
           <TooltipProvider delayDuration={250}>
             <RouterProvider router={router} />
-            <Toaster />
+            <Toaster closeButton />
           </TooltipProvider>
         </ErrorBoundary>
       </ThemeProvider>
