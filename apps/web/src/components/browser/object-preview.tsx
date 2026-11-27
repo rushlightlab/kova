@@ -3,6 +3,7 @@ import Papa from "papaparse";
 import {
   AlertTriangle,
   Code2,
+  Columns2,
   Eye,
   FileCode2,
   GitBranch,
@@ -250,18 +251,23 @@ function FullscreenDialog({
   open,
   onOpenChange,
   title,
+  headerActions,
   children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
+  headerActions?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[92vh] w-[95vw] max-w-none flex-col sm:max-w-none">
-        <DialogHeader>
-          <DialogTitle className="truncate pr-8 font-mono text-xs font-medium">{title}</DialogTitle>
+        <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pr-8">
+          <DialogTitle className="min-w-0 truncate font-mono text-xs font-medium">
+            {title}
+          </DialogTitle>
+          {headerActions && <div className="flex shrink-0 items-center gap-1">{headerActions}</div>}
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-hidden p-3">{children}</div>
       </DialogContent>
@@ -298,6 +304,7 @@ export function ObjectPreview({
 
   const [draft, setDraft] = useState<string>("");
   const [isEditing, setIsEditing] = useState(false);
+  const [fullscreenSplit, setFullscreenSplit] = useState(false);
   const [saving, setSaving] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [hexPeek, setHexPeek] = useState<string | null>(null);
@@ -431,7 +438,11 @@ export function ObjectPreview({
         ifMatch: head.etag,
       });
       setLoadedText({ url: previewUrl, content: draft });
-      setIsEditing(false);
+
+      if (!fullscreenSplit) {
+        setIsEditing(false);
+      }
+
       toast.success("Saved changes");
       onSaved();
     } catch (err) {
@@ -728,13 +739,18 @@ export function ObjectPreview({
 
     const canEdit = head.size <= MAX_AUTO_TEXT_BYTES;
 
-    const renderTextPreview = (expanded: boolean) => {
+    const canSplit = canEdit && (kind === "markdown" || kind === "html");
+    const hasUnsavedChanges = isEditing && draft !== textContent;
+
+    const renderTextPreview = (expanded: boolean, sourceOverride?: string) => {
+      const activeText = sourceOverride ?? textContent;
+
       if (kind === "markdown") {
-        return <MarkdownPreview content={textContent} isMdx={ext === "mdx"} expanded={expanded} />;
+        return <MarkdownPreview content={activeText} isMdx={ext === "mdx"} expanded={expanded} />;
       }
 
       if (kind === "csv") {
-        return <CsvTablePreview raw={textContent} fullscreen={expanded} />;
+        return <CsvTablePreview raw={activeText} fullscreen={expanded} />;
       }
 
       if (kind === "html" && htmlMode === "rendered") {
@@ -742,7 +758,7 @@ export function ObjectPreview({
           <iframe
             title={filename}
             sandbox=""
-            srcDoc={textContent}
+            srcDoc={activeText}
             className={`w-full rounded-lg border border-border bg-white ${
               expanded ? "h-full" : "h-72"
             }`}
@@ -751,7 +767,7 @@ export function ObjectPreview({
       }
 
       if (kind === "json" && jsonMode === "tree") {
-        return <JsonTreeViewer raw={textContent} fullscreen={expanded} />;
+        return <JsonTreeViewer raw={activeText} fullscreen={expanded} />;
       }
 
       if (kind === "json") {
@@ -761,7 +777,7 @@ export function ObjectPreview({
               expanded ? "" : "max-h-72 rounded-lg border border-border bg-muted/40 p-3"
             } overflow-auto font-mono text-[11px] leading-relaxed`}
           >
-            {tryPrettyJson(textContent)}
+            {tryPrettyJson(activeText)}
           </pre>
         );
       }
@@ -772,10 +788,92 @@ export function ObjectPreview({
             expanded ? "" : "max-h-72 rounded-lg border border-border bg-muted/40 p-3"
           } overflow-auto font-mono text-[11px] leading-relaxed`}
         >
-          {textContent}
+          {activeText}
         </pre>
       );
     };
+
+    const fullscreenActions = (
+      <>
+        <Button
+          variant={!isEditing ? "ink" : "outline"}
+          size="xs"
+          onClick={() => {
+            setIsEditing(false);
+            setFullscreenSplit(false);
+          }}
+        >
+          <Eye className="h-3 w-3" />
+          <span>Preview</span>
+        </Button>
+        {canEdit && (
+          <Button
+            variant={isEditing && !fullscreenSplit ? "ink" : "outline"}
+            size="xs"
+            onClick={() => {
+              setIsEditing(true);
+              setFullscreenSplit(false);
+            }}
+          >
+            <FileCode2 className="h-3 w-3" />
+            <span>Edit</span>
+          </Button>
+        )}
+        {canSplit && (
+          <Button
+            variant={isEditing && fullscreenSplit ? "ink" : "outline"}
+            size="xs"
+            onClick={() => {
+              setIsEditing(true);
+              setFullscreenSplit(true);
+            }}
+          >
+            <Columns2 className="h-3 w-3" />
+            <span>Split</span>
+          </Button>
+        )}
+        {!isEditing && kind === "json" && (
+          <HintTooltip content={jsonMode === "tree" ? "Show raw JSON" : "Show interactive tree"}>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => setJsonMode((m) => (m === "tree" ? "raw" : "tree"))}
+            >
+              {jsonMode === "tree" ? (
+                <Code2 className="h-3 w-3" />
+              ) : (
+                <GitBranch className="h-3 w-3" />
+              )}
+              <span>{jsonMode === "tree" ? "Raw" : "Tree"}</span>
+            </Button>
+          </HintTooltip>
+        )}
+        {!isEditing && kind === "html" && (
+          <HintTooltip
+            content={htmlMode === "rendered" ? "Show HTML source" : "Show rendered preview"}
+          >
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => setHtmlMode((m) => (m === "rendered" ? "source" : "rendered"))}
+            >
+              {htmlMode === "rendered" ? (
+                <Code2 className="h-3 w-3" />
+              ) : (
+                <Globe className="h-3 w-3" />
+              )}
+              <span>{htmlMode === "rendered" ? "Source" : "Render"}</span>
+            </Button>
+          </HintTooltip>
+        )}
+        {isEditing && (
+          <Button variant="signal" size="xs" disabled={saving} onClick={() => void handleSave()}>
+            <Save className="h-3 w-3" />
+            <span>{saving ? "Saving..." : hasUnsavedChanges ? "Save • (⌘S)" : "Save (⌘S)"}</span>
+          </Button>
+        )}
+      </>
+    );
 
     return (
       <div className="space-y-2">
@@ -862,17 +960,59 @@ export function ObjectPreview({
           </div>
         </div>
 
-        <FullscreenDialog open={fullscreenOpen} onOpenChange={setFullscreenOpen} title={modalTitle}>
-          <div className="h-full overflow-auto p-1">
-            {isEditing ? (
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                spellCheck={false}
-                className="h-full w-full resize-none rounded-lg border border-input bg-muted/30 p-4 font-mono text-xs leading-relaxed outline-none focus:border-ring"
-              />
+        <FullscreenDialog
+          open={fullscreenOpen}
+          onOpenChange={(open) => {
+            setFullscreenOpen(open);
+
+            if (!open) setFullscreenSplit(false);
+          }}
+          title={modalTitle}
+          headerActions={fullscreenActions}
+        >
+          <div className="flex h-full flex-col gap-2">
+            {conflictError && (
+              <div className="flex shrink-0 items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 font-mono text-[11px] text-destructive">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{conflictError}</span>
+              </div>
+            )}
+            {isEditing && fullscreenSplit && canSplit ? (
+              <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  spellCheck={false}
+                  aria-label="File editor"
+                  className="h-full w-full resize-none rounded-lg border border-input bg-muted/30 p-4 font-mono text-xs leading-relaxed outline-none focus:border-ring"
+                />
+                <div className="min-h-0 overflow-auto rounded-lg border border-border bg-card p-4">
+                  {kind === "html" ? (
+                    <iframe
+                      title={filename}
+                      sandbox=""
+                      srcDoc={draft}
+                      className="h-full w-full rounded bg-white"
+                    />
+                  ) : (
+                    renderTextPreview(true, draft)
+                  )}
+                </div>
+              </div>
             ) : (
-              renderTextPreview(true)
+              <div className="min-h-0 flex-1 overflow-auto p-1">
+                {isEditing ? (
+                  <textarea
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    spellCheck={false}
+                    aria-label="File editor"
+                    className="h-full w-full resize-none rounded-lg border border-input bg-muted/30 p-4 font-mono text-xs leading-relaxed outline-none focus:border-ring"
+                  />
+                ) : (
+                  renderTextPreview(true)
+                )}
+              </div>
             )}
           </div>
         </FullscreenDialog>
