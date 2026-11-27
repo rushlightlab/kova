@@ -3,12 +3,12 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Database, Eye, HardDrive, Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PROVIDER_PRESETS } from "@kova/shared";
+import { ProviderBadge } from "@/components/provider-logo";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
 import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
 import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -133,7 +133,7 @@ export function SearchPanel() {
         id: "provider",
         accessorKey: "provider",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Provider" />,
-        cell: ({ row }) => <Badge variant="concrete">{row.original.provider}</Badge>,
+        cell: ({ row }) => <ProviderBadge provider={row.original.provider} />,
       },
       {
         id: "indexedCount",

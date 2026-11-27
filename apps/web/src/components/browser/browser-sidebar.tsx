@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { bucketNameSchema, PROVIDER_PRESETS } from "@kova/shared";
+import { ProviderLogo } from "@/components/provider-logo";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -149,7 +150,7 @@ export function BrowserSidebar({
                       className="h-full w-full rounded object-cover"
                     />
                   ) : (
-                    activeConnection.iconValue || activeConnection.name.slice(0, 2).toUpperCase()
+                    <ProviderLogo provider={activeConnection.provider} className="h-4 w-4" />
                   )
                 ) : (
                   <HardDrive strokeWidth={1.5} className="h-3.5 w-3.5" />
@@ -195,10 +196,11 @@ export function BrowserSidebar({
                   >
                     <Check
                       className={cn(
-                        "h-3.5 w-3.5",
+                        "h-3.5 w-3.5 shrink-0",
                         activeConnection?.id === conn.id ? "opacity-100 text-primary" : "opacity-0",
                       )}
                     />
+                    <ProviderLogo provider={conn.provider} className="h-3.5 w-3.5" />
                     <span className="truncate font-mono text-xs">{conn.name}</span>
                   </CommandItem>
                 ))}

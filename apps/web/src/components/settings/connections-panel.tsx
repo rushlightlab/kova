@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { PROVIDER_KINDS, PROVIDER_PRESETS, type ProviderKind } from "@kova/shared";
+import { ProviderBadge, ProviderLogo } from "@/components/provider-logo";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
 import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
@@ -147,7 +148,7 @@ export function ConnectionsPanel({
                     className="h-full w-full rounded-lg object-cover"
                   />
                 ) : (
-                  conn.iconValue || conn.name.slice(0, 2).toUpperCase()
+                  <ProviderLogo provider={conn.provider} className="h-4 w-4" />
                 )}
               </div>
               <div className="min-w-0">
@@ -166,11 +167,7 @@ export function ConnectionsPanel({
         id: "provider",
         accessorKey: "provider",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Provider" />,
-        cell: ({ row }) => (
-          <Badge variant="concrete">
-            {PROVIDER_PRESETS[row.original.provider]?.label ?? row.original.provider}
-          </Badge>
-        ),
+        cell: ({ row }) => <ProviderBadge provider={row.original.provider} />,
       },
       {
         id: "region",
@@ -557,13 +554,14 @@ function ConnectionFormDialog({
                     key={kind}
                     type="button"
                     onClick={() => selectProvider(kind)}
-                    className={`rounded-md border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                    className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
                       provider === kind
                         ? "border-primary bg-accent text-foreground"
                         : "border-input bg-background text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    {PROVIDER_PRESETS[kind].label}
+                    <ProviderLogo provider={kind} className="h-3.5 w-3.5" />
+                    <span className="truncate">{PROVIDER_PRESETS[kind].label}</span>
                   </button>
                 ))}
               </div>

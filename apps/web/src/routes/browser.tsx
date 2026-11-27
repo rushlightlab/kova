@@ -17,13 +17,7 @@ import {
   ChevronRight,
   Download,
   Eye,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileText,
   FileUp,
-  Film,
   Folder,
   FolderPlus,
   FolderUp,
@@ -40,6 +34,7 @@ import {
 import { toast } from "sonner";
 import { BrowserSidebar } from "@/components/browser/browser-sidebar";
 import { CommandPalette } from "@/components/browser/command-palette";
+import { FileTypeIcon } from "@/components/browser/file-icon";
 import { ObjectInspector } from "@/components/browser/object-inspector";
 import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
@@ -133,34 +128,6 @@ function matchesCategory(key: string, filter: FileCategoryFilter): boolean {
   }
 
   return true;
-}
-
-function FileIcon({ filename }: { filename: string }) {
-  const ext = extOf(filename);
-
-  if (["png", "jpg", "jpeg", "webp", "avif", "gif", "svg"].includes(ext)) {
-    return <FileImage strokeWidth={1.5} className="h-4 w-4 text-primary" />;
-  }
-
-  if (["mp4", "webm", "mov", "mp3", "wav"].includes(ext)) {
-    return <Film strokeWidth={1.5} className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
-  }
-
-  if (["zip", "tar", "gz", "zst"].includes(ext)) {
-    return <FileArchive strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
-  }
-
-  if (["ts", "tsx", "js", "json", "yaml", "yml", "sql", "py", "go", "rs"].includes(ext)) {
-    return (
-      <FileCode2 strokeWidth={1.5} className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-    );
-  }
-
-  if (["pdf", "md", "txt", "csv"].includes(ext)) {
-    return <FileText strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
-  }
-
-  return <File strokeWidth={1.5} className="h-4 w-4 text-muted-foreground" />;
 }
 
 export function BrowserPage() {
@@ -1552,7 +1519,7 @@ export function BrowserPage() {
                               onClick={() => setInspectedKey(item.key)}
                               className="flex min-w-0 flex-1 items-center gap-2 text-left font-mono text-xs hover:text-primary"
                             >
-                              <FileIcon filename={item.name} />
+                              <FileTypeIcon filename={item.name} size="sm" />
                               <span className="truncate">{item.name}</span>
                               {sharedKeysInBucket.has(item.key) && (
                                 <Badge variant="signal" className="shrink-0">
@@ -1603,9 +1570,9 @@ export function BrowserPage() {
                         className="flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-primary/60 hover:bg-muted/40"
                       >
                         {item.kind === "folder" ? (
-                          <Folder strokeWidth={1.5} className="h-5 w-5 text-primary" />
+                          <Folder strokeWidth={1.5} className="h-6 w-6 text-primary" />
                         ) : (
-                          <FileIcon filename={item.name} />
+                          <FileTypeIcon filename={item.name} size="md" />
                         )}
                         <div className="w-full truncate font-mono text-[11px] font-medium">
                           {item.name}
