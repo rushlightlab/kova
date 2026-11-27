@@ -5,6 +5,7 @@ import { KovaShell } from "@/components/kova-shell";
 import { ActivityPanel } from "@/components/settings/activity-panel";
 import { ConnectionsPanel } from "@/components/settings/connections-panel";
 import { ProfilePanel } from "@/components/settings/profile-panel";
+import { SearchPanel } from "@/components/settings/search-panel";
 import { SharesPanel } from "@/components/settings/shares-panel";
 import { UsersPanel } from "@/components/settings/users-panel";
 import { authApi } from "@/lib/api";
@@ -98,14 +99,7 @@ export function SettingsPage() {
           ) : tab === "activity" ? (
             <ActivityPanel user={user} />
           ) : (
-            <div className="rounded-xl border border-border bg-card p-6">
-              <h2 className="font-display text-base font-bold">Search &amp; previews</h2>
-              <p className="mt-1 font-mono text-xs text-muted-foreground">
-                Client-side inline previews auto-load text/code up to 2 MB (with 256 KB HTTP Range
-                peeks for larger files) and SQLite FTS5 trigram search can be triggered per bucket
-                from the browser toolbar.
-              </p>
-            </div>
+            <SearchPanel />
           )}
         </div>
       </div>

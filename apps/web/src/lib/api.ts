@@ -609,6 +609,25 @@ export const bookmarksApi = {
   remove: (id: string) => apiFetch<{ ok: boolean }>(`/api/bookmarks/${id}`, { method: "DELETE" }),
 };
 
+export interface BucketIndexSummaryDto {
+  connectionId: string;
+  connectionName: string;
+  provider: string;
+  bucket: string;
+  indexedCount: number;
+  totalSize: number;
+  lastIndexedAt: number | null;
+}
+
+export interface SearchIndexListParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  provider?: string;
+}
+
 export const searchApi = {
   query: (params: { q: string; connectionId?: string; bucket?: string; limit?: number }) => {
     const qs = new URLSearchParams({ q: params.q });
@@ -621,6 +640,33 @@ export const searchApi = {
 
     return apiFetch<{ hits: SearchHitDto[] }>(`/api/search?${qs.toString()}`);
   },
+  listIndexes: (params?: SearchIndexListParams) => {
+    const qs = new URLSearchParams();
+
+    if (params?.page) qs.set("page", String(params.page));
+
+    if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+
+    if (params?.q) qs.set("q", params.q);
+
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
+
+    if (params?.sortDir) qs.set("sortDir", params.sortDir);
+
+    if (params?.provider) qs.set("provider", params.provider);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+    return apiFetch<{
+      indexes: BucketIndexSummaryDto[];
+      summary: { totalBuckets: number; totalObjects: number; totalSize: number };
+      pagination: TablePaginationDto;
+    }>(`/api/search/indexes${suffix}`);
+  },
+  clearIndex: (connectionId: string, bucket: string) =>
+    apiFetch<{ ok: boolean; cleared: number }>(
+      `/api/search/indexes/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}`,
+      { method: "DELETE" },
+    ),
 };
 
 export interface UserListParams {

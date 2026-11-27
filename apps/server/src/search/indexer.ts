@@ -245,3 +245,61 @@ export async function reindexBucketObjects(
     durationMs: Date.now() - started,
   };
 }
+
+export interface BucketIndexSummary {
+  connectionId: string;
+  connectionName: string;
+  provider: string;
+  bucket: string;
+  indexedCount: number;
+  totalSize: number;
+  lastIndexedAt: number | null;
+}
+
+export async function listBucketIndexSummaries(db: KovaDb): Promise<BucketIndexSummary[]> {
+  const rows = await db.all<{
+    connection_id: string;
+    connection_name: string | null;
+    provider: string | null;
+    bucket: string;
+    indexed_count: number;
+    total_size: number | null;
+    last_indexed_at: number | null;
+  }>(
+    sql`SELECT
+          oi.connection_id,
+          c.name AS connection_name,
+          c.provider AS provider,
+          oi.bucket,
+          COUNT(*) AS indexed_count,
+          COALESCE(SUM(oi.size), 0) AS total_size,
+          MAX(oi.indexed_at) AS last_indexed_at
+        FROM object_index oi
+        LEFT JOIN connections c ON c.id = oi.connection_id
+        GROUP BY oi.connection_id, oi.bucket
+        ORDER BY last_indexed_at DESC`,
+  );
+
+  return rows.map((r) => ({
+    connectionId: r.connection_id,
+    connectionName: r.connection_name ?? r.connection_id,
+    provider: r.provider ?? "custom",
+    bucket: r.bucket,
+    indexedCount: Number(r.indexed_count ?? 0),
+    totalSize: Number(r.total_size ?? 0),
+    lastIndexedAt: r.last_indexed_at ? Number(r.last_indexed_at) : null,
+  }));
+}
+
+export async function clearBucketIndex(
+  db: KovaDb,
+  connectionId: string,
+  bucket: string,
+): Promise<number> {
+  const before = await getBucketIndexStatus(db, connectionId, bucket);
+  await db
+    .delete(objectIndex)
+    .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
+
+  return before.indexedCount;
+}

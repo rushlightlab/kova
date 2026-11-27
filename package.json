@@ -19,6 +19,7 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "db:generate": "bun run --filter '@kova/server' db:generate",
+    "db:studio": "bun run --filter '@kova/server' db:studio",
     "cli:reencrypt": "bun run --filter '@kova/server' cli:reencrypt"
   },
   "devDependencies": {
