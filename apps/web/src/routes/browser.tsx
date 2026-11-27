@@ -723,6 +723,41 @@ export function BrowserPage() {
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
+  const handleAfterDelete = async (deletedKeys: string[], deletedPrefixes: string[]) => {
+    if (!activeConnection || !activeBucket) return;
+
+    const deletedKeySet = new Set(deletedKeys);
+    const deletedPrefixSet = new Set(deletedPrefixes);
+
+    if (
+      inspectedKey &&
+      (deletedKeySet.has(inspectedKey) || deletedPrefixes.some((p) => inspectedKey.startsWith(p)))
+    ) {
+      setInspectedKey(null);
+    }
+
+    const data = objectsQuery.data;
+
+    const remainingFiles = data ? data.objects.filter((o) => !deletedKeySet.has(o.key)).length : 0;
+
+    const remainingFolders = data
+      ? data.prefixes.filter((p) => !deletedPrefixSet.has(p)).length
+      : 0;
+
+    if (prefix && data && !data.isTruncated && remainingFiles === 0 && remainingFolders === 0) {
+      const trimmed = prefix.replace(/\/$/, "");
+      const idx = trimmed.lastIndexOf("/");
+      const parentPrefix = idx === -1 ? "" : trimmed.slice(0, idx + 1);
+
+      setPrefix(parentPrefix);
+      setSelectedKeys(new Set());
+    }
+
+    await queryClient.invalidateQueries({
+      queryKey: ["objects", activeConnection.id, activeBucket],
+    });
+  };
+
   const handleDeleteSelected = async () => {
     if (!activeConnection || !activeBucket || selectedKeys.size === 0) return;
     const keys: string[] = [];
@@ -743,9 +778,7 @@ export function BrowserPage() {
 
       toast.success(`Deleted ${res.deleted} item(s)`);
       setSelectedKeys(new Set());
-      await queryClient.invalidateQueries({
-        queryKey: ["objects", activeConnection.id, activeBucket, prefix],
-      });
+      await handleAfterDelete(keys, prefixes);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Delete failed");
     }
@@ -1674,10 +1707,9 @@ export function BrowserPage() {
                 onClose={() => setInspectedKey(null)}
                 onDownload={(k) => void handleDownloadFile(k)}
                 onDeleted={() => {
+                  const deletedKey = inspectedKey;
                   setInspectedKey(null);
-                  void queryClient.invalidateQueries({
-                    queryKey: ["objects", activeConnection.id, activeBucket, prefix],
-                  });
+                  void handleAfterDelete([deletedKey], []);
                 }}
                 onRenamed={(newKey) => {
                   setInspectedKey(newKey);
@@ -1706,10 +1738,9 @@ export function BrowserPage() {
               onClose={() => setInspectedKey(null)}
               onDownload={(k) => void handleDownloadFile(k)}
               onDeleted={() => {
+                const deletedKey = inspectedKey;
                 setInspectedKey(null);
-                void queryClient.invalidateQueries({
-                  queryKey: ["objects", activeConnection.id, activeBucket, prefix],
-                });
+                void handleAfterDelete([deletedKey], []);
               }}
               onRenamed={(newKey) => {
                 setInspectedKey(newKey);
