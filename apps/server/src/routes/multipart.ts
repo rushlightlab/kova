@@ -8,6 +8,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
+import { isSafeObjectKey } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { hasScopePermission } from "../auth/rbac-check";
@@ -91,6 +92,10 @@ export function createMultipartRoutes(deps: {
 
     const { connectionId, bucket, key, contentType } = parsed.data;
 
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
@@ -138,6 +143,10 @@ export function createMultipartRoutes(deps: {
 
     const { connectionId, bucket, key, uploadId, partNumber } = parsed.data;
 
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
@@ -181,6 +190,10 @@ export function createMultipartRoutes(deps: {
     }
 
     const { connectionId, bucket, key, uploadId, parts, size } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
@@ -271,6 +284,10 @@ export function createMultipartRoutes(deps: {
     }
 
     const { connectionId, bucket, key, uploadId } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,

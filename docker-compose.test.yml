@@ -7,9 +7,9 @@ services:
       RUSTFS_ACCESS_KEY: kovaadmin
       RUSTFS_SECRET_KEY: kovaadminpassword
     ports:
-      - "19100:9000"
+      - "127.0.0.1:19100:9000"
 
   garage:
     image: dxflrs/garage:v1.0.1
     ports:
-      - "13900:3900"
+      - "127.0.0.1:13900:3900"

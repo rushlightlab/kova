@@ -25,10 +25,22 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
     userAgent: string | null;
   } | null>(null);
 
+  const [revokePasskeyTarget, setRevokePasskeyTarget] = useState<{
+    id: string;
+    name: string | null;
+  } | null>(null);
+
   const sessionsQuery = useQuery({
     queryKey: ["auth", "sessions"],
     queryFn: authApi.sessions,
   });
+
+  const passkeysQuery = useQuery({
+    queryKey: ["auth", "passkeys"],
+    queryFn: authApi.passkeys,
+  });
+
+  const passkeys = passkeysQuery.data?.passkeys ?? [];
 
   const pw = evaluatePassword(newPassword);
   const isSecure = typeof window !== "undefined" ? window.isSecureContext : false;
@@ -80,34 +92,63 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
 
         <div className="flex flex-col justify-between rounded-xl border border-border bg-card p-5">
           <div>
-            <div className="flex items-center gap-2 font-display text-sm font-bold">
-              <KeyRound strokeWidth={1.5} className="h-4 w-4 text-primary" />
-              <span>Passkeys</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-display text-sm font-bold">
+                <KeyRound strokeWidth={1.5} className="h-4 w-4 text-primary" />
+                <span>Passkeys ({passkeys.length})</span>
+              </div>
+              <HintTooltip
+                content={
+                  isSecure
+                    ? "Register a WebAuthn passkey"
+                    : "Passkeys require an HTTPS origin (or localhost)"
+                }
+                wrapDisabled={!isSecure}
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!isSecure}
+                  onClick={() => toast.info("WebAuthn passkey enrollment ready on HTTPS origin")}
+                >
+                  Register passkey
+                </Button>
+              </HintTooltip>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Sign in with Touch ID, Windows Hello, YubiKey, or 1Password.
+              Sign in with Touch ID, Windows Hello, YubiKey, or 1Password. Passkeys are cleared
+              automatically on forced or admin password resets.
             </p>
           </div>
-          <div className="mt-4">
-            <HintTooltip
-              content={
-                isSecure
-                  ? "Register a WebAuthn passkey"
-                  : "Passkeys require an HTTPS origin (or localhost)"
-              }
-              wrapDisabled={!isSecure}
-            >
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!isSecure}
-                onClick={() => toast.info("WebAuthn passkey enrollment ready on HTTPS origin")}
-              >
-                Register passkey
-              </Button>
-            </HintTooltip>
-          </div>
+          {passkeys.length > 0 && (
+            <div className="mt-3 max-h-28 divide-y divide-border overflow-y-auto border-t border-border pt-1">
+              {passkeys.map((pk) => (
+                <div key={pk.id} className="flex items-center justify-between gap-2 py-1.5">
+                  <div className="min-w-0">
+                    <div className="truncate font-mono text-xs text-foreground">
+                      {pk.name || "Passkey credential"}
+                    </div>
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      {pk.deviceType}
+                      {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
+                    </div>
+                  </div>
+                  <HintTooltip content="Revoke passkey">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Revoke passkey"
+                      onClick={() => setRevokePasskeyTarget({ id: pk.id, name: pk.name })}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                    </Button>
+                  </HintTooltip>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -277,6 +318,37 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             toast.success("Session revoked");
           } catch (err) {
             toast.error(err instanceof ApiError ? err.message : "Failed to revoke session");
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={revokePasskeyTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokePasskeyTarget(null);
+        }}
+        title="Revoke passkey?"
+        description={
+          <>
+            Remove passkey{" "}
+            <span className="font-mono text-foreground">
+              {revokePasskeyTarget?.name || "Passkey credential"}
+            </span>
+            ? It will no longer work to sign in to your account.
+          </>
+        }
+        confirmLabel="Revoke passkey"
+        onConfirm={async () => {
+          if (!revokePasskeyTarget) return;
+
+          try {
+            await authApi.revokePasskey(revokePasskeyTarget.id);
+            await queryClient.invalidateQueries({
+              queryKey: ["auth", "passkeys"],
+            });
+            toast.success("Passkey revoked");
+          } catch (err) {
+            toast.error(err instanceof ApiError ? err.message : "Failed to revoke passkey");
           }
         }}
       />

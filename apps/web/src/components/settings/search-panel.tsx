@@ -195,11 +195,19 @@ export function SearchPanel() {
                 )}
                 <span>Reindex</span>
               </Button>
-              <HintTooltip content="Clear bucket index">
+              <HintTooltip
+                content={
+                  item.canManage === false
+                    ? "Requires bucket management permission"
+                    : "Clear bucket index"
+                }
+                wrapDisabled={item.canManage === false}
+              >
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  disabled={item.canManage === false}
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive disabled:opacity-40"
                   aria-label="Clear bucket index"
                   onClick={() => setClearTarget(item)}
                 >

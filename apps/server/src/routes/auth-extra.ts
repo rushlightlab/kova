@@ -3,14 +3,22 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { changePasswordSchema, setupAdminSchema } from "@kova/shared";
 import type { KovaDb } from "../db/client";
-import { session as sessionTable, user as userTable } from "../db/schema";
+import {
+  appSettings,
+  passkey as passkeyTable,
+  session as sessionTable,
+  user as userTable,
+} from "../db/schema";
 import { isOidcEnabled, type KovaEnv } from "../env";
 import { getUserCount } from "../auth/bootstrap";
 import type { KovaAuth } from "../auth/index";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 
+const SETUP_SENTINEL_KEY = "instance.initialized";
+
 export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) {
   const app = new Hono<{ Variables: AppVariables }>();
+  let setupInFlight = false;
 
   // First-run setup check: true only when zero users exist
   app.get("/setup-status", async (c) => {
@@ -35,79 +43,128 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
     });
   });
 
-  // First-run single-Admin bootstrap
+  // First-run single-Admin bootstrap (serialized & DB-sentinel guarded against races)
   app.post("/setup", async (c) => {
-    const total = await getUserCount(db);
-
-    if (total > 0) {
+    if (setupInFlight) {
       return c.json(
         {
-          error: "Instance is already initialized. Please sign in.",
+          error: "Instance initialization is already in progress.",
           code: "ALREADY_INITIALIZED",
         },
         409,
       );
     }
 
-    const body = await c.req.json().catch(() => null);
-    const parsed = setupAdminSchema.safeParse(body);
+    setupInFlight = true;
 
-    if (!parsed.success) {
-      return c.json(
-        {
-          error: "Validation failed",
-          code: "VALIDATION_ERROR",
-          issues: parsed.error.issues,
-        },
-        400,
-      );
-    }
+    try {
+      const total = await getUserCount(db);
 
-    const signUpResponse = await auth.api.signUpEmail({
-      body: {
-        name: parsed.data.name,
-        email: parsed.data.email,
-        password: parsed.data.password,
-      },
-      asResponse: true,
-    });
-
-    if (!signUpResponse.ok) {
-      let message = "Failed to create Admin account";
-
-      try {
-        const errParsed = z
-          .object({
-            message: z.string().optional(),
-            error: z.string().optional(),
-          })
-          .safeParse(await signUpResponse.json());
-
-        if (errParsed.success) {
-          message = errParsed.data.message ?? errParsed.data.error ?? message;
-        }
-      } catch {
-        // Fallback to default message
+      if (total > 0) {
+        return c.json(
+          {
+            error: "Instance is already initialized. Please sign in.",
+            code: "ALREADY_INITIALIZED",
+          },
+          409,
+        );
       }
 
-      return c.json({ error: message, code: "SETUP_FAILED" }, 400);
-    }
+      const body = await c.req.json().catch(() => null);
+      const parsed = setupAdminSchema.safeParse(body);
 
-    const payloadParsed = z
-      .object({
-        user: z
-          .object({
-            id: z.string(),
-            email: z.string(),
-            name: z.string(),
-          })
-          .optional(),
-      })
-      .safeParse(await signUpResponse.json());
+      if (!parsed.success) {
+        return c.json(
+          {
+            error: "Validation failed",
+            code: "VALIDATION_ERROR",
+            issues: parsed.error.issues,
+          },
+          400,
+        );
+      }
 
-    const payload = payloadParsed.success ? payloadParsed.data : {};
+      const now = Date.now();
 
-    if (payload.user?.id) {
+      const claimed = await db
+        .insert(appSettings)
+        .values({
+          key: SETUP_SENTINEL_KEY,
+          valueJson: JSON.stringify({ startedAt: now }),
+          updatedBy: null,
+          updatedAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ key: appSettings.key });
+
+      if (claimed.length === 0) {
+        return c.json(
+          {
+            error: "Instance is already initialized. Please sign in.",
+            code: "ALREADY_INITIALIZED",
+          },
+          409,
+        );
+      }
+
+      let signUpResponse: Response;
+
+      try {
+        signUpResponse = await auth.api.signUpEmail({
+          body: {
+            name: parsed.data.name,
+            email: parsed.data.email,
+            password: parsed.data.password,
+          },
+          asResponse: true,
+        });
+      } catch (err) {
+        await db.delete(appSettings).where(eq(appSettings.key, SETUP_SENTINEL_KEY));
+        throw err;
+      }
+
+      if (!signUpResponse.ok) {
+        await db.delete(appSettings).where(eq(appSettings.key, SETUP_SENTINEL_KEY));
+        let message = "Failed to create Admin account";
+
+        try {
+          const errParsed = z
+            .object({
+              message: z.string().optional(),
+              error: z.string().optional(),
+            })
+            .safeParse(await signUpResponse.json());
+
+          if (errParsed.success) {
+            message = errParsed.data.message ?? errParsed.data.error ?? message;
+          }
+        } catch {
+          // Fallback to default message
+        }
+
+        return c.json({ error: message, code: "SETUP_FAILED" }, 400);
+      }
+
+      const payloadParsed = z
+        .object({
+          user: z
+            .object({
+              id: z.string(),
+              email: z.string(),
+              name: z.string(),
+            })
+            .optional(),
+        })
+        .safeParse(await signUpResponse.json());
+
+      const payload = payloadParsed.success ? payloadParsed.data : {};
+
+      if (!payload.user?.id) {
+        await db.delete(appSettings).where(eq(appSettings.key, SETUP_SENTINEL_KEY));
+
+        return c.json({ error: "Failed to create Admin account", code: "SETUP_FAILED" }, 500);
+      }
+
       await db
         .update(userTable)
         .set({
@@ -117,21 +174,32 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
           updatedAt: new Date(),
         })
         .where(eq(userTable.id, payload.user.id));
+
+      await db
+        .update(appSettings)
+        .set({
+          valueJson: JSON.stringify({ adminId: payload.user.id, completedAt: Date.now() }),
+          updatedBy: payload.user.id,
+          updatedAt: Date.now(),
+        })
+        .where(eq(appSettings.key, SETUP_SENTINEL_KEY));
+
+      // Forward Better Auth's Set-Cookie header so the new Admin is signed in immediately
+      const setCookie = signUpResponse.headers.get("set-cookie");
+
+      if (setCookie) {
+        c.header("Set-Cookie", setCookie);
+      }
+
+      return c.json(
+        {
+          user: { ...payload.user, role: "admin", mustChangePassword: false },
+        },
+        201,
+      );
+    } finally {
+      setupInFlight = false;
     }
-
-    // Forward Better Auth's Set-Cookie header so the new Admin is signed in immediately
-    const setCookie = signUpResponse.headers.get("set-cookie");
-
-    if (setCookie) {
-      c.header("Set-Cookie", setCookie);
-    }
-
-    return c.json(
-      {
-        user: payload.user ? { ...payload.user, role: "admin", mustChangePassword: false } : null,
-      },
-      201,
-    );
   });
 
   // Authenticated self-service & forced password change
@@ -173,7 +241,41 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
         .where(eq(userTable.id, currentUser.id));
     }
 
+    // Revoke enrolled passkeys on forced temporary-password change (or when explicitly requested)
+    if (currentUser.mustChangePassword || parsed.data.revokePasskeys) {
+      await db.delete(passkeyTable).where(eq(passkeyTable.userId, currentUser.id));
+    }
+
     return c.json({ ok: true, mustChangePassword: false });
+  });
+
+  // List current user's registered passkeys
+  app.get("/passkeys", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+
+    const rows = await db
+      .select({
+        id: passkeyTable.id,
+        name: passkeyTable.name,
+        deviceType: passkeyTable.deviceType,
+        createdAt: passkeyTable.createdAt,
+      })
+      .from(passkeyTable)
+      .where(eq(passkeyTable.userId, currentUser.id));
+
+    return c.json({ passkeys: rows });
+  });
+
+  // Remove a registered passkey owned by the current user
+  app.delete("/passkeys/:passkeyId", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const passkeyId = c.req.param("passkeyId");
+
+    await db
+      .delete(passkeyTable)
+      .where(and(eq(passkeyTable.id, passkeyId), eq(passkeyTable.userId, currentUser.id)));
+
+    return c.json({ ok: true });
   });
 
   // List current user's active sessions

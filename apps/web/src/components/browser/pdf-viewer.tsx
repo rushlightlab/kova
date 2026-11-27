@@ -27,6 +27,24 @@ export interface PdfViewerProps {
   onExpand?: () => void;
 }
 
+function isSameOriginUrl(rawUrl: string): boolean {
+  if (rawUrl.startsWith("/")) return true;
+
+  try {
+    return new URL(rawUrl, window.location.origin).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function buildDownloadUrl(rawUrl: string): string {
+  if (!rawUrl.startsWith("/api/objects/proxy")) return rawUrl;
+
+  return rawUrl.includes("download=")
+    ? rawUrl
+    : `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}download=1`;
+}
+
 export default function PdfViewer({ url, filename, fullscreen = false, onExpand }: PdfViewerProps) {
   const [docState, setDocState] = useState<{
     url: string | null;
@@ -109,6 +127,30 @@ export default function PdfViewer({ url, filename, fullscreen = false, onExpand 
   }, [fullscreen, scrollMode, numPages, setPageNum]);
 
   if (fallbackIframe) {
+    if (isSameOriginUrl(url)) {
+      const downloadUrl = buildDownloadUrl(url);
+
+      return (
+        <div className="flex h-56 flex-col items-center justify-center gap-3 rounded-lg border border-border bg-muted/40 p-5 text-center">
+          <div className="font-display text-xs font-bold text-foreground">
+            Inline PDF preview unavailable
+          </div>
+          <p className="max-w-xs font-mono text-[10.5px] text-muted-foreground">
+            This file could not be parsed as a valid PDF by PDF.js. Download it directly to inspect
+            it safely outside Kova.
+          </p>
+          <a
+            href={downloadUrl}
+            download={filename}
+            className="inline-flex items-center gap-1.5 rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground hover:border-primary hover:text-primary"
+          >
+            <span>Download file</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        </div>
+      );
+    }
+
     return (
       <div className="flex h-full flex-col gap-2">
         <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">

@@ -173,6 +173,9 @@ export const shareLinks = sqliteTable(
       .references(() => connections.id, { onDelete: "cascade" }),
     bucket: text("bucket").notNull(),
     prefix: text("prefix").notNull().default(""),
+    targetKind: text("target_kind", { enum: ["object", "folder"] })
+      .notNull()
+      .default("folder"),
     mode: text("mode", { enum: ["download", "upload", "both"] })
       .notNull()
       .default("download"),

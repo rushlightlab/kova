@@ -31,6 +31,37 @@ const REDACTED_KEYS = new Set([
   "x-amz-security-token",
 ]);
 
+const SAFE_METADATA_KEYS = new Set([
+  "token_id",
+  "password_protected",
+  "must_change_password",
+  "webhook_configured",
+]);
+
+const SECRET_KEY_SUBSTRINGS = [
+  "secret",
+  "password",
+  "token",
+  "authorization",
+  "signature",
+  "credential",
+  "privatekey",
+  "apikey",
+  "cookie",
+];
+
+function isSensitiveKey(rawKey: string): boolean {
+  const lower = rawKey.toLowerCase();
+
+  if (SAFE_METADATA_KEYS.has(lower)) return false;
+
+  if (REDACTED_KEYS.has(lower)) return true;
+
+  const compact = lower.replace(/[_-]/g, "");
+
+  return SECRET_KEY_SUBSTRINGS.some((sub) => compact.includes(sub));
+}
+
 function isMetadataRecord(val: AuditMetadataValue): val is AuditMetadata {
   return val !== null && val !== undefined && !Array.isArray(val) && Object(val) === val;
 }
@@ -50,7 +81,7 @@ export function redactMetadata(value: AuditMetadataValue): AuditMetadataValue {
     const out: AuditMetadata = {};
 
     for (const [k, v] of Object.entries(value)) {
-      if (REDACTED_KEYS.has(k.toLowerCase())) {
+      if (isSensitiveKey(k)) {
         out[k] = "[redacted]";
       } else {
         out[k] = redactMetadata(v);

@@ -481,41 +481,17 @@ export function ObjectPreview({
     );
   }
 
-  // Images (SVG strictly via <img> to prevent XSS)
+  // Images (SVG rendered strictly via <img> or object URL from safe bytes to prevent script execution)
   if (kind === "image") {
     return (
-      <>
-        <div className="group relative flex items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40 p-2">
-          <img
-            src={previewUrl}
-            alt={objectKey}
-            onClick={() => setFullscreenOpen(true)}
-            className="max-h-72 max-w-full cursor-zoom-in rounded object-contain"
-          />
-          <HintTooltip content="View fullscreen">
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-xs"
-              onClick={() => setFullscreenOpen(true)}
-              aria-label="View fullscreen"
-              className="absolute top-2 right-2 opacity-80 hover:opacity-100"
-            >
-              <Maximize2 className="h-3 w-3" />
-            </Button>
-          </HintTooltip>
-        </div>
-
-        <FullscreenDialog open={fullscreenOpen} onOpenChange={setFullscreenOpen} title={modalTitle}>
-          <div className="flex h-full items-center justify-center overflow-auto bg-muted/30 p-4">
-            <img
-              src={previewUrl}
-              alt={objectKey}
-              className="max-h-full max-w-full rounded object-contain"
-            />
-          </div>
-        </FullscreenDialog>
-      </>
+      <ImageObjectPreview
+        previewUrl={previewUrl}
+        ext={ext}
+        objectKey={objectKey}
+        modalTitle={modalTitle}
+        fullscreenOpen={fullscreenOpen}
+        onFullscreenChange={setFullscreenOpen}
+      />
     );
   }
 
@@ -1110,6 +1086,106 @@ export function ObjectPreview({
         </Button>
       )}
     </div>
+  );
+}
+
+function ImageObjectPreview({
+  previewUrl,
+  ext,
+  objectKey,
+  modalTitle,
+  fullscreenOpen,
+  onFullscreenChange,
+}: {
+  previewUrl: string;
+  ext: string;
+  objectKey: string;
+  modalTitle: string;
+  fullscreenOpen: boolean;
+  onFullscreenChange: (open: boolean) => void;
+}) {
+  const needsProxySvgBlob = ext === "svg" && previewUrl.startsWith("/");
+
+  const [svgState, setSvgState] = useState<{ src: string; blobUrl: string | null }>({
+    src: "",
+    blobUrl: null,
+  });
+
+  useEffect(() => {
+    if (!needsProxySvgBlob) return;
+    let cancelled = false;
+    let createdUrl: string | null = null;
+
+    fetch(previewUrl, { credentials: "include" })
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((buf) => {
+        if (cancelled) return;
+        const blob = new Blob([buf], { type: "image/svg+xml" });
+        createdUrl = URL.createObjectURL(blob);
+        setSvgState({ src: previewUrl, blobUrl: createdUrl });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSvgState({ src: previewUrl, blobUrl: null });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [previewUrl, needsProxySvgBlob]);
+
+  const effectiveUrl = needsProxySvgBlob
+    ? svgState.src === previewUrl
+      ? svgState.blobUrl
+      : null
+    : previewUrl;
+
+  if (!effectiveUrl) {
+    return (
+      <div className="flex h-44 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+        Loading image...
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="group relative flex items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40 p-2">
+        <img
+          src={effectiveUrl}
+          alt={objectKey}
+          onClick={() => onFullscreenChange(true)}
+          className="max-h-72 max-w-full cursor-zoom-in rounded object-contain"
+        />
+        <HintTooltip content="View fullscreen">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-xs"
+            onClick={() => onFullscreenChange(true)}
+            aria-label="View fullscreen"
+            className="absolute top-2 right-2 opacity-80 hover:opacity-100"
+          >
+            <Maximize2 className="h-3 w-3" />
+          </Button>
+        </HintTooltip>
+      </div>
+
+      <FullscreenDialog open={fullscreenOpen} onOpenChange={onFullscreenChange} title={modalTitle}>
+        <div className="flex h-full items-center justify-center overflow-auto bg-muted/30 p-4">
+          <img
+            src={effectiveUrl}
+            alt={objectKey}
+            className="max-h-full max-w-full rounded object-contain"
+          />
+        </div>
+      </FullscreenDialog>
+    </>
   );
 }
 

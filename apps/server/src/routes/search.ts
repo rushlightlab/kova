@@ -104,7 +104,7 @@ export function createSearchRoutes(db: KovaDb) {
     const tq = parseTableQuery((k) => c.req.query(k), 10);
     const providerFilter = parseCsvFilter(c.req.query("provider"));
 
-    let rows = await listBucketIndexSummaries(db);
+    let rows = (await listBucketIndexSummaries(db)).map((r) => ({ ...r, canManage: true }));
 
     if (currentUser.role !== "admin") {
       const rules = await db
@@ -124,15 +124,26 @@ export function createSearchRoutes(db: KovaDb) {
         };
       });
 
-      rows = rows.filter((row) =>
-        parsedRules.some((rule) =>
-          ruleMatchesScope(rule, {
-            connectionId: row.connectionId,
-            bucket: row.bucket,
-            permission: "objects:read",
-          }),
-        ),
-      );
+      rows = rows
+        .filter((row) =>
+          parsedRules.some((rule) =>
+            ruleMatchesScope(rule, {
+              connectionId: row.connectionId,
+              bucket: row.bucket,
+              permission: "objects:read",
+            }),
+          ),
+        )
+        .map((row) => ({
+          ...row,
+          canManage: parsedRules.some((rule) =>
+            ruleMatchesScope(rule, {
+              connectionId: row.connectionId,
+              bucket: row.bucket,
+              permission: "buckets:manage",
+            }),
+          ),
+        }));
     }
 
     const totalBuckets = rows.length;
@@ -183,17 +194,19 @@ export function createSearchRoutes(db: KovaDb) {
     });
   });
 
-  // Clear FTS5 index entries for a bucket
+  // Clear FTS5 index entries for a bucket (Admin or buckets:manage only — never Viewer)
   app.delete("/indexes/:connectionId/:bucket", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const connectionId = c.req.param("connectionId");
     const bucket = c.req.param("bucket");
 
-    const allowed = await hasScopePermission(db, currentUser, {
-      connectionId,
-      bucket,
-      permission: "objects:read",
-    });
+    const allowed =
+      currentUser.role === "admin" ||
+      (await hasScopePermission(db, currentUser, {
+        connectionId,
+        bucket,
+        permission: "buckets:manage",
+      }));
 
     if (!allowed) {
       return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);

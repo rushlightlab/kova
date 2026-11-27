@@ -29,7 +29,10 @@ import { cn } from "@/lib/utils";
 
 const KNOWN_ACTIVITY_ACTIONS = [
   "object.upload",
+  "object.download",
   "object.edit",
+  "object.rename",
+  "object.move",
   "object.delete",
   "object.metadata",
   "object.folder_create",

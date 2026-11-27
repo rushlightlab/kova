@@ -318,10 +318,19 @@ function CreateShareDialog({
     setSaving(true);
 
     try {
+      const trimmedPrefix = prefix.trim();
+
+      const normalizedPrefix = trimmedPrefix
+        ? trimmedPrefix.endsWith("/")
+          ? trimmedPrefix
+          : `${trimmedPrefix}/`
+        : "";
+
       const res = await sharesApi.create({
         connectionId: connectionId || connections[0]!.id,
         bucket: bucket.trim(),
-        prefix: prefix.trim(),
+        prefix: normalizedPrefix,
+        targetKind: "folder",
         mode,
         password: password.trim() || null,
         expiresInHours: expiresHours ? Number(expiresHours) : null,

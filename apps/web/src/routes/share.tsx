@@ -14,6 +14,7 @@ import { formatBytes } from "@/lib/uploader";
 interface PublicShareResponse {
   locked: boolean;
   mode: "download" | "upload" | "both";
+  targetKind?: "object" | "folder";
   expiresAt?: number | null;
   subPath?: string;
   prefixes?: string[];
@@ -162,34 +163,38 @@ export function PublicSharePage() {
         ) : (
           <div className="w-full max-w-3xl overflow-hidden rounded-xl border border-input bg-background shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
-              <div className="flex items-center gap-1 font-mono text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSubPath("")}
-                  className="font-medium hover:text-primary"
-                >
-                  root
-                </button>
-                {subPath
-                  .split("/")
-                  .filter(Boolean)
-                  .map((seg, i, arr) => {
-                    const next = `${arr.slice(0, i + 1).join("/")}/`;
+              {data.targetKind === "object" ? (
+                <div className="font-mono text-xs text-muted-foreground">Shared file</div>
+              ) : (
+                <div className="flex items-center gap-1 font-mono text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setSubPath("")}
+                    className="font-medium hover:text-primary"
+                  >
+                    root
+                  </button>
+                  {subPath
+                    .split("/")
+                    .filter(Boolean)
+                    .map((seg, i, arr) => {
+                      const next = `${arr.slice(0, i + 1).join("/")}/`;
 
-                    return (
-                      <span key={next} className="flex items-center gap-1">
-                        <ChevronRight className="h-3 w-3 text-muted-foreground" />
-                        <button
-                          type="button"
-                          onClick={() => setSubPath(next)}
-                          className="text-muted-foreground hover:text-foreground"
-                        >
-                          {seg}
-                        </button>
-                      </span>
-                    );
-                  })}
-              </div>
+                      return (
+                        <span key={next} className="flex items-center gap-1">
+                          <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                          <button
+                            type="button"
+                            onClick={() => setSubPath(next)}
+                            className="text-muted-foreground hover:text-foreground"
+                          >
+                            {seg}
+                          </button>
+                        </span>
+                      );
+                    })}
+                </div>
+              )}
 
               {(data.mode === "upload" || data.mode === "both") && (
                 <>
@@ -256,7 +261,9 @@ export function PublicSharePage() {
 
               {(data.prefixes?.length ?? 0) === 0 && (data.objects?.length ?? 0) === 0 && (
                 <div className="p-8 text-center font-mono text-xs text-muted-foreground">
-                  This shared folder is empty.
+                  {data.mode === "upload"
+                    ? "Dropzone ready — click Upload files to send files into this shared folder."
+                    : "This shared folder is empty."}
                 </div>
               )}
             </div>

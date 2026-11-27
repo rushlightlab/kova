@@ -1,11 +1,8 @@
 import { and, desc, eq, gte, lt } from "drizzle-orm";
 import { Hono } from "hono";
-import {
-  auditPolicySchema,
-  ruleMatchesScope,
-  type AuditPolicy,
-  type ScopePermission,
-} from "@kova/shared";
+import { z } from "zod";
+import { auditPolicySchema, ruleMatchesScope, type ScopePermission } from "@kova/shared";
+import { getAuditPolicy } from "../audit/policy";
 import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAdmin, requireAuth, type AppVariables } from "../auth/middleware";
 import type { KovaDb } from "../db/client";
@@ -18,37 +15,20 @@ import {
   parseTableQuery,
 } from "../http/table-query";
 
-const DEFAULT_AUDIT_POLICY: AuditPolicy = {
-  retentionDays: 90,
-  trackDirectDownloads: false,
-  webhookUrl: null,
-};
+export { getAuditPolicy };
 
-export async function getAuditPolicy(db: KovaDb): Promise<AuditPolicy> {
-  const rows = await db.select().from(appSettings);
-  const map = new Map(rows.map((r) => [r.key, r.valueJson]));
-  const retentionRaw = map.get("activity.retention_days");
-  const trackRaw = map.get("activity.track_direct_downloads");
-  const webhookRaw = map.get("activity.webhook_url");
+/**
+ * Escapes CSV cells per RFC 4180 while neutralizing spreadsheet formula prefixes
+ * (`=`, `+`, `-`, `@`, tab, CR) and quoting bare CRs.
+ */
+export function csvEscape(v: string | number | null | undefined): string {
+  let s = v === null || v === undefined ? "" : String(v);
 
-  return {
-    retentionDays: retentionRaw
-      ? Number(JSON.parse(retentionRaw))
-      : DEFAULT_AUDIT_POLICY.retentionDays,
-    trackDirectDownloads: trackRaw
-      ? Boolean(JSON.parse(trackRaw))
-      : DEFAULT_AUDIT_POLICY.trackDirectDownloads,
-    // SAFETY: audit.webhookUrl is persisted as JSON-serialized string | null.
-    webhookUrl: webhookRaw
-      ? (JSON.parse(webhookRaw) as string | null)
-      : DEFAULT_AUDIT_POLICY.webhookUrl,
-  };
-}
+  if (/^[\t ]*[=+\-@]|^[\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
 
-function csvEscape(v: string | number | null | undefined): string {
-  const s = v === null || v === undefined ? "" : String(v);
-
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
     return `"${s.replace(/"/g, '""')}"`;
   }
 
@@ -181,10 +161,39 @@ export function createActivityRoutes(db: KovaDb) {
 
     const availableActions = Array.from(availableActionSet).sort();
 
+    const moveMetadataSchema = z.object({ dest_key: z.string().optional() }).passthrough();
+
+    const visible = filtered.map((row) => {
+      if (currentUser.role === "admin" || !row.connectionId) return row;
+
+      const mdParsed = moveMetadataSchema.safeParse(JSON.parse(row.metadata));
+      const destKey = mdParsed.success ? (mdParsed.data.dest_key ?? null) : null;
+
+      if (
+        mdParsed.success &&
+        destKey &&
+        !memberRules.some((r) =>
+          ruleMatchesScope(r, {
+            connectionId: row.connectionId!,
+            bucket: row.bucket,
+            key: destKey,
+            permission: "activity:read",
+          }),
+        )
+      ) {
+        return {
+          ...row,
+          metadata: JSON.stringify({ ...mdParsed.data, dest_key: "[outside your scope]" }),
+        };
+      }
+
+      return row;
+    });
+
     const dir = params.sortDir === "asc" ? 1 : -1;
 
     if (params.sortBy) {
-      filtered.sort((a, b) => {
+      visible.sort((a, b) => {
         if (params.sortBy === "action") return compareNullableStrings(a.action, b.action) * dir;
 
         if (params.sortBy === "category") {
@@ -202,7 +211,7 @@ export function createActivityRoutes(db: KovaDb) {
     }
 
     if (params.page !== undefined && params.pageSize !== undefined) {
-      const { items, pagination } = paginateRows(filtered, params.page, params.pageSize);
+      const { items, pagination } = paginateRows(visible, params.page, params.pageSize);
 
       const nextCursor =
         pagination.page < pagination.pageCount ? (items[items.length - 1]?.id ?? null) : null;
@@ -210,8 +219,8 @@ export function createActivityRoutes(db: KovaDb) {
       return { items, nextCursor, pagination, availableActions };
     }
 
-    const page = filtered.slice(0, params.limit);
-    const nextCursor = filtered.length > params.limit ? (page[page.length - 1]?.id ?? null) : null;
+    const page = visible.slice(0, params.limit);
+    const nextCursor = visible.length > params.limit ? (page[page.length - 1]?.id ?? null) : null;
 
     return {
       items: page,
@@ -220,8 +229,8 @@ export function createActivityRoutes(db: KovaDb) {
       pagination: {
         page: 1,
         pageSize: params.limit,
-        total: filtered.length,
-        pageCount: Math.max(1, Math.ceil(filtered.length / params.limit)),
+        total: visible.length,
+        pageCount: Math.max(1, Math.ceil(visible.length / params.limit)),
       },
     };
   }
@@ -336,11 +345,28 @@ export function createActivityRoutes(db: KovaDb) {
 export function createActivitySettingsRoutes(db: KovaDb) {
   const app = new Hono<{ Variables: AppVariables }>();
 
-  // Read-only policy summary for all authenticated users
+  // Read-only policy summary for all authenticated users (admins receive webhookUrl)
   app.get("/", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
     const policy = await getAuditPolicy(db);
 
-    return c.json({ policy });
+    if (currentUser.role === "admin") {
+      return c.json({
+        policy: {
+          ...policy,
+          webhookConfigured: Boolean(policy.webhookUrl),
+        },
+      });
+    }
+
+    return c.json({
+      policy: {
+        retentionDays: policy.retentionDays,
+        trackDirectDownloads: policy.trackDirectDownloads,
+        webhookUrl: null,
+        webhookConfigured: Boolean(policy.webhookUrl),
+      },
+    });
   });
 
   // Update audit policy (Admin-only; prunes older rows when shortening retention)

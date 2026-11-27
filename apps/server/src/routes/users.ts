@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { ulid } from "ulidx";
 import { z } from "zod";
@@ -25,6 +25,7 @@ import {
 import {
   account as accountTable,
   connectionPermissions,
+  passkey as passkeyTable,
   session as sessionTable,
   shareLinks,
   user as userTable,
@@ -358,7 +359,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
     await db
       .update(accountTable)
       .set({ password: hashed, updatedAt: new Date() })
-      .where(eq(accountTable.userId, targetId));
+      .where(and(eq(accountTable.userId, targetId), eq(accountTable.providerId, "credential")));
 
     await db
       .update(userTable)
@@ -367,6 +368,9 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
         updatedAt: new Date(),
       })
       .where(eq(userTable.id, targetId));
+
+    // Always revoke enrolled passkeys on admin recovery reset
+    await db.delete(passkeyTable).where(eq(passkeyTable.userId, targetId));
 
     if (parsed.data.revokeSessions) {
       await db.delete(sessionTable).where(eq(sessionTable.userId, targetId));
@@ -384,8 +388,23 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
         target_user_id: targetId,
         target_email: existing.email,
         must_change_password: parsed.data.mustChangePassword,
+        revoked_passkeys: true,
       },
     });
+
+    return c.json({ ok: true });
+  });
+
+  // Revoke all passkeys for a user account (Admin recovery helper)
+  app.delete("/:id/passkeys", requireAdmin(), async (c) => {
+    const targetId = c.req.param("id");
+    const [existing] = await db.select().from(userTable).where(eq(userTable.id, targetId)).limit(1);
+
+    if (!existing) {
+      return c.json({ error: "User not found", code: "NOT_FOUND" }, 404);
+    }
+
+    await db.delete(passkeyTable).where(eq(passkeyTable.userId, targetId));
 
     return c.json({ ok: true });
   });

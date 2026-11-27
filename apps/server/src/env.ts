@@ -58,6 +58,7 @@ const envSchema = z.object({
   KOVA_TURSO_URL: z.string().url().optional(),
   KOVA_TURSO_AUTH_TOKEN: z.string().optional(),
   KOVA_TRUSTED_PROXIES: z.string().optional(),
+  KOVA_CLIENT_IP_HEADER: z.enum(["x-forwarded-for", "cf-connecting-ip"]).optional(),
   KOVA_ALLOW_PRIVATE_ENDPOINTS: booleanEnv,
   KOVA_ADMIN_EMAIL: z.string().email().optional(),
   KOVA_ADMIN_PASSWORD: z.string().optional(),
@@ -67,6 +68,7 @@ const envSchema = z.object({
   KOVA_OIDC_CLIENT_SECRET: z.string().optional(),
   KOVA_OIDC_NAME: z.string().default("OIDC / SSO"),
   KOVA_OIDC_AUTO_PROVISION: booleanEnv,
+  KOVA_OIDC_ALLOW_IMPLICIT_LINKING: booleanEnv,
 });
 
 export type KovaEnv = z.infer<typeof envSchema>;

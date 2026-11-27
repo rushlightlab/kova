@@ -8,7 +8,7 @@ import type { StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connectionPermissions, connections } from "../db/schema";
 import type { KovaEnv } from "../env";
-import { getBucketIndexStatus, reindexBucketObjects } from "../search/indexer";
+import { clearBucketIndex, getBucketIndexStatus, reindexBucketObjects } from "../search/indexer";
 import {
   applyBucketCorsRules,
   cleanupIncompleteMultipartUploads,
@@ -249,6 +249,7 @@ export function createBucketsRoutes(deps: {
 
     try {
       await deleteBucketForConnection(conn, clientPool, cache, bucket);
+      await clearBucketIndex(db, connectionId, bucket);
 
       return c.json({ ok: true });
     } catch (err) {

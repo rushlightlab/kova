@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS "share_links" (
   "connection_id" text NOT NULL REFERENCES "connections"("id") ON DELETE CASCADE,
   "bucket" text NOT NULL,
   "prefix" text DEFAULT '' NOT NULL,
+  "target_kind" text DEFAULT 'folder' NOT NULL,
   "mode" text DEFAULT 'download' NOT NULL,
   "password_hash" text,
   "expires_at" integer,
@@ -207,5 +208,34 @@ END;
 `;
 
 export async function runAutoMigrations(handle: DatabaseHandle): Promise<void> {
+  if (handle.driver === "libsql") {
+    try {
+      await handle.execRaw("PRAGMA foreign_keys = ON;");
+    } catch {
+      // Some remote libSQL endpoints disallow PRAGMA over HTTP; local/embedded honors it.
+    }
+  }
+
   await handle.execRaw(INITIAL_SCHEMA_SQL);
+
+  // Add target_kind to share_links on existing databases and backfill unslashed object shares
+  try {
+    await handle.execRaw(
+      'ALTER TABLE "share_links" ADD COLUMN "target_kind" text DEFAULT \'folder\' NOT NULL;',
+    );
+    await handle.execRaw(
+      'UPDATE "share_links" SET "target_kind" = \'object\' WHERE "prefix" != \'\' AND substr("prefix", -1) != \'/\';',
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+
+    if (!/duplicate column name/i.test(msg)) {
+      throw err;
+    }
+  }
+
+  // Normalize any legacy scope rule prefixes lacking a trailing '/'
+  await handle.execRaw(
+    'UPDATE "connection_permissions" SET "prefix" = "prefix" || \'/\' WHERE "prefix" IS NOT NULL AND "prefix" != \'\' AND substr("prefix", -1) != \'/\';',
+  );
 }

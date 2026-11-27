@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
 import type { KovaAuth } from "./auth/index";
 import { createSessionMiddleware, type AppVariables } from "./auth/middleware";
@@ -36,11 +37,43 @@ export interface CreateAppOptions {
   staticDir?: string;
 }
 
+const CSRF_MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+const SIMPLE_CONTENT_TYPE_PREFIXES = [
+  "text/plain",
+  "application/x-www-form-urlencoded",
+  "multipart/form-data",
+];
+
+function buildAllowedOrigins(env: KovaEnv): Set<string> {
+  const origins = new Set<string>([new URL(env.KOVA_BASE_URL).origin]);
+
+  if (env.NODE_ENV !== "production") {
+    origins.add("http://localhost:5173");
+    origins.add("http://127.0.0.1:5173");
+    origins.add("http://localhost:3000");
+    origins.add("http://127.0.0.1:3000");
+  }
+
+  return origins;
+}
+
+function sizeLimitMiddleware(maxSize: number) {
+  return bodyLimit({
+    maxSize,
+    onError: (c) => c.json({ error: "Request body too large", code: "PAYLOAD_TOO_LARGE" }, 413),
+  });
+}
+
 export function createApp(options: CreateAppOptions) {
   const { env, dbHandle, auth } = options;
   const startedAtMs = options.startedAtMs ?? Date.now();
   const isProd = env.NODE_ENV === "production";
-  const ipResolver = createClientIpResolver(env.KOVA_TRUSTED_PROXIES);
+  const allowedOrigins = buildAllowedOrigins(env);
+
+  const ipResolver = createClientIpResolver(env.KOVA_TRUSTED_PROXIES, {
+    clientIpHeader: env.KOVA_CLIENT_IP_HEADER,
+  });
 
   const crypto =
     options.crypto ?? createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
@@ -65,6 +98,14 @@ export function createApp(options: CreateAppOptions) {
   // Unauthenticated readiness probe for Docker HEALTHCHECK & reverse proxies
   app.route("/api/health", createHealthRoute(dbHandle, startedAtMs));
 
+  // Route-level body size caps on unauthenticated & small JSON endpoints
+  app.use("/api/auth/*", sizeLimitMiddleware(64 * 1024));
+  app.use("/api/public/*", sizeLimitMiddleware(64 * 1024));
+  app.use("/api/objects/zip", sizeLimitMiddleware(256 * 1024));
+  app.use("/api/multipart/abort", sizeLimitMiddleware(256 * 1024));
+  app.use("/api/objects/content", sizeLimitMiddleware(10 * 1024 * 1024));
+  app.use("/api/connections/*/icon", sizeLimitMiddleware(128 * 1024));
+
   // Rate limiting on auth & public share endpoints
   if (env.NODE_ENV !== "test") {
     const authLimiter = createRateLimiter({
@@ -85,6 +126,69 @@ export function createApp(options: CreateAppOptions) {
     app.use("/api/public/*", publicLimiter);
   }
 
+  // CSRF defense-in-depth on authenticated API mutations (same-site & cross-origin protection)
+  app.use("/api/*", async (c, next) => {
+    if (!CSRF_MUTATING_METHODS.has(c.req.method)) {
+      return next();
+    }
+
+    const reqPath = c.req.path;
+
+    if (reqPath.startsWith("/api/public/")) {
+      return next();
+    }
+
+    const origin = c.req.header("origin");
+
+    if (origin && !allowedOrigins.has(origin)) {
+      return c.json(
+        {
+          error: "Request blocked by origin security check.",
+          code: "INVALID_ORIGIN",
+          hint: "Ensure KOVA_BASE_URL matches the address in your browser.",
+        },
+        403,
+      );
+    }
+
+    const fetchSite = c.req.header("sec-fetch-site")?.toLowerCase();
+
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      return c.json(
+        {
+          error: "Cross-site state-changing requests are blocked.",
+          code: "INVALID_ORIGIN",
+        },
+        403,
+      );
+    }
+
+    const isNonJsonRoute =
+      reqPath === "/api/objects/proxy" ||
+      reqPath === "/api/multipart/abort" ||
+      reqPath.startsWith("/api/auth/") ||
+      /^\/api\/connections\/[^/]+\/icon$/.test(reqPath);
+
+    if (!isNonJsonRoute) {
+      const contentType = c.req.header("content-type")?.toLowerCase().trim() ?? "";
+
+      if (
+        contentType &&
+        SIMPLE_CONTENT_TYPE_PREFIXES.some((prefix) => contentType.startsWith(prefix))
+      ) {
+        return c.json(
+          {
+            error: "Unsupported Content-Type; application/json is required.",
+            code: "UNSUPPORTED_MEDIA_TYPE",
+          },
+          415,
+        );
+      }
+    }
+
+    return next();
+  });
+
   // Attach Better Auth session on all API routes
   app.use("/api/*", createSessionMiddleware(auth));
 
@@ -100,12 +204,42 @@ export function createApp(options: CreateAppOptions) {
     );
   });
 
-  // Custom Kova auth endpoints (setup-status, providers, setup, change-password, sessions, me)
+  // Custom Kova auth endpoints (setup-status, providers, setup, change-password, sessions, passkeys, me)
   app.route("/api/auth", createAuthExtraRoutes(dbHandle.db, auth, env));
 
   // Better Auth handler (sign-in, sign-out, passkeys, OIDC callbacks, etc.)
   app.on(["POST", "GET"], "/api/auth/*", async (c) => {
-    const res = await auth.handler(c.req.raw);
+    const normalizedPath = c.req.path.replace(/\/+/g, "/");
+    const sessionUser = c.get("user");
+
+    // Block passkey registration, social linking, and profile changes during temporary-password sessions
+    if (sessionUser?.mustChangePassword) {
+      const allowedDuringReset =
+        normalizedPath === "/api/auth/sign-out" ||
+        normalizedPath === "/api/auth/get-session" ||
+        normalizedPath.startsWith("/api/auth/sign-in/");
+
+      if (!allowedDuringReset) {
+        return c.json(
+          {
+            error: "Password update required before continuing",
+            code: "MUST_CHANGE_PASSWORD",
+          },
+          403,
+        );
+      }
+    }
+
+    // Overwrite trusted internal IP header so Better Auth always sees Kova's resolved client IP
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete("x-kova-client-ip");
+    const clientIp = c.get("clientIp");
+
+    if (clientIp && clientIp !== "unknown") {
+      headers.set("x-kova-client-ip", clientIp);
+    }
+
+    const res = await auth.handler(new Request(c.req.raw, { headers }));
 
     return normalizeBetterAuthResponse(res);
   });

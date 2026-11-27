@@ -12,6 +12,8 @@ import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { Zip, ZipPassThrough } from "fflate";
 import { Hono } from "hono";
 import { z } from "zod";
+import { isSafeObjectKey, sanitizeDispositionFilename, stripControlChars } from "@kova/shared";
+import { getAuditPolicy } from "../audit/policy";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { hasScopePermission } from "../auth/rbac-check";
@@ -91,6 +93,44 @@ const updateMetadataSchema = z.object({
   metadata: z.record(z.string(), z.string()).default({}),
 });
 
+const MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024; // 512 MiB aggregate cap per ZIP download
+
+const INLINE_SAFE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/tiff",
+  "image/heic",
+  "image/heif",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/ogg",
+  "audio/flac",
+  "audio/aac",
+  "audio/webm",
+  "audio/mp4",
+  "audio/opus",
+  "video/mp4",
+  "video/webm",
+  "video/ogg",
+  "video/quicktime",
+  "video/x-matroska",
+  "font/woff2",
+  "font/woff",
+  "font/ttf",
+  "font/otf",
+  "text/plain",
+  "application/pdf",
+]);
+
 function parentPrefixOf(key: string): string {
   const trimmed = key.endsWith("/") ? key.slice(0, -1) : key;
   const idx = trimmed.lastIndexOf("/");
@@ -100,6 +140,57 @@ function parentPrefixOf(key: string): string {
 
 function encodeCopySource(bucket: string, key: string): string {
   return `${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/**
+ * Normalizes S3 keys into safe relative archive entry names without `..`,
+ * backslashes, leading slashes, Windows drive letters, or duplicates.
+ */
+export function sanitizeZipEntryName(key: string, usedNames: Set<string>): string {
+  const parts = key
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((seg) => stripControlChars(seg))
+    .filter((seg) => seg !== "" && seg !== "." && seg !== "..");
+
+  if (parts.length > 0 && /^[A-Za-z]:/.test(parts[0]!)) {
+    const stripped = parts[0]!.replace(/^[A-Za-z]:/, "");
+
+    if (stripped) {
+      parts[0] = stripped;
+    } else {
+      parts.shift();
+    }
+  }
+
+  const base = parts.join("/") || "file";
+
+  if (!usedNames.has(base)) {
+    usedNames.add(base);
+
+    return base;
+  }
+
+  const slashIdx = base.lastIndexOf("/");
+  const dir = slashIdx === -1 ? "" : base.slice(0, slashIdx + 1);
+  const file = slashIdx === -1 ? base : base.slice(slashIdx + 1);
+  const dotIdx = file.lastIndexOf(".");
+  const stem = dotIdx <= 0 ? file : file.slice(0, dotIdx);
+  const ext = dotIdx <= 0 ? "" : file.slice(dotIdx);
+
+  let counter = 2;
+
+  while (true) {
+    const candidate = `${dir}${stem} (${counter})${ext}`;
+
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+
+      return candidate;
+    }
+
+    counter++;
+  }
 }
 
 export function createObjectsRoutes(deps: {
@@ -172,6 +263,10 @@ export function createObjectsRoutes(deps: {
 
     if (!connectionId || !bucket) {
       return c.json({ error: "connectionId and bucket are required", code: "BAD_REQUEST" }, 400);
+    }
+
+    if (prefix !== "" && !isSafeObjectKey(prefix)) {
+      return c.json({ error: "Invalid prefix", code: "INVALID_KEY" }, 400);
     }
 
     const allowed = await hasScopePermission(db, currentUser, {
@@ -267,6 +362,10 @@ export function createObjectsRoutes(deps: {
 
     const { connectionId, bucket, key, download, expiresIn } = parsed.data;
 
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
@@ -285,19 +384,38 @@ export function createObjectsRoutes(deps: {
     }
 
     const client = clientPool.getClient(conn);
-    const filename = key.split("/").pop() || "download";
+    const filename = sanitizeDispositionFilename(key.split("/").pop() || "download");
 
     const url = await getSignedUrl(
       client,
       new GetObjectCommand({
         Bucket: bucket,
         Key: key,
-        ResponseContentDisposition: download
-          ? `attachment; filename="${filename.replace(/"/g, "")}"`
-          : "inline",
+        ResponseContentDisposition: download ? `attachment; filename="${filename}"` : "inline",
       }),
       { expiresIn },
     );
+
+    const policy = await getAuditPolicy(db);
+
+    if (policy.trackDirectDownloads) {
+      await recordActivity(db, {
+        category: "object",
+        action: "object.download",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        key,
+        ipAddress: c.get("clientIp"),
+        metadata: {
+          mode: download ? "presigned-download" : "presigned-inline",
+        },
+      });
+    }
 
     return c.json({ url, expiresIn });
   });
@@ -313,6 +431,10 @@ export function createObjectsRoutes(deps: {
     }
 
     const { connectionId, bucket, key, contentType } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
@@ -357,6 +479,10 @@ export function createObjectsRoutes(deps: {
     }
 
     const { connectionId, bucket, key, size, etag } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
@@ -416,6 +542,10 @@ export function createObjectsRoutes(deps: {
     const folderKey = parsed.data.prefix.endsWith("/")
       ? parsed.data.prefix
       : `${parsed.data.prefix}/`;
+
+    if (!isSafeObjectKey(folderKey)) {
+      return c.json({ error: "Invalid folder path", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
@@ -480,9 +610,20 @@ export function createObjectsRoutes(deps: {
 
     const { connectionId, bucket, sourceKey, destKey } = parsed.data;
 
+    if (!isSafeObjectKey(sourceKey) || !isSafeObjectKey(destKey)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
     if (sourceKey === destKey) {
       return c.json({ ok: true, key: destKey });
     }
+
+    const canRead = await hasScopePermission(db, currentUser, {
+      connectionId,
+      bucket,
+      key: sourceKey,
+      permission: "objects:read",
+    });
 
     const canWrite = await hasScopePermission(db, currentUser, {
       connectionId,
@@ -498,9 +639,12 @@ export function createObjectsRoutes(deps: {
       permission: "objects:delete",
     });
 
-    if (!canWrite || !canDelete) {
+    if (!canRead || !canWrite || !canDelete) {
       return c.json(
-        { error: "Edit and delete permissions are required to rename or move", code: "FORBIDDEN" },
+        {
+          error: "Read, edit, and delete permissions are required to rename or move",
+          code: "FORBIDDEN",
+        },
         403,
       );
     }
@@ -573,7 +717,22 @@ export function createObjectsRoutes(deps: {
     }
 
     const { connectionId, bucket, keys, prefixes } = parsed.data;
-    const allChecks = [...keys, ...prefixes];
+
+    for (const k of keys) {
+      if (!isSafeObjectKey(k)) {
+        return c.json({ error: `Invalid key: ${k}`, code: "INVALID_KEY" }, 400);
+      }
+    }
+
+    const normalizedPrefixes = prefixes.map((p) => (p.endsWith("/") ? p : `${p}/`));
+
+    for (const p of normalizedPrefixes) {
+      if (!isSafeObjectKey(p)) {
+        return c.json({ error: `Invalid prefix: ${p}`, code: "INVALID_KEY" }, 400);
+      }
+    }
+
+    const allChecks = [...keys, ...normalizedPrefixes];
 
     if (allChecks.length === 0) {
       return c.json({ deleted: 0, failed: 0, errors: [] });
@@ -601,8 +760,8 @@ export function createObjectsRoutes(deps: {
     const client = clientPool.getClient(conn);
     const expandedKeys = new Set<string>(keys);
 
-    // Paginate ListObjectsV2 for each selected folder prefix
-    for (const prefix of prefixes) {
+    // Paginate ListObjectsV2 for each selected normalized folder prefix
+    for (const prefix of normalizedPrefixes) {
       let token: string | undefined;
 
       do {
@@ -624,6 +783,24 @@ export function createObjectsRoutes(deps: {
     }
 
     const targetList = [...expandedKeys];
+
+    // Defense-in-depth: re-verify objects:delete on every expanded key before DeleteObjects
+    for (const targetKey of targetList) {
+      const allowed = await hasScopePermission(db, currentUser, {
+        connectionId,
+        bucket,
+        key: targetKey,
+        permission: "objects:delete",
+      });
+
+      if (!allowed) {
+        return c.json(
+          { error: `Delete permission denied for ${targetKey}`, code: "FORBIDDEN" },
+          403,
+        );
+      }
+    }
+
     let deleted = 0;
     const errors: Array<{ key: string; message: string }> = [];
     const deletedKeys: string[] = [];
@@ -683,7 +860,7 @@ export function createObjectsRoutes(deps: {
     return c.json({ deleted, failed: errors.length, errors });
   });
 
-  // Streamed multi-file ZIP download (S3 -> fflate Zip -> HTTP response)
+  // Pull-based streamed multi-file ZIP download (backpressure-aware S3 -> fflate Zip -> HTTP)
   app.post("/zip", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
@@ -694,8 +871,13 @@ export function createObjectsRoutes(deps: {
     }
 
     const { connectionId, bucket, keys, filename } = parsed.data;
+    const uniqueKeys = [...new Set(keys)];
 
-    for (const key of keys) {
+    for (const key of uniqueKeys) {
+      if (!isSafeObjectKey(key)) {
+        return c.json({ error: `Invalid key: ${key}`, code: "INVALID_KEY" }, 400);
+      }
+
       const allowed = await hasScopePermission(db, currentUser, {
         connectionId,
         bucket,
@@ -715,54 +897,164 @@ export function createObjectsRoutes(deps: {
     }
 
     const client = clientPool.getClient(conn);
-    const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, "_");
 
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const zip = new Zip((err, data, final) => {
-          if (err) {
-            controller.error(err);
+    // Pre-flight aggregate size check (concurrency 8) to bound bandwidth & memory
+    let totalBytes = 0;
 
-            return;
-          }
+    for (let i = 0; i < uniqueKeys.length; i += 8) {
+      const batch = uniqueKeys.slice(i, i + 8);
 
-          if (data && data.length > 0) {
-            controller.enqueue(data);
-          }
+      const heads = await Promise.all(
+        batch.map((key) =>
+          client
+            .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+            .catch(() => ({ ContentLength: 0 })),
+        ),
+      );
 
-          if (final) {
-            controller.close();
-          }
-        });
+      for (const h of heads) {
+        totalBytes += h.ContentLength ?? 0;
+      }
 
-        try {
-          for (const key of keys) {
-            const obj = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-            const entry = new ZipPassThrough(key);
-            zip.add(entry);
+      if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+        return c.json(
+          {
+            error: "Selected files exceed the 512 MiB ZIP archive limit.",
+            code: "PAYLOAD_TOO_LARGE",
+          },
+          413,
+        );
+      }
+    }
 
-            if (obj.Body) {
-              const webStream = obj.Body.transformToWebStream();
-              const reader = webStream.getReader();
+    const policy = await getAuditPolicy(db);
 
-              while (true) {
-                const { done, value } = await reader.read();
+    if (policy.trackDirectDownloads) {
+      await recordActivity(db, {
+        category: "object",
+        action: "object.download",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        key: uniqueKeys[0] ?? null,
+        ipAddress: c.get("clientIp"),
+        metadata: {
+          mode: "zip",
+          keys_count: uniqueKeys.length,
+        },
+      });
+    }
 
-                if (done) break;
+    const safeFilename = sanitizeDispositionFilename(filename.replace(/[^A-Za-z0-9._-]/g, "_"));
+    const usedNames = new Set<string>();
+    const outChunks: Uint8Array[] = [];
+    const abortController = new AbortController();
+    let zipError: Error | null = null;
+    let zipEnded = false;
 
-                if (value) entry.push(value, false);
+    const zip = new Zip((err, data, final) => {
+      if (err) {
+        zipError = err;
+
+        return;
+      }
+
+      if (data && data.length > 0) {
+        outChunks.push(data);
+      }
+
+      if (final) {
+        zipEnded = true;
+      }
+    });
+
+    let keyIndex = 0;
+    let currentEntry: ZipPassThrough | null = null;
+
+    let currentReader: {
+      read: () => Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel: () => Promise<void>;
+    } | null = null;
+
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          try {
+            while (outChunks.length === 0 && !zipEnded && !zipError) {
+              if (!currentReader) {
+                if (keyIndex >= uniqueKeys.length) {
+                  zip.end();
+                  break;
+                }
+
+                const key = uniqueKeys[keyIndex++]!;
+
+                const obj = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
+                  abortSignal: abortController.signal,
+                });
+
+                const entry = new ZipPassThrough(sanitizeZipEntryName(key, usedNames));
+                zip.add(entry);
+
+                if (obj.Body) {
+                  currentEntry = entry;
+                  currentReader = obj.Body.transformToWebStream().getReader();
+                } else {
+                  entry.push(new Uint8Array(0), true);
+                }
+              } else {
+                const { done, value } = await currentReader.read();
+
+                if (done) {
+                  currentEntry?.push(new Uint8Array(0), true);
+                  currentReader = null;
+                  currentEntry = null;
+                } else if (value && value.byteLength > 0) {
+                  currentEntry?.push(value, false);
+                }
               }
             }
 
-            entry.push(new Uint8Array(0), true);
-          }
+            if (zipError) {
+              controller.error(zipError);
 
-          zip.end();
-        } catch (err) {
-          controller.error(err);
-        }
+              return;
+            }
+
+            if (outChunks.length > 0) {
+              controller.enqueue(outChunks.shift()!);
+
+              return;
+            }
+
+            if (zipEnded) {
+              controller.close();
+            }
+          } catch (err) {
+            abortController.abort();
+            controller.error(err);
+          }
+        },
+        async cancel() {
+          abortController.abort();
+
+          if (currentReader) {
+            try {
+              await currentReader.cancel();
+            } catch {
+              // Ignore stream cancel error during client disconnect
+            }
+
+            currentReader = null;
+          }
+        },
       },
-    });
+      { highWaterMark: 1 },
+    );
 
     return new Response(stream, {
       status: 200,
@@ -786,6 +1078,10 @@ export function createObjectsRoutes(deps: {
         { error: "connectionId, bucket, and key are required", code: "BAD_REQUEST" },
         400,
       );
+    }
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
     }
 
     const allowed = await hasScopePermission(db, currentUser, {
@@ -871,6 +1167,10 @@ export function createObjectsRoutes(deps: {
       );
     }
 
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
       bucket,
@@ -903,9 +1203,59 @@ export function createObjectsRoutes(deps: {
 
       const obj = await client.send(new GetObjectCommand(getInput));
 
-      const headers = new Headers();
+      if (!range || /^bytes=0-/i.test(range)) {
+        const policy = await getAuditPolicy(db);
 
-      if (obj.ContentType) headers.set("Content-Type", obj.ContentType);
+        if (policy.trackDirectDownloads) {
+          await recordActivity(db, {
+            category: "object",
+            action: "object.download",
+            actorType: "user",
+            actorId: currentUser.id,
+            actorName: currentUser.name,
+            actorEmail: currentUser.email,
+            connectionId,
+            connectionName: conn.name,
+            bucket,
+            key,
+            ipAddress: c.get("clientIp"),
+            metadata: {
+              mode: "proxy",
+              download,
+            },
+          });
+        }
+      }
+
+      const headers = new Headers();
+      const rawMime = (obj.ContentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+      const safeName = sanitizeDispositionFilename(key.split("/").pop() || "download");
+      const canRenderInline = !download && INLINE_SAFE_MIME_TYPES.has(rawMime);
+
+      if (canRenderInline) {
+        if (rawMime === "application/pdf") {
+          headers.set("Content-Type", "application/pdf");
+          headers.set(
+            "Content-Security-Policy",
+            "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+          );
+        } else {
+          headers.set(
+            "Content-Type",
+            rawMime === "text/plain" ? "text/plain; charset=utf-8" : rawMime,
+          );
+          headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+        }
+
+        headers.set("Content-Disposition", `inline; filename="${safeName}"`);
+      } else {
+        headers.set("Content-Type", "application/octet-stream");
+        headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
+        headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+      }
+
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("Cache-Control", "private, no-store");
 
       if (obj.ContentLength !== undefined) {
         headers.set("Content-Length", String(obj.ContentLength));
@@ -915,11 +1265,6 @@ export function createObjectsRoutes(deps: {
 
       if (obj.ContentRange) headers.set("Content-Range", obj.ContentRange);
       headers.set("Accept-Ranges", "bytes");
-
-      if (download) {
-        const filename = key.split("/").pop() || "download";
-        headers.set("Content-Disposition", `attachment; filename="${filename.replace(/"/g, "")}"`);
-      }
 
       const bodyStream = obj.Body ? obj.Body.transformToWebStream() : null;
 
@@ -946,6 +1291,10 @@ export function createObjectsRoutes(deps: {
         { error: "connectionId, bucket, and key are required", code: "BAD_REQUEST" },
         400,
       );
+    }
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
     }
 
     const allowed = await hasScopePermission(db, currentUser, {
@@ -998,6 +1347,10 @@ export function createObjectsRoutes(deps: {
     }
 
     const { connectionId, bucket, key, content, contentType, ifMatch } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,
@@ -1103,6 +1456,10 @@ export function createObjectsRoutes(deps: {
 
     const { connectionId, bucket, key, contentType, cacheControl, contentDisposition, metadata } =
       parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
 
     const allowed = await hasScopePermission(db, currentUser, {
       connectionId,

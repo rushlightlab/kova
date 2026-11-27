@@ -1,6 +1,19 @@
 import type { MiddlewareHandler } from "hono";
 import { LRUCache } from "lru-cache";
 import type { ClientIpResolver } from "./ip";
+import { parseIpv6Hextets } from "./ssrf";
+
+function rateLimitBucketIp(ip: string): string {
+  const hextets = parseIpv6Hextets(ip);
+
+  if (!hextets) return ip;
+
+  // Key IPv6 clients by /64 subnet prefix so address rotation within a /64 cannot evade limits
+  return `${hextets
+    .slice(0, 4)
+    .map((h) => h.toString(16).padStart(4, "0"))
+    .join(":")}::/64`;
+}
 
 export interface RateLimitOptions {
   windowMs: number;
@@ -28,7 +41,7 @@ export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler 
     // SAFETY: Bun/Node HTTP adapters optionally attach remoteAddress on c.env.
     const peerIp = (c.env as { remoteAddress?: string } | undefined)?.remoteAddress;
     const ip = options.ipResolver.resolve(c.req.raw.headers, peerIp);
-    const key = `${options.keyPrefix}:${ip}`;
+    const key = `${options.keyPrefix}:${rateLimitBucketIp(ip)}`;
     const now = Date.now();
 
     const existing = store.get(key);

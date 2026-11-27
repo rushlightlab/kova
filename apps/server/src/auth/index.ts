@@ -85,9 +85,19 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
         },
       },
     },
+    account: {
+      encryptOAuthTokens: true,
+      accountLinking: {
+        enabled: true,
+        disableImplicitLinking: !env.KOVA_OIDC_ALLOW_IMPLICIT_LINKING,
+      },
+    },
     session: {
       expiresIn: 60 * 60 * 24 * 7, // 7 days
       updateAge: 60 * 60 * 24, // refresh daily
+    },
+    rateLimit: {
+      enabled: env.NODE_ENV === "production",
     },
     advanced: {
       useSecureCookies: isHttps,
@@ -95,6 +105,9 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
         httpOnly: true,
         sameSite: "lax",
         secure: isHttps,
+      },
+      ipAddress: {
+        ipAddressHeaders: ["x-kova-client-ip"],
       },
     },
     plugins,

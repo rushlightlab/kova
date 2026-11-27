@@ -84,6 +84,7 @@ export function ObjectInspector({
       s.connectionId === connection.id &&
       s.bucket === bucket &&
       s.prefix === objectKey &&
+      s.targetKind !== "folder" &&
       (!s.expiresAt || s.expiresAt > mountedAt),
   );
 
@@ -288,6 +289,7 @@ export function ObjectInspector({
                     connectionId: connection.id,
                     bucket,
                     prefix: objectKey,
+                    targetKind: "object",
                     mode: "download",
                     expiresInHours: 168,
                   });

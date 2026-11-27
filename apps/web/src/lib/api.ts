@@ -133,6 +133,7 @@ export interface ShareLinkDto {
   connectionId: string;
   bucket: string;
   prefix: string;
+  targetKind?: "object" | "folder";
   mode: "download" | "upload" | "both";
   passwordProtected: boolean;
   expiresAt: number | null;
@@ -140,6 +141,13 @@ export interface ShareLinkDto {
   downloadCount: number;
   createdBy: string | null;
   createdAt: number;
+}
+
+export interface PasskeyDto {
+  id: string;
+  name: string | null;
+  deviceType: string;
+  createdAt: string | null;
 }
 
 export type ActivityMetadataValue = string | number | boolean | null | string[];
@@ -166,6 +174,7 @@ export interface AuditPolicyDto {
   retentionDays: number;
   trackDirectDownloads: boolean;
   webhookUrl: string | null;
+  webhookConfigured?: boolean;
 }
 
 export interface SearchHitDto {
@@ -306,6 +315,7 @@ export const authApi = {
     currentPassword: string;
     newPassword: string;
     revokeOtherSessions: boolean;
+    revokePasskeys?: boolean;
   }) =>
     apiFetch<{ ok: boolean; mustChangePassword: boolean }>("/api/auth/change-password", {
       method: "POST",
@@ -314,6 +324,11 @@ export const authApi = {
   sessions: () => apiFetch<{ sessions: SessionDto[] }>("/api/auth/sessions"),
   revokeSession: (sessionId: string) =>
     apiFetch<{ ok: boolean }>(`/api/auth/sessions/${sessionId}`, {
+      method: "DELETE",
+    }),
+  passkeys: () => apiFetch<{ passkeys: PasskeyDto[] }>("/api/auth/passkeys"),
+  revokePasskey: (passkeyId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/auth/passkeys/${passkeyId}`, {
       method: "DELETE",
     }),
 };
@@ -617,6 +632,7 @@ export interface BucketIndexSummaryDto {
   indexedCount: number;
   totalSize: number;
   lastIndexedAt: number | null;
+  canManage?: boolean;
 }
 
 export interface SearchIndexListParams {
@@ -790,12 +806,15 @@ export const sharesApi = {
     connectionId: string;
     bucket: string;
     prefix: string;
+    targetKind?: "object" | "folder";
     mode: "download" | "upload" | "both";
     password?: string | null;
     expiresInHours?: number | null;
     maxDownloads?: number | null;
   }) =>
-    apiFetch<{ share: { id: string; token: string; url: string } }>("/api/shares", {
+    apiFetch<{
+      share: { id: string; token: string; url: string; targetKind?: "object" | "folder" };
+    }>("/api/shares", {
       method: "POST",
       body: JSON.stringify(body),
     }),

@@ -8,14 +8,14 @@
 ```bash
 docker run -d \
   --name kova \
-  -p 3000:3000 \
+  -p 127.0.0.1:3000:3000 \
   -e KOVA_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
   -e KOVA_BASE_URL="http://localhost:3000" \
   -v kova_data:/data \
   ghcr.io/rushlightlab/kova:latest
 ```
 
-Open `http://localhost:3000/setup` to create your initial Admin account.
+Open `http://localhost:3000/setup` from localhost to create your initial Admin account (or pass `KOVA_ADMIN_EMAIL` and `KOVA_ADMIN_PASSWORD` on public/headless deployments so `/setup` is skipped automatically).
 
 ## Supported File Previews
 

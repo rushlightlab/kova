@@ -582,7 +582,7 @@ export function createConnectionsRoutes(deps: {
     const version = c.req.query("v");
 
     const cacheControl =
-      version === icon.hash ? "public, max-age=31536000, immutable" : "private, max-age=300";
+      version === icon.hash ? "private, max-age=31536000, immutable" : "private, max-age=300";
 
     return new Response(new Uint8Array(icon.bytes), {
       status: 200,

@@ -22,9 +22,19 @@ export function securityHeadersMiddleware(isProd: boolean): MiddlewareHandler {
 
   return async (c, next) => {
     await next();
-    c.header("Content-Security-Policy", csp);
-    c.header("X-Content-Type-Options", "nosniff");
-    c.header("X-Frame-Options", "SAMEORIGIN");
+
+    if (!c.res.headers.has("Content-Security-Policy")) {
+      c.header("Content-Security-Policy", csp);
+    }
+
+    if (!c.res.headers.has("X-Content-Type-Options")) {
+      c.header("X-Content-Type-Options", "nosniff");
+    }
+
+    if (!c.res.headers.has("X-Frame-Options")) {
+      c.header("X-Frame-Options", "SAMEORIGIN");
+    }
+
     c.header("Referrer-Policy", "strict-origin-when-cross-origin");
     c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
 

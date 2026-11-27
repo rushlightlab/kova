@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { strongPasswordSchema } from "./password";
 import { iconColorSchema, iconKindSchema, providerKindSchema } from "./providers";
-import { accountRoleSchema, scopePermissionSchema } from "./rbac";
+import {
+  accountRoleSchema,
+  isSafeObjectKey,
+  normalizeScopePrefix,
+  scopePermissionSchema,
+} from "./rbac";
 
 export const setupAdminSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(80),
@@ -19,6 +24,7 @@ export const changePasswordSchema = z
     currentPassword: z.string().min(1, "Current password is required"),
     newPassword: strongPasswordSchema,
     revokeOtherSessions: z.boolean().default(true),
+    revokePasskeys: z.boolean().default(false),
   })
   .refine((data) => data.currentPassword !== data.newPassword, {
     message: "New password must be different from your current password",
@@ -63,7 +69,15 @@ export const createConnectionSchema = z.object({
 export const scopeRuleInputSchema = z.object({
   connectionId: z.string().min(1),
   bucket: z.string().trim().min(1).nullable().default(null),
-  prefix: z.string().trim().nullable().default(null),
+  prefix: z
+    .string()
+    .trim()
+    .nullable()
+    .default(null)
+    .transform((val) => normalizeScopePrefix(val))
+    .refine((val) => val === null || isSafeObjectKey(val), {
+      message: "Scope prefix contains invalid path characters or segments",
+    }),
   permissions: z.array(scopePermissionSchema).min(1),
 });
 
@@ -81,6 +95,12 @@ export const SHARE_MODES = ["download", "upload", "both"] as const;
 export type ShareMode = (typeof SHARE_MODES)[number];
 
 export const shareModeSchema = z.enum(SHARE_MODES);
+
+export const SHARE_TARGET_KINDS = ["object", "folder"] as const;
+
+export type ShareTargetKind = (typeof SHARE_TARGET_KINDS)[number];
+
+export const shareTargetKindSchema = z.enum(SHARE_TARGET_KINDS);
 
 export const ACTIVITY_CATEGORIES = ["object", "share", "connection", "user", "auth"] as const;
 

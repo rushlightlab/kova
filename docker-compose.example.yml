@@ -4,15 +4,21 @@ services:
     container_name: kova
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      # Bind to loopback when fronted by Caddy/Nginx/Traefik; change to "3000:3000" only for direct LAN access
+      - "127.0.0.1:3000:3000"
     environment:
       # Generate with: openssl rand -hex 32
       KOVA_ENCRYPTION_KEY: "replace-with-64-hex-char-key"
       KOVA_BASE_URL: "https://kova.example.com"
+      # Recommended for headless or internet-facing first run (skips open /setup):
+      # KOVA_ADMIN_EMAIL: "admin@example.com"
+      # KOVA_ADMIN_PASSWORD: "replace-with-strong-password"
       # Set true if connecting to local LAN/Docker MinIO, Garage, or RustFS
       KOVA_ALLOW_PRIVATE_ENDPOINTS: "false"
       # Set if behind Caddy, Nginx, Traefik, or Cloudflare
       # KOVA_TRUSTED_PROXIES: "127.0.0.1,10.0.0.0/8,172.16.0.0/12"
+      # Uncomment ONLY when directly behind Cloudflare (never on generic proxies):
+      # KOVA_CLIENT_IP_HEADER: "cf-connecting-ip"
     volumes:
       - kova_data:/data
 

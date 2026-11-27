@@ -1,4 +1,5 @@
 import { createApp } from "./app";
+import { pruneExpiredActivityLogs } from "./audit/policy";
 import { seedAdminFromEnvIfNeeded } from "./auth/bootstrap";
 import { createAuth } from "./auth/index";
 import { StorageCache } from "./cache/storage-cache";
@@ -36,8 +37,22 @@ async function main() {
     startedAtMs,
   });
 
+  // Prune expired audit log rows on startup and every 6 hours
+  void pruneExpiredActivityLogs(dbHandle.db).catch((err) => {
+    console.error("[kova] Initial audit log prune failed:", err);
+  });
+
+  const pruneTimer = setInterval(() => {
+    void pruneExpiredActivityLogs(dbHandle.db).catch((err) => {
+      console.error("[kova] Periodic audit log prune failed:", err);
+    });
+  }, 6 * 3600_000);
+
+  pruneTimer.unref();
+
   const server = Bun.serve({
     port: env.KOVA_PORT,
+    maxRequestBodySize: 128 * 1024 * 1024,
     fetch(req, srv) {
       const peer = srv.requestIP(req);
 
@@ -55,6 +70,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(pruneTimer);
     console.log(`[kova] Received ${signal}, shutting down gracefully...`);
 
     const forceTimer = setTimeout(() => {

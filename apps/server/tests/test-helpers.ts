@@ -1,4 +1,4 @@
-import type { S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
+import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
 
 export type MockS3Value =
   | string
@@ -9,6 +9,7 @@ export type MockS3Value =
   | Date
   | Uint8Array
   | Buffer
+  | (() => ReadableStream<Uint8Array>)
   | MockS3Value[]
   | { [key: string]: MockS3Value };
 
@@ -22,10 +23,16 @@ export function makeMockS3Factory(
   ) => Promise<MockS3Record>,
 ): (config: S3ClientConfig) => S3Client {
   return (config: S3ClientConfig) => {
+    const realClient = new S3Client(config);
+
     const mockClient = {
+      config: realClient.config,
+      middlewareStack: realClient.middlewareStack,
       send: async (cmd: { constructor: { name: string }; input?: MockS3Record }) =>
         handler(cmd.constructor.name, cmd.input ?? {}, config),
-      destroy: () => {},
+      destroy: () => {
+        realClient.destroy();
+      },
     };
 
     // SAFETY: Test double implements the subset of S3Client (`send`, `destroy`) invoked by Kova routes.

@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { isPrivateOrReservedIp } from "./ssrf";
 
 interface CidrRange {
   base: number;
@@ -34,18 +35,30 @@ export interface ClientIpResolver {
   resolve: (headers: Headers, directPeerIp?: string | null) => string;
 }
 
+export interface ClientIpResolverOptions {
+  clientIpHeader?: "x-forwarded-for" | "cf-connecting-ip";
+}
+
 /**
- * Resolves the real client IP respecting `KOVA_TRUSTED_PROXIES`.
+ * Resolves the real client IP respecting `KOVA_TRUSTED_PROXIES` and
+ * `KOVA_CLIENT_IP_HEADER`.
  *
  * By default (empty config), ignores `X-Forwarded-For` and `CF-Connecting-IP`
  * so untrusted callers cannot spoof rate limits or Activity Log IPs.
  *
+ * `CF-Connecting-IP` is honored ONLY when `clientIpHeader === "cf-connecting-ip"`
+ * AND the immediate TCP peer is a trusted proxy (never trusted from arbitrary proxies).
+ *
  * Accepts either:
- * - A positive integer hop count (e.g. `"1"`)
+ * - A positive integer hop count (e.g. `"1"`) — only honors forwarded headers when the TCP peer is loopback/private
  * - Comma-separated IPs or IPv4 CIDRs (e.g. `"127.0.0.1,10.0.0.0/8,172.16.0.0/12"`)
  */
-export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpResolver {
+export function createClientIpResolver(
+  trustedProxiesRaw?: string,
+  options?: ClientIpResolverOptions,
+): ClientIpResolver {
   const raw = trustedProxiesRaw?.trim() ?? "";
+  const allowCfHeader = options?.clientIpHeader === "cf-connecting-ip";
 
   if (!raw) {
     return {
@@ -96,6 +109,17 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
       const peer = normalizeIp(directPeerIp) ?? "unknown";
 
       if (hopCount !== null) {
+        // Hop-count mode must not honor forwarded headers when a public client connects directly
+        if (hopCount < 1 || peer === "unknown" || !isPrivateOrReservedIp(peer)) {
+          return peer;
+        }
+
+        if (allowCfHeader) {
+          const cfIp = normalizeIp(headers.get("cf-connecting-ip"));
+
+          if (cfIp) return cfIp;
+        }
+
         const xff = parseXff(headers.get("x-forwarded-for"));
 
         if (xff.length > 0) {
@@ -104,18 +128,18 @@ export function createClientIpResolver(trustedProxiesRaw?: string): ClientIpReso
           return xff[idx] ?? peer;
         }
 
-        const cfIp = normalizeIp(headers.get("cf-connecting-ip"));
-
-        return cfIp ?? peer;
+        return peer;
       }
 
       if (!isTrustedProxy(peer)) {
         return peer;
       }
 
-      const cfIp = normalizeIp(headers.get("cf-connecting-ip"));
+      if (allowCfHeader) {
+        const cfIp = normalizeIp(headers.get("cf-connecting-ip"));
 
-      if (cfIp) return cfIp;
+        if (cfIp) return cfIp;
+      }
 
       const xff = parseXff(headers.get("x-forwarded-for"));
 
