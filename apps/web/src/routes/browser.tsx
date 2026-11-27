@@ -143,6 +143,8 @@ export function BrowserPage() {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [inspectedKey, setInspectedKey] = useState<string | null>(null);
   const [reindexing, setReindexing] = useState(false);
+  const [refreshingBuckets, setRefreshingBuckets] = useState(false);
+  const [refreshingObjects, setRefreshingObjects] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [createBucketOpen, setCreateBucketOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -892,7 +894,7 @@ export function BrowserPage() {
             setSelectedKeys(new Set());
           }}
           buckets={buckets}
-          bucketsLoading={bucketsQuery.isFetching}
+          bucketsLoading={bucketsQuery.isFetching || refreshingBuckets}
           activeBucket={activeBucket}
           onSelectBucket={(b) => {
             setSelectedBucket(b);
@@ -900,12 +902,20 @@ export function BrowserPage() {
             setSelectedKeys(new Set());
           }}
           onRefreshBuckets={() => {
-            if (activeConnection) {
-              void queryClient.fetchQuery({
+            if (!activeConnection || refreshingBuckets) return;
+            setRefreshingBuckets(true);
+
+            const minSpin = new Promise((resolve) => setTimeout(resolve, 350));
+
+            void Promise.all([
+              queryClient.fetchQuery({
                 queryKey: ["buckets", activeConnection.id],
                 queryFn: () => bucketsApi.list(activeConnection.id, true),
-              });
-            }
+              }),
+              minSpin,
+            ])
+              .catch(() => {})
+              .finally(() => setRefreshingBuckets(false));
           }}
           bookmarks={bookmarks}
           onJumpBookmark={handleJumpBookmark}
@@ -1340,16 +1350,44 @@ export function BrowserPage() {
                     variant="ghost"
                     size="icon-xs"
                     className="h-7 w-7"
-                    onClick={() =>
-                      void queryClient.invalidateQueries({
-                        queryKey: ["objects", activeConnection?.id, activeBucket, prefix],
-                      })
+                    disabled={
+                      !activeConnection ||
+                      !activeBucket ||
+                      refreshingObjects ||
+                      objectsQuery.isFetching
                     }
-                    title="Refresh"
+                    onClick={() => {
+                      if (!activeConnection || !activeBucket || refreshingObjects) return;
+                      setRefreshingObjects(true);
+
+                      const minSpin = new Promise((resolve) => setTimeout(resolve, 350));
+
+                      void Promise.all([
+                        queryClient.fetchQuery({
+                          queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                          queryFn: () =>
+                            objectsApi.list({
+                              connectionId: activeConnection.id,
+                              bucket: activeBucket,
+                              prefix,
+                              refresh: true,
+                            }),
+                        }),
+                        minSpin,
+                      ])
+                        .catch(() => {})
+                        .finally(() => setRefreshingObjects(false));
+                    }}
+                    title={
+                      refreshingObjects || objectsQuery.isFetching ? "Refreshing..." : "Refresh"
+                    }
                   >
                     <RefreshCw
                       strokeWidth={1.5}
-                      className={cn("h-3.5 w-3.5", objectsQuery.isFetching && "animate-spin")}
+                      className={cn(
+                        "h-3.5 w-3.5",
+                        (refreshingObjects || objectsQuery.isFetching) && "animate-spin",
+                      )}
                     />
                   </Button>
                 </div>

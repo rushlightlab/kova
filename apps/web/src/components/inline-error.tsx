@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toFriendlyError } from "@/lib/errors";
@@ -11,10 +12,22 @@ export function InlineError({
 }: {
   error: unknown;
   fallback?: string;
-  onRetry?: () => void;
+  onRetry?: () => void | Promise<void>;
   className?: string;
 }) {
+  const [retrying, setRetrying] = useState(false);
   const friendly = toFriendlyError(error, fallback);
+
+  const handleRetry = async () => {
+    if (!onRetry || retrying) return;
+    setRetrying(true);
+
+    try {
+      await Promise.all([onRetry(), new Promise((resolve) => setTimeout(resolve, 350))]);
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   return (
     <div
@@ -36,11 +49,12 @@ export function InlineError({
           type="button"
           variant="outline"
           size="xs"
-          onClick={onRetry}
+          disabled={retrying}
+          onClick={() => void handleRetry()}
           className="shrink-0 border-destructive/30 bg-background text-foreground hover:bg-muted"
         >
-          <RefreshCw className="h-3 w-3" />
-          <span>Retry</span>
+          <RefreshCw className={cn("h-3 w-3", retrying && "animate-spin")} />
+          <span>{retrying ? "Retrying..." : "Retry"}</span>
         </Button>
       )}
     </div>

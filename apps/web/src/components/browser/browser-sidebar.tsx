@@ -273,9 +273,10 @@ export function BrowserSidebar({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              disabled={bucketsLoading || !activeConnection}
               onClick={onRefreshBuckets}
-              title="Refresh buckets"
-              className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+              title={bucketsLoading ? "Refreshing buckets..." : "Refresh buckets"}
+              className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
             >
               <RefreshCw
                 strokeWidth={1.5}
