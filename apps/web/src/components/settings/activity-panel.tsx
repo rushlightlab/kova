@@ -71,6 +71,10 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "multipart.cleanup",
   "user.disable",
   "user.enable",
+  "system.backup",
+  "system.backup_download",
+  "settings.backups",
+  "share.purge_expired",
 ] as const;
 
 const ACTIVITY_ACTION_LABELS = new Map<string, string>([
@@ -109,6 +113,10 @@ const ACTIVITY_ACTION_LABELS = new Map<string, string>([
   ["multipart.cleanup", "Uploads cleaned up"],
   ["user.disable", "User disabled"],
   ["user.enable", "User enabled"],
+  ["system.backup", "Database backed up"],
+  ["system.backup_download", "Backup downloaded"],
+  ["settings.backups", "Backup settings updated"],
+  ["share.purge_expired", "Expired shares purged"],
 ]);
 
 const SIGN_IN_METHOD_LABELS = new Map<string, string>([

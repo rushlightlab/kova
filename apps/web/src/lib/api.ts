@@ -1,6 +1,6 @@
 import type { IconColor, IconKind, ProviderKind } from "@kova/shared/providers";
 import type { AccountRole } from "@kova/shared/rbac";
-import type { ConnectionCapabilities } from "@kova/shared/schemas";
+import type { BackupSettings, ConnectionCapabilities } from "@kova/shared/schemas";
 
 export class ApiError extends Error {
   constructor(
@@ -991,5 +991,78 @@ export const userAccessApi = {
     apiFetch<{ ok: boolean; revoked: number }>(
       `/api/users/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" },
+    ),
+};
+
+export interface BackupFileDto {
+  name: string;
+  size: number;
+  createdAt: number;
+}
+
+export interface BackupOverviewDto {
+  supported: boolean;
+  reason: string | null;
+  directory: string | null;
+  settings: BackupSettings;
+  backups: BackupFileDto[];
+  latest: BackupFileDto | null;
+  lastJob: JobDto | null;
+  nextScheduledAt: number | null;
+}
+
+export interface WebhookStatsDto {
+  queueDepth: number;
+  sent: number;
+  retried: number;
+  dropped: number;
+  lastAttemptAt: number | null;
+  lastSuccessAt: number | null;
+  lastError: { message: string; status: number | null; at: number } | null;
+  since: number;
+}
+
+export interface MultipartBucketSummaryDto {
+  connectionId: string;
+  connectionName: string;
+  bucket: string;
+  count: number;
+  olderCount: number;
+  totalSize: number;
+  sizeComplete: boolean;
+  error: string | null;
+}
+
+export const LATEST_BACKUP_DOWNLOAD_URL = "/api/system/backups/latest/download";
+
+export const systemApi = {
+  backups: () => apiFetch<BackupOverviewDto>("/api/system/backups"),
+  saveBackupSettings: (body: BackupSettings) =>
+    apiFetch<{ settings: BackupSettings }>("/api/system/backups/settings", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  backupNow: () => apiFetch<{ job: JobDto }>("/api/system/backups", { method: "POST" }),
+  storage: () =>
+    apiFetch<{ expiredShares: number; multipartDefaultHours: number }>("/api/system/storage"),
+  purgeExpiredShares: () =>
+    apiFetch<{ purged: number }>("/api/system/storage/shares/purge", { method: "POST" }),
+  scanMultipart: (olderThanHours: number) =>
+    apiFetch<{ olderThanHours: number; buckets: MultipartBucketSummaryDto[]; truncated: boolean }>(
+      `/api/system/storage/multipart?olderThanHours=${encodeURIComponent(String(olderThanHours))}`,
+    ),
+  cleanupMultipart: (connectionId: string, bucket: string, olderThanHours: number) =>
+    apiFetch<{ aborted: number; failed: number }>(
+      `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/cleanup-multipart`,
+      { method: "POST", body: JSON.stringify({ olderThanHours }) },
+    ),
+  webhook: () =>
+    apiFetch<{ configured: boolean; url: string | null; stats: WebhookStatsDto | null }>(
+      "/api/settings/activity/webhook",
+    ),
+  testWebhook: (url?: string) =>
+    apiFetch<{ ok: boolean; status: number | null; error: string | null; durationMs: number }>(
+      "/api/settings/activity/webhook/test",
+      { method: "POST", body: JSON.stringify(url ? { url } : {}) },
     ),
 };
