@@ -1,6 +1,13 @@
+# Quick Compose deployment using .env:
+#   cp .env.example .env
+#   # Set KOVA_ENCRYPTION_KEY=$(openssl rand -hex 32) in .env
+#   docker compose -f docker-compose.example.yml up -d
+#
+# For automatic HTTPS with Caddy on a single VPS, use deploy/docker-compose.tls.yml.
+
 services:
   kova:
-    image: ghcr.io/rushlightlab/kova:latest
+    image: ghcr.io/rushlightlab/kova:0.1.0
     container_name: kova
     restart: unless-stopped
     read_only: true
@@ -14,22 +21,17 @@ services:
     ports:
       # Bind to loopback when fronted by Caddy/Nginx/Traefik; change to "3000:3000" only for direct LAN access
       - "127.0.0.1:3000:3000"
-    environment:
-      # Generate with: openssl rand -hex 32
-      KOVA_ENCRYPTION_KEY: "replace-with-64-hex-char-key"
-      KOVA_BASE_URL: "https://kova.example.com"
-      # Recommended for headless or internet-facing first run (skips open /setup):
-      # KOVA_ADMIN_EMAIL: "admin@example.com"
-      # KOVA_ADMIN_PASSWORD: "replace-with-strong-password"
-      # Set true if connecting to local LAN/Docker MinIO, Garage, or RustFS
-      KOVA_ALLOW_PRIVATE_ENDPOINTS: "false"
-      # Set if behind Caddy, Nginx, Traefik, or Cloudflare
-      # KOVA_TRUSTED_PROXIES: "127.0.0.1,10.0.0.0/8,172.16.0.0/12"
-      # Uncomment ONLY when directly behind Cloudflare (never on generic proxies):
-      # KOVA_CLIENT_IP_HEADER: "cf-connecting-ip"
+    env_file:
+      - path: .env
+        required: false
     volumes:
       # Named volume initializes with UID/GID 65532 (nonroot); if bind-mounting a host directory, chown 65532:65532
       - kova_data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   kova_data:

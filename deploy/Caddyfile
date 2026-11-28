@@ -1,0 +1,14 @@
+# Caddy terminates TLS and forwards to Kova over the Compose network.
+# Set KOVA_DOMAIN in .env and point DNS at this server.
+{$KOVA_DOMAIN:kova.example.com} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy kova:3000
+}

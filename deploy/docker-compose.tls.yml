@@ -1,0 +1,77 @@
+# HTTPS deployment: Caddy obtains certificates, Kova is not published directly.
+# Copy deploy/docker-compose.tls.yml and deploy/Caddyfile into a directory,
+# create .env with KOVA_DOMAIN, KOVA_BASE_URL, and KOVA_ENCRYPTION_KEY, then run:
+#
+#   docker compose -f docker-compose.tls.yml up -d
+#
+# On platforms that manage Traefik (Dokploy/Coolify), see the docs instead:
+# https://kova.rushlightlab.com/docs/deploy/
+
+services:
+  kova:
+    image: ghcr.io/rushlightlab/kova:0.1.0
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    expose:
+      - "3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      KOVA_BASE_URL: ${KOVA_BASE_URL:?set KOVA_BASE_URL=https://your.domain}
+      KOVA_ENCRYPTION_KEY: ${KOVA_ENCRYPTION_KEY:?set KOVA_ENCRYPTION_KEY=$(openssl rand -hex 32)}
+      # Caddy is the only proxy in front of Kova on this dedicated network.
+      KOVA_TRUSTED_PROXIES: 172.30.0.10/32
+    volumes:
+      - kova_data:/data
+    networks:
+      - kova
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - kova
+    environment:
+      KOVA_DOMAIN: ${KOVA_DOMAIN:-kova.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      kova:
+        ipv4_address: 172.30.0.10
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  kova_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  kova:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
