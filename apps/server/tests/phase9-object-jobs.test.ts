@@ -8,6 +8,7 @@ import { createOpsHarness, type JsonBody } from "./ops-harness";
 import { readJson, type MockS3Record } from "./test-helpers";
 
 const KEY_A = "AKIA-TEST-1234";
+const KEY_B = "AKIA-OTHER-9876";
 
 function deferred() {
   let release: () => void = () => undefined;
@@ -443,6 +444,192 @@ describe("bulk-rename job", () => {
     );
 
     expect(overwrite.status).toBe(403);
+  });
+});
+
+describe("cross-copy job", () => {
+  async function twoProviders() {
+    const source = new FakeS3();
+    const dest = new FakeS3();
+    const t = await setup({ [KEY_A]: source, [KEY_B]: dest });
+    const destConnectionId = await t.h.createConnection("backup", KEY_B);
+
+    return { ...t, source, dest, destConnectionId };
+  }
+
+  it("streams files and folders to another connection with their metadata", async () => {
+    const t = await twoProviders();
+
+    t.source.put("media", "site/index.html", {
+      body: "<h1>hi</h1>",
+      contentType: "text/html",
+      cacheControl: "no-cache",
+      contentDisposition: "inline",
+      metadata: { build: "42" },
+    });
+
+    t.source.put("media", "site/assets/app.js", { body: "console.log(1)" });
+    t.source.put("media", "site/readme.md", { body: "# readme" });
+    seed(t.source, "media", "site/logs/", 1_100);
+
+    const job = await t.startJob("copy", {
+      sourceConnectionId: t.connectionId,
+      sourceBucket: "media",
+      sourceBase: "site/",
+      keys: ["site/readme.md"],
+      prefixes: ["site/assets/", "site/logs/"],
+      destConnectionId: t.destConnectionId,
+      destBucket: "mirror",
+      destPrefix: "copy/",
+    });
+
+    const done = await t.finish(job);
+
+    expect(done).toMatchObject({ status: "succeeded", result: { copied: 1_102, failed: 0 } });
+    expect(t.dest.keys("mirror")).toContain("copy/assets/app.js");
+    expect(t.dest.keys("mirror")).toContain("copy/readme.md");
+    expect(t.dest.keys("mirror")).not.toContain("copy/index.html");
+    expect(t.source.keys("media")).toHaveLength(1_103);
+
+    const html = await t.startJob("copy", {
+      sourceConnectionId: t.connectionId,
+      sourceBucket: "media",
+      sourceBase: "site/",
+      keys: ["site/index.html"],
+      destConnectionId: t.destConnectionId,
+      destBucket: "mirror",
+      destPrefix: "copy/",
+    });
+
+    await t.finish(html);
+
+    const copied = t.dest.get("mirror", "copy/index.html");
+
+    expect(new TextDecoder().decode(copied?.body)).toBe("<h1>hi</h1>");
+    expect(copied).toMatchObject({
+      contentType: "text/html",
+      cacheControl: "no-cache",
+      contentDisposition: "inline",
+      metadata: { build: "42" },
+    });
+    expect((await t.h.activity("object.copy")).length).toBe(2);
+  });
+
+  it("skips existing files, or copies only newer or different ones", async () => {
+    const t = await twoProviders();
+    t.dest.put("mirror", "same.txt", {
+      body: "same",
+      lastModified: new Date(Date.UTC(2030, 0, 1)),
+    });
+    t.dest.put("mirror", "changed.txt", { body: "old" });
+    t.source.put("media", "same.txt", { body: "same" });
+    t.source.put("media", "changed.txt", { body: "changed!" });
+    t.source.put("media", "new.txt", { body: "new" });
+
+    const body = {
+      sourceConnectionId: t.connectionId,
+      sourceBucket: "media",
+      keys: ["same.txt", "changed.txt", "new.txt"],
+      destConnectionId: t.destConnectionId,
+      destBucket: "mirror",
+    };
+
+    const planRes = await t.h.jsonRequest("/api/object-jobs/copy/plan", "POST", t.h.adminCookie, {
+      ...body,
+      mode: "newer-or-different",
+    });
+
+    expect((await readJson<{ plan: JsonBody }>(planRes)).plan).toMatchObject({
+      copy: { objects: 2, bytes: 11 },
+      overwrite: { objects: 1 },
+      skip: { objects: 1, bytes: 4 },
+      truncated: false,
+    });
+
+    const skipJob = await t.startJob("copy", { ...body, mode: "skip-existing" });
+    expect((await t.finish(skipJob)).result).toMatchObject({ copied: 1, skipped: 2 });
+    expect(new TextDecoder().decode(t.dest.get("mirror", "changed.txt")?.body)).toBe("old");
+
+    const newerJob = await t.startJob("copy", { ...body, mode: "newer-or-different" });
+    expect((await t.finish(newerJob)).result).toMatchObject({ copied: 1, skipped: 2 });
+    expect(new TextDecoder().decode(t.dest.get("mirror", "changed.txt")?.body)).toBe("changed!");
+  });
+
+  it("needs read on the source, upload on the destination and edit to overwrite", async () => {
+    const t = await twoProviders();
+
+    const reader = await t.h.createMember("rea@example.com", [
+      { connectionId: t.connectionId, bucket: null, prefix: null, permissions: ["objects:read"] },
+    ]);
+
+    const uploader = await t.h.createMember("upl@example.com", [
+      { connectionId: t.connectionId, bucket: null, prefix: null, permissions: ["objects:read"] },
+      {
+        connectionId: t.destConnectionId,
+        bucket: "mirror",
+        prefix: null,
+        permissions: ["objects:upload"],
+      },
+    ]);
+
+    const body = {
+      sourceConnectionId: t.connectionId,
+      sourceBucket: "media",
+      keys: ["a.txt"],
+      destConnectionId: t.destConnectionId,
+      destBucket: "mirror",
+    };
+
+    expect((await t.start("copy", body, reader.cookie)).status).toBe(403);
+    expect((await t.start("copy", { ...body, mode: "overwrite" }, uploader.cookie)).status).toBe(
+      403,
+    );
+    expect((await t.start("copy", body, uploader.cookie)).status).toBe(202);
+  });
+
+  it("refuses to copy a folder into itself", async () => {
+    const t = await setup();
+
+    const res = await t.start("copy", {
+      sourceConnectionId: t.connectionId,
+      sourceBucket: "media",
+      prefixes: ["a/"],
+      destConnectionId: t.connectionId,
+      destBucket: "media",
+      destPrefix: "a/",
+    });
+
+    expect(res.status).toBe(400);
+  });
+
+  it("stops copying when cancelled", async () => {
+    const t = await twoProviders();
+    seed(t.source, "media", "big/", 1_500);
+    const gate = deferred();
+    let lists = 0;
+
+    t.source.beforeCommand = async (name) => {
+      if (name === "ListObjectsV2Command" && ++lists === 2) await gate.promise;
+    };
+
+    const job = await t.startJob("copy", {
+      sourceConnectionId: t.connectionId,
+      sourceBucket: "media",
+      prefixes: ["big/"],
+      destConnectionId: t.destConnectionId,
+      destBucket: "mirror",
+    });
+
+    while (lists < 2) await Bun.sleep(2);
+
+    await t.h.jsonRequest(`/api/jobs/${job.id}/cancel`, "POST", t.h.adminCookie);
+    gate.release();
+
+    const done = await t.finish(job);
+
+    expect(done.status).toBe("cancelled");
+    expect(done.result).toMatchObject({ copied: 1_000 });
+    expect(t.dest.keys("mirror")).toHaveLength(1_000);
   });
 });
 

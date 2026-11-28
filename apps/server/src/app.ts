@@ -26,6 +26,7 @@ import { createJobsRoutes } from "./routes/jobs";
 import { createBackupJobHandler } from "./jobs/backup-job";
 import { createReindexJobHandler } from "./jobs/reindex-job";
 import { createBulkRenameJobHandler } from "./jobs/bulk-rename-job";
+import { createCrossCopyJobHandler } from "./jobs/cross-copy-job";
 import { createPrefixDeleteJobHandler } from "./jobs/prefix-delete-job";
 import { createPrefixMoveJobHandler } from "./jobs/prefix-move-job";
 import { createSystemRoutes } from "./routes/system";
@@ -127,6 +128,7 @@ export function createApp(options: CreateAppOptions) {
   jobRunner.register(createPrefixDeleteJobHandler(objectJobDeps));
   jobRunner.register(createPrefixMoveJobHandler(objectJobDeps));
   jobRunner.register(createBulkRenameJobHandler(objectJobDeps));
+  jobRunner.register(createCrossCopyJobHandler(objectJobDeps));
 
   const app = new Hono<{ Variables: AppVariables }>();
   const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");

@@ -5,6 +5,12 @@ import { requireAuth, type AppVariables } from "../auth/middleware";
 import { loadScopeEvaluator, type ScopeTarget } from "../auth/rbac-check";
 import type { KovaDb } from "../db/client";
 import { BULK_RENAME_JOB_TYPE, bulkRenameParamsSchema } from "../jobs/bulk-rename-job";
+import {
+  CROSS_COPY_JOB_TYPE,
+  copyDestinationKey,
+  crossCopyParamsSchema,
+  planCrossCopy,
+} from "../jobs/cross-copy-job";
 import { loadJobConnection, scanPrefix, type ConnectionRow } from "../jobs/object-job-support";
 import { PREFIX_DELETE_JOB_TYPE, prefixDeleteParamsSchema } from "../jobs/prefix-delete-job";
 import { PREFIX_MOVE_JOB_TYPE, prefixMoveParamsSchema } from "../jobs/prefix-move-job";
@@ -17,6 +23,9 @@ export const PREVIEW_MAX_OBJECTS = 10_000;
 
 /** Files a folder can contribute to a bulk rename. */
 export const LIST_MAX_OBJECTS = 5_000;
+
+/** Source objects a copy dry run compares with the destination. */
+export const COPY_PLAN_MAX_OBJECTS = 10_000;
 
 const folderPrefix = z
   .string()
@@ -307,6 +316,98 @@ export function createObjectJobsRoutes(deps: {
     }
 
     return enqueue(c, BULK_RENAME_JOB_TYPE, params);
+  });
+
+  function copyTargets(params: z.infer<typeof crossCopyParamsSchema>): ScopeTarget[] {
+    const targets: ScopeTarget[] = [];
+
+    for (const key of [...params.keys, ...params.prefixes]) {
+      targets.push({
+        connectionId: params.sourceConnectionId,
+        bucket: params.sourceBucket,
+        key,
+        permission: "objects:read",
+      });
+    }
+
+    for (const sourceKey of [...params.keys, ...params.prefixes]) {
+      const key = copyDestinationKey(params, sourceKey);
+
+      targets.push({
+        connectionId: params.destConnectionId,
+        bucket: params.destBucket,
+        key,
+        permission: "objects:upload",
+      });
+
+      if (params.mode !== "skip-existing") {
+        targets.push({
+          connectionId: params.destConnectionId,
+          bucket: params.destBucket,
+          key,
+          permission: "objects:edit",
+        });
+      }
+    }
+
+    return targets;
+  }
+
+  async function copyConnections(params: z.infer<typeof crossCopyParamsSchema>) {
+    const source = await connectionOrNull(params.sourceConnectionId);
+    const dest = await connectionOrNull(params.destConnectionId);
+
+    return source && dest ? { source, dest } : null;
+  }
+
+  // Dry run: how many objects/bytes a copy would copy, overwrite or skip
+  app.post("/copy/plan", requireAuth(), async (c) => {
+    const parsed = await readBody(c, crossCopyParamsSchema);
+
+    if (!parsed.success)
+      return c.json({ error: firstIssue(parsed.error), code: "VALIDATION_ERROR" }, 400);
+
+    const params = parsed.data;
+    const denied = await firstDenied(c, copyTargets(params));
+
+    if (denied) return forbidden(c, denied);
+
+    const conns = await copyConnections(params);
+
+    if (!conns) return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+
+    try {
+      const plan = await planCrossCopy(
+        { source: clientPool.getClient(conns.source), dest: clientPool.getClient(conns.dest) },
+        params,
+        COPY_PLAN_MAX_OBJECTS,
+      );
+
+      return c.json({ plan, limit: COPY_PLAN_MAX_OBJECTS });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+  });
+
+  // Copy objects/folders to another bucket or connection as a job
+  app.post("/copy", requireAuth(), async (c) => {
+    const parsed = await readBody(c, crossCopyParamsSchema);
+
+    if (!parsed.success)
+      return c.json({ error: firstIssue(parsed.error), code: "VALIDATION_ERROR" }, 400);
+
+    const params = parsed.data;
+    const denied = await firstDenied(c, copyTargets(params));
+
+    if (denied) return forbidden(c, denied);
+
+    if (!(await copyConnections(params))) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    return enqueue(c, CROSS_COPY_JOB_TYPE, params);
   });
 
   return app;
