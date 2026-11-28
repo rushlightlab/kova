@@ -1135,6 +1135,7 @@ export function createObjectsRoutes(deps: {
     const bucket = c.req.query("bucket");
     const key = c.req.query("key");
     const download = c.req.query("download") === "1";
+    const versionId = c.req.query("versionId") || undefined;
 
     if (!connectionId || !bucket || !key) {
       return c.json(
@@ -1173,6 +1174,7 @@ export function createObjectsRoutes(deps: {
       const getInput: ConstructorParameters<typeof GetObjectCommand>[0] = {
         Bucket: bucket,
         Key: key,
+        VersionId: versionId,
       };
 
       if (range) {
@@ -1220,6 +1222,7 @@ export function createObjectsRoutes(deps: {
             metadata: {
               mode: "proxy",
               download,
+              version_id: versionId,
             },
           });
         }

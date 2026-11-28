@@ -40,6 +40,7 @@ import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUserAccessRoutes } from "./routes/user-access";
 import { createUsersRoutes } from "./routes/users";
+import { createVersionsRoutes } from "./routes/versions";
 import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
 import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
@@ -420,6 +421,10 @@ export function createApp(options: CreateAppOptions) {
       clientPool,
       cache: storageCache,
     }),
+  );
+  app.route(
+    "/api/versions",
+    createVersionsRoutes({ db: dbHandle.db, clientPool, cache: storageCache }),
   );
   app.route(
     "/api/multipart",

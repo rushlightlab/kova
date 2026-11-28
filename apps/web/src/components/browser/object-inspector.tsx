@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { CopyLinkMenu } from "@/components/browser/inspector/copy-link-menu";
 import { MetadataForm } from "@/components/browser/inspector/metadata-form";
 import { ObjectDetails } from "@/components/browser/inspector/object-details";
+import { VersionHistory } from "@/components/browser/inspector/version-history";
 import { ObjectPreview } from "@/components/browser/object-preview";
 import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
 import { InlineError } from "@/components/inline-error";
@@ -42,7 +43,13 @@ import {
 } from "@/lib/queries";
 import { resolveShareUrl } from "@/lib/share-url";
 
-type InspectorTab = "preview" | "metadata";
+const INSPECTOR_TABS = ["preview", "metadata", "versions"] as const;
+
+type InspectorTab = (typeof INSPECTOR_TABS)[number];
+
+function isInspectorTab(value: string): value is InspectorTab {
+  return INSPECTOR_TABS.some((tab) => tab === value);
+}
 
 export interface ObjectInspectorProps {
   connection: ConnectionDto;
@@ -160,12 +167,12 @@ export function ObjectInspector({
             type="single"
             value={tab}
             onValueChange={(v) => {
-              if (v === "preview" || v === "metadata") setTab(v);
+              if (isInspectorTab(v)) setTab(v);
             }}
             aria-label="Inspector view"
             className="h-7 rounded-md border border-input bg-background p-0.5"
           >
-            {(["preview", "metadata"] as const).map((value) => (
+            {INSPECTOR_TABS.map((value) => (
               <ToggleGroupItem
                 key={value}
                 value={value}
@@ -358,6 +365,18 @@ export function ObjectInspector({
               editDeniedReason={permissions.reason("edit")}
               onDirtyChange={setMetadataDirty}
               onSaved={refreshHead}
+            />
+          </div>
+
+          <div hidden={tab !== "versions"}>
+            <VersionHistory
+              connectionId={connection.id}
+              bucket={bucket}
+              objectKey={objectKey}
+              head={headQuery.data}
+              permissions={permissions}
+              active={tab === "versions"}
+              onChanged={() => void refreshHead()}
             />
           </div>
         </div>
