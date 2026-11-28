@@ -1,4 +1,4 @@
-import { ApiError } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
 
 export interface ZipRequest {
   connectionId: string;
@@ -7,92 +7,29 @@ export interface ZipRequest {
   filename: string;
 }
 
-interface SaveFileHandle {
-  createWritable: () => Promise<WritableStream<Uint8Array>>;
-}
+/** How long the hidden download frame is kept; the browser owns the download by then. */
+const FRAME_CLEANUP_MS = 5 * 60_000;
 
-interface SavePickerWindow {
-  showSaveFilePicker?: (options: {
-    suggestedName: string;
-    types: Array<{ description: string; accept: Record<string, string[]> }>;
-  }) => Promise<SaveFileHandle>;
-}
-
-async function requestZip(request: ZipRequest): Promise<Response> {
-  const res = await fetch("/api/objects/zip", {
+/**
+ * Downloads a ZIP of the selected files. The server checks access and size and hands
+ * back a single-use link valid for about a minute; loading it in a hidden frame lets
+ * the browser's own download manager stream the archive to disk in every browser,
+ * with progress and without holding it in memory. Errors before the link is issued
+ * (permissions, the 512 MiB cap) reject with the server's message.
+ */
+export async function downloadZip(request: ZipRequest, win: Window = window): Promise<void> {
+  const { url } = await apiFetch<{ url: string; expiresIn: number }>("/api/objects/zip-link", {
     method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
   });
 
-  if (!res.ok) {
-    let message = "ZIP download failed";
-    let code = "ZIP_FAILED";
+  const frame = win.document.createElement("iframe");
 
-    try {
-      // SAFETY: Kova API errors are JSON objects with optional error/code fields.
-      const body = (await res.json()) as { error?: string; code?: string };
-
-      message = body.error ?? message;
-      code = body.code ?? code;
-    } catch {
-      // non-JSON error body
-    }
-
-    throw new ApiError(res.status, code, message);
-  }
-
-  return res;
-}
-
-/**
- * Downloads a ZIP of the selected files. Where the File System Access API exists
- * (Chromium), the archive streams straight to disk and never sits in memory; other
- * browsers fall back to an in-memory blob (the server caps archives at 512 MiB).
- * Resolves false if the user cancelled the save dialog.
- */
-export async function downloadZip(request: ZipRequest, win: Window = window): Promise<boolean> {
-  // SAFETY: showSaveFilePicker is optional browser API surface; absent outside Chromium.
-  const picker = (win as Window & SavePickerWindow).showSaveFilePicker;
-
-  if (picker) {
-    let handle: SaveFileHandle;
-
-    try {
-      // Ask for the file first, while the click still counts as a user gesture.
-      handle = await picker.call(win, {
-        suggestedName: request.filename,
-        types: [{ description: "ZIP archive", accept: { "application/zip": [".zip"] } }],
-      });
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return false;
-
-      throw err;
-    }
-
-    const res = await requestZip(request);
-    const writable = await handle.createWritable();
-
-    if (res.body) {
-      await res.body.pipeTo(writable);
-    } else {
-      const writer = writable.getWriter();
-      await writer.write(new Uint8Array(await res.arrayBuffer()));
-      await writer.close();
-    }
-
-    return true;
-  }
-
-  const res = await requestZip(request);
-  const url = URL.createObjectURL(await res.blob());
-  const a = win.document.createElement("a");
-
-  a.href = url;
-  a.download = request.filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
-
-  return true;
+  frame.hidden = true;
+  frame.title = `Download ${request.filename}`;
+  frame.setAttribute("aria-hidden", "true");
+  frame.dataset.kovaDownload = "zip";
+  frame.src = url;
+  win.document.body.append(frame);
+  win.setTimeout(() => frame.remove(), FRAME_CLEANUP_MS);
 }
