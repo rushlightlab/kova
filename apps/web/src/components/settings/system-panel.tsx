@@ -40,6 +40,8 @@ import {
   type MultipartBucketSummaryDto,
 } from "@/lib/api";
 import { formatBytes } from "@/lib/uploader";
+import { describeObjectJob } from "@/lib/object-jobs";
+import { isObjectJobType } from "@kova/shared/object-jobs";
 import { cn } from "@/lib/utils";
 
 const JOB_STATUS_BADGES = new Map<
@@ -115,6 +117,12 @@ export function describeJob(job: JobDto): JobDescription {
       target: name ? String(name) : String(job.params["trigger"] ?? "manual"),
       progress: total ? `step ${current} of ${total}` : "",
     };
+  }
+
+  if (isObjectJobType(job.type)) {
+    const view = describeObjectJob(job);
+
+    return { title: view.title, target: view.target, progress: view.summary };
   }
 
   const words = job.type.replace(/[._-]+/g, " ").trim();
@@ -237,7 +245,7 @@ function JobsCard() {
         <p className="font-mono text-xs text-muted-foreground">
           {jobsQuery.isLoading
             ? "Loading…"
-            : "No background jobs yet. Reindexing and backups show up here."}
+            : "No background jobs yet. Reindexing, backups, folder moves and copies show up here."}
         </p>
       ) : (
         <ul className="-my-2 divide-y divide-border">
