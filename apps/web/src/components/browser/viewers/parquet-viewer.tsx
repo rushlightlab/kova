@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
-import { asyncBufferFromUrl, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
+import {
+  asyncBufferFromUrl,
+  cachedAsyncBuffer,
+  parquetMetadataAsync,
+  parquetReadObjects,
+} from "hyparquet";
 import { compressors } from "hyparquet-compressors";
 import { Database, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HintTooltip } from "@/components/ui/tooltip";
+
+/** Rows read for the preview: only the row groups holding them are fetched. */
+export const PARQUET_PREVIEW_ROWS = 100;
 
 interface ColumnInfo {
   name: string;
@@ -21,7 +29,7 @@ export default function ParquetViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const loadKey = `${url}::${size}::${fullscreen ? "1" : "0"}`;
+  const loadKey = `${url}::${size}`;
 
   const [state, setState] = useState<{
     key: string | null;
@@ -37,7 +45,8 @@ export default function ParquetViewer({
     let cancelled = false;
 
     async function load() {
-      const file = await asyncBufferFromUrl({ url, byteLength: size });
+      // Footer + needed column chunks via HTTP Range; cached so the footer is read once
+      const file = cachedAsyncBuffer(await asyncBufferFromUrl({ url, byteLength: size }));
       const metadata = await parquetMetadataAsync(file);
 
       const schemaCols: ColumnInfo[] = metadata.schema
@@ -48,13 +57,12 @@ export default function ParquetViewer({
           type: String(s.logical_type?.type ?? s.converted_type ?? s.type ?? "UNKNOWN"),
         }));
 
-      const limit = fullscreen ? 250 : 60;
-
       const data = await parquetReadObjects({
         file,
+        metadata,
         compressors,
         rowStart: 0,
-        rowEnd: Math.min(Number(metadata.num_rows), limit),
+        rowEnd: Math.min(Number(metadata.num_rows), PARQUET_PREVIEW_ROWS),
       });
 
       const formattedRows: Record<string, string>[] = data.map((rawRow) => {
@@ -93,7 +101,7 @@ export default function ParquetViewer({
     return () => {
       cancelled = true;
     };
-  }, [url, size, fullscreen, loadKey]);
+  }, [url, size, loadKey]);
 
   if (state.key !== loadKey) {
     return (
