@@ -1,5 +1,10 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import {
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  type GetObjectCommandOutput,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
@@ -124,6 +129,36 @@ const publicUploadSchema = z.object({
 });
 
 const MAX_UNIQUE_NAME_ATTEMPTS = 20;
+
+type ShareRow = typeof shareLinks.$inferSelect;
+
+interface ShareUnavailable {
+  status: 404 | 410;
+  code: "NOT_FOUND" | "SHARE_EXPIRED" | "DOWNLOAD_LIMIT_REACHED";
+  error: string;
+}
+
+type ShareLookup =
+  | { share: ShareRow; unavailable: null }
+  | { share: null; unavailable: ShareUnavailable };
+
+const SHARE_REVOKED: ShareUnavailable = {
+  status: 404,
+  code: "NOT_FOUND",
+  error: "This share link does not exist or was revoked.",
+};
+
+const SHARE_EXPIRED: ShareUnavailable = {
+  status: 410,
+  code: "SHARE_EXPIRED",
+  error: "This share link has expired.",
+};
+
+const SHARE_LIMIT_REACHED: ShareUnavailable = {
+  status: 410,
+  code: "DOWNLOAD_LIMIT_REACHED",
+  error: "This share link has reached its download limit.",
+};
 
 /**
  * Strict prefix jail sanitizer: blocks `.` and `..`, leading `/`, backslashes,
@@ -785,61 +820,65 @@ export function createPublicSharesRoutes(deps: {
     ttl: 15 * 60_000,
   });
 
+  /**
+   * Loads an active share or explains why it is unavailable. Orphaned links (creator
+   * deleted, `created_by` NULL) are treated as revoked; member-created links are
+   * re-checked against the creator's current scope rules on every request.
+   */
   async function resolveActiveShare(
     token: string,
     requiredPermission?: "list" | "objects:read" | "objects:upload",
-  ) {
+  ): Promise<ShareLookup> {
     const [share] = await db.select().from(shareLinks).where(eq(shareLinks.token, token)).limit(1);
 
-    if (!share) return null;
+    if (!share || !share.createdBy) return { share: null, unavailable: SHARE_REVOKED };
 
-    if (share.expiresAt && share.expiresAt < Date.now()) return null;
+    if (share.expiresAt && share.expiresAt < Date.now()) {
+      return { share: null, unavailable: SHARE_EXPIRED };
+    }
 
     if (share.maxDownloads !== null && share.downloadCount >= share.maxDownloads) {
-      return null;
+      return { share: null, unavailable: SHARE_LIMIT_REACHED };
     }
 
-    // Re-check that the share creator (if a non-admin member) still holds authority over this target
-    if (share.createdBy) {
-      const [creator] = await db
-        .select()
-        .from(userTable)
-        .where(eq(userTable.id, share.createdBy))
-        .limit(1);
+    const [creator] = await db
+      .select()
+      .from(userTable)
+      .where(eq(userTable.id, share.createdBy))
+      .limit(1);
 
-      if (!creator) return null;
+    if (!creator) return { share: null, unavailable: SHARE_REVOKED };
 
-      if (creator.role !== "admin") {
-        const memberUser = { id: creator.id, role: "member" as const };
+    if (creator.role !== "admin") {
+      const memberUser = { id: creator.id, role: "member" as const };
 
-        const canManage = await hasScopePermission(db, memberUser, {
-          connectionId: share.connectionId,
-          bucket: share.bucket,
-          key: share.prefix,
-          permission: "shares:manage",
-        });
+      const canManage = await hasScopePermission(db, memberUser, {
+        connectionId: share.connectionId,
+        bucket: share.bucket,
+        key: share.prefix,
+        permission: "shares:manage",
+      });
 
-        if (!canManage) return null;
+      if (!canManage) return { share: null, unavailable: SHARE_REVOKED };
 
-        const effectivePerm: ScopePermission =
-          requiredPermission === "list"
-            ? share.mode === "upload"
-              ? "objects:upload"
-              : "objects:read"
-            : (requiredPermission ?? (share.mode === "upload" ? "objects:upload" : "objects:read"));
+      const effectivePerm: ScopePermission =
+        requiredPermission === "list"
+          ? share.mode === "upload"
+            ? "objects:upload"
+            : "objects:read"
+          : (requiredPermission ?? (share.mode === "upload" ? "objects:upload" : "objects:read"));
 
-        const hasObjPerm = await hasScopePermission(db, memberUser, {
-          connectionId: share.connectionId,
-          bucket: share.bucket,
-          key: share.prefix,
-          permission: effectivePerm,
-        });
+      const hasObjPerm = await hasScopePermission(db, memberUser, {
+        connectionId: share.connectionId,
+        bucket: share.bucket,
+        key: share.prefix,
+        permission: effectivePerm,
+      });
 
-        if (!hasObjPerm) return null;
-      }
+      if (!hasObjPerm) return { share: null, unavailable: SHARE_REVOKED };
     }
 
-    return share;
+    return { share, unavailable: null };
   }
 
   function isUnlocked(c: Context, share: typeof shareLinks.$inferSelect) {
@@ -855,14 +894,54 @@ export function createPublicSharesRoutes(deps: {
     return share.prefix.endsWith("/") ? share.prefix : `${share.prefix}/`;
   }
 
+  /** Atomically counts one download; false when a concurrent request used the last slot. */
+  async function reserveDownloadSlot(shareId: string): Promise<boolean> {
+    const reserved = await db
+      .update(shareLinks)
+      .set({ downloadCount: sql`${shareLinks.downloadCount} + 1` })
+      .where(
+        and(
+          eq(shareLinks.id, shareId),
+          or(
+            isNull(shareLinks.maxDownloads),
+            lt(shareLinks.downloadCount, shareLinks.maxDownloads),
+          ),
+        ),
+      )
+      .returning({ id: shareLinks.id });
+
+    return reserved.length > 0;
+  }
+
+  async function recordShareDownload(
+    c: Context,
+    share: ShareRow,
+    conn: { id: string; name: string },
+    key: string,
+    kind: "file" | "zip",
+    extra: Record<string, number> = {},
+  ) {
+    await recordActivity(db, {
+      category: "share",
+      action: "share.download",
+      actorType: "share_link",
+      actorId: share.id,
+      actorName: `share:${share.id.slice(0, 8)}`,
+      connectionId: conn.id,
+      connectionName: conn.name,
+      bucket: share.bucket,
+      key,
+      ipAddress: c.get("clientIp"),
+      metadata: { token_id: share.id, downloaded_key: key, download_kind: kind, ...extra },
+    });
+  }
+
   // Public share metadata & prefix-jailed object listing
   app.get("/:token", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "list");
+    const { share, unavailable } = await resolveActiveShare(token, "list");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired", code: "NOT_FOUND" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     // Zero filename or bucket leakage before password unlock
     if (!isUnlocked(c, share)) {
@@ -997,11 +1076,9 @@ export function createPublicSharesRoutes(deps: {
   // Password unlock endpoint -> sets signed HttpOnly cookie
   app.post("/:token/unlock", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "list");
+    const { share, unavailable } = await resolveActiveShare(token, "list");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     const now = Date.now();
     const failEntry = failedUnlocks.get(share.id);
@@ -1068,11 +1145,9 @@ export function createPublicSharesRoutes(deps: {
   // Prefix-jailed download (atomic reservation; single-use proxy stream when capped, else 302 presign)
   app.get("/:token/download", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "objects:read");
+    const { share, unavailable } = await resolveActiveShare(token, "objects:read");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     if (share.mode === "upload") {
       return c.json({ error: "Downloads are disabled on this link" }, 403);
@@ -1119,72 +1194,61 @@ export function createPublicSharesRoutes(deps: {
       return c.json({ error: "Share target unavailable" }, 404);
     }
 
-    // Atomically reserve a download slot before issuing the object or presigned URL
-    const reserved = await db
-      .update(shareLinks)
-      .set({ downloadCount: sql`${shareLinks.downloadCount} + 1` })
-      .where(
-        and(
-          eq(shareLinks.id, share.id),
-          or(
-            isNull(shareLinks.maxDownloads),
-            lt(shareLinks.downloadCount, shareLinks.maxDownloads),
-          ),
-        ),
-      )
-      .returning({ id: shareLinks.id });
-
-    if (reserved.length === 0) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
-
-    await recordActivity(db, {
-      category: "share",
-      action: "share.download",
-      actorType: "share_link",
-      actorId: share.id,
-      actorName: `share:${share.id.slice(0, 8)}`,
-      connectionId: conn.id,
-      connectionName: conn.name,
-      bucket: share.bucket,
-      key: fullKey,
-      ipAddress: c.get("clientIp"),
-      metadata: { token_id: share.id, downloaded_key: fullKey },
-    });
-
     const client = clientPool.getClient(conn);
     const filename = sanitizeDispositionFilename(fullKey.split("/").pop() || "download");
 
-    // For download-capped shares, stream directly through Kova so one counted download equals one fetch
+    // For download-capped shares, stream directly through Kova so one counted download equals one
+    // fetch. The slot is reserved only once GetObject succeeded, so missing files never use it up.
     if (share.maxDownloads !== null) {
+      let obj: GetObjectCommandOutput;
+
       try {
-        const obj = await client.send(
-          new GetObjectCommand({
-            Bucket: share.bucket,
-            Key: fullKey,
-          }),
-        );
-
-        const headers = new Headers();
-        headers.set("Content-Type", "application/octet-stream");
-        headers.set("Content-Disposition", `attachment; filename="${filename}"`);
-        headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.set("Cache-Control", "no-store");
-
-        if (obj.ContentLength !== undefined) {
-          headers.set("Content-Length", String(obj.ContentLength));
-        }
-
-        const bodyStream = obj.Body ? obj.Body.transformToWebStream() : null;
-
-        return new Response(bodyStream, { status: 200, headers });
+        obj = await client.send(new GetObjectCommand({ Bucket: share.bucket, Key: fullKey }));
       } catch (err) {
         const normalized = normalizeS3Error(err);
 
         return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
       }
+
+      const bodyStream = obj.Body ? obj.Body.transformToWebStream() : null;
+
+      if (!(await reserveDownloadSlot(share.id))) {
+        await bodyStream?.cancel().catch(() => {});
+
+        return c.json(SHARE_LIMIT_REACHED, SHARE_LIMIT_REACHED.status);
+      }
+
+      await recordShareDownload(c, share, conn, fullKey, "file");
+
+      const headers = new Headers();
+      headers.set("Content-Type", "application/octet-stream");
+      headers.set("Content-Disposition", `attachment; filename="${filename}"`);
+      headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("Cache-Control", "no-store");
+
+      if (obj.ContentLength !== undefined) {
+        headers.set("Content-Length", String(obj.ContentLength));
+      }
+
+      return new Response(bodyStream, { status: 200, headers });
     }
+
+    try {
+      if (!(await objectExists(client, share.bucket, fullKey))) {
+        return c.json({ error: "File not found", code: "NOT_FOUND" }, 404);
+      }
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (!(await reserveDownloadSlot(share.id))) {
+      return c.json(SHARE_LIMIT_REACHED, SHARE_LIMIT_REACHED.status);
+    }
+
+    await recordShareDownload(c, share, conn, fullKey, "file");
 
     const url = await getSignedUrl(
       client,
@@ -1202,11 +1266,9 @@ export function createPublicSharesRoutes(deps: {
   // Prefix-jailed public upload presign (for mode: upload | both on folder shares)
   app.post("/:token/upload-url", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "objects:upload");
+    const { share, unavailable } = await resolveActiveShare(token, "objects:upload");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     if (share.mode === "download" || share.targetKind === "object") {
       return c.json({ error: "Uploads are disabled on this link" }, 403);

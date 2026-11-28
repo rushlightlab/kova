@@ -431,8 +431,15 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
       throw err;
     }
 
+    // Kept links are handed to the deleting Admin so they keep an accountable, re-checkable
+    // owner; links whose owner is gone (created_by NULL) are treated as revoked.
     if (revokeShares) {
       await db.delete(shareLinks).where(eq(shareLinks.createdBy, targetId));
+    } else {
+      await db
+        .update(shareLinks)
+        .set({ createdBy: actor.id })
+        .where(eq(shareLinks.createdBy, targetId));
     }
 
     await db.delete(userTable).where(eq(userTable.id, targetId));
@@ -449,6 +456,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
         target_user_id: targetId,
         target_email: existing.email,
         revoked_shares: revokeShares,
+        shares_reassigned_to: revokeShares ? null : actor.id,
       },
     });
 

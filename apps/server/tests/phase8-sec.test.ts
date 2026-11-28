@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
 import { StorageCache } from "../src/cache/storage-cache";
 import { createSecretCrypto } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
+import { shareLinks } from "../src/db/schema";
 import { getEnv } from "../src/env";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, makeS3Error, readJson, type MockS3Record } from "./test-helpers";
@@ -398,5 +400,126 @@ describe("Phase 8 SEC: share uploads", () => {
     );
 
     expect(cleared.share.allowedExtensions).toBeNull();
+  });
+});
+
+describe("Phase 8 SEC: share downloads and ownership", () => {
+  it("counts a capped download only after the object was fetched", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("docs/ok.txt", {
+      body: new Uint8Array([1, 2]),
+      contentType: "text/plain",
+      etag: '"e"',
+    });
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+      maxDownloads: 1,
+    });
+
+    const missing = await h.app.request(
+      `/api/public/shares/${share.token}/download?subPath=gone.txt`,
+    );
+
+    expect(missing.status).toBe(404);
+
+    const [afterMissing] = await h.dbHandle.db
+      .select()
+      .from(shareLinks)
+      .where(eq(shareLinks.id, share.id));
+
+    expect(afterMissing?.downloadCount).toBe(0);
+
+    const ok = await h.app.request(`/api/public/shares/${share.token}/download?subPath=ok.txt`);
+    expect(ok.status).toBe(200);
+
+    const used = await h.app.request(`/api/public/shares/${share.token}/download?subPath=ok.txt`);
+    expect(used.status).toBe(410);
+    expect((await readJson<{ code: string }>(used)).code).toBe("DOWNLOAD_LIMIT_REACHED");
+  });
+
+  it("does not count uncapped downloads of missing files", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+    });
+
+    const missing = await h.app.request(
+      `/api/public/shares/${share.token}/download?subPath=gone.txt`,
+    );
+
+    expect(missing.status).toBe(404);
+
+    const [row] = await h.dbHandle.db.select().from(shareLinks).where(eq(shareLinks.id, share.id));
+    expect(row?.downloadCount).toBe(0);
+  });
+
+  it("reports expired links with a distinct code", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+    });
+
+    await h.dbHandle.db
+      .update(shareLinks)
+      .set({ expiresAt: Date.now() - 1000 })
+      .where(eq(shareLinks.id, share.id));
+
+    const res = await h.app.request(`/api/public/shares/${share.token}`);
+    expect(res.status).toBe(410);
+    expect((await readJson<{ code: string }>(res)).code).toBe("SHARE_EXPIRED");
+  });
+
+  it("treats orphaned links as revoked and hands kept links to the deleting admin", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const memberCookie = await createMember(h, adminCookie, "sharer@example.com", [
+      { connectionId, bucket: "assets", permissions: ["objects:read", "shares:manage"] },
+    ]);
+
+    const share = await createShare(h, memberCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+    });
+
+    const [row] = await h.dbHandle.db.select().from(shareLinks).where(eq(shareLinks.id, share.id));
+    const memberId = row!.createdBy!;
+
+    const del = await h.app.request(`/api/users/${memberId}?revokeShares=0`, {
+      method: "DELETE",
+      headers: { cookie: adminCookie },
+    });
+
+    expect(del.status).toBe(200);
+
+    const [kept] = await h.dbHandle.db.select().from(shareLinks).where(eq(shareLinks.id, share.id));
+    expect(kept?.createdBy).not.toBe(memberId);
+    expect(kept?.createdBy).toBeTruthy();
+    expect((await h.app.request(`/api/public/shares/${share.token}`)).status).toBe(200);
+
+    await h.dbHandle.db
+      .update(shareLinks)
+      .set({ createdBy: null })
+      .where(eq(shareLinks.id, share.id));
+
+    const orphan = await h.app.request(`/api/public/shares/${share.token}`);
+    expect(orphan.status).toBe(404);
   });
 });

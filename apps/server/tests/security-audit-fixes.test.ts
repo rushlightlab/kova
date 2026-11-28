@@ -470,7 +470,7 @@ describe("Security Audit Remediation Suite", () => {
 
     const statuses = concurrent.map((r) => r.status).sort();
     expect(statuses.filter((s) => s === 200)).toHaveLength(1);
-    expect(statuses.filter((s) => s === 404)).toHaveLength(4);
+    expect(statuses.filter((s) => s === 410)).toHaveLength(4);
   });
 
   it("isolates Better Auth rate limit per resolved client IP in production and ignores spoofed headers", async () => {
