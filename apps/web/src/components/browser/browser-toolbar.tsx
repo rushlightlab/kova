@@ -1,9 +1,10 @@
-import { Download, FolderPlus, Link2, RefreshCw, Trash2 } from "lucide-react";
+import { Download, FolderPlus, Link2, RefreshCw, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
+import type { BrowserPermissions } from "@/hooks/use-browser-permissions";
 import { FILE_CATEGORIES, type FileCategoryFilter } from "@/lib/browser-rows";
 import { cn } from "@/lib/utils";
 
@@ -13,9 +14,14 @@ export interface BrowserToolbarProps {
   onFilterTextChange: (value: string) => void;
   typeFilter: FileCategoryFilter;
   onTypeFilterChange: (value: FileCategoryFilter) => void;
+  /** Selected rows that are visible with the current filter (the ones bulk actions touch). */
   selectedCount: number;
+  /** Selected rows the current filter hides; kept, but never acted on. */
+  hiddenSelectedCount: number;
   allSelected: boolean;
   onSelectAll: (checked: boolean) => void;
+  onClearSelection: () => void;
+  permissions: BrowserPermissions;
   onDownloadZip: () => void;
   onDeleteSelected: () => void;
   indexedCount: number;
@@ -35,8 +41,11 @@ export function BrowserToolbar({
   typeFilter,
   onTypeFilterChange,
   selectedCount,
+  hiddenSelectedCount,
   allSelected,
   onSelectAll,
+  onClearSelection,
+  permissions,
   onDownloadZip,
   onDeleteSelected,
   indexedCount,
@@ -56,24 +65,54 @@ export function BrowserToolbar({
           checked={allSelected}
           onCheckedChange={(checked) => onSelectAll(Boolean(checked))}
         />
-        {selectedCount > 0 ? (
-          <div className="flex items-center gap-1.5">
+        {selectedCount + hiddenSelectedCount > 0 ? (
+          <div className="flex min-w-0 items-center gap-1.5" aria-label="Selection actions">
             <Badge variant="signal" className="h-7 px-2">
               {selectedCount} selected
             </Badge>
-            <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={onDownloadZip}>
+            {hiddenSelectedCount > 0 && (
+              <HintTooltip content="Hidden by the current filter, so bulk actions won't change them">
+                <span className="hidden truncate font-mono text-[10.5px] text-muted-foreground sm:inline">
+                  {hiddenSelectedCount} hidden by filter
+                </span>
+              </HintTooltip>
+            )}
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-7 px-2.5"
+              disabled={selectedCount === 0}
+              onClick={onDownloadZip}
+            >
               <Download strokeWidth={1.5} className="h-3 w-3" />
               <span>ZIP</span>
             </Button>
-            <Button
-              variant="destructive"
-              size="xs"
-              className="h-7 px-2.5"
-              onClick={onDeleteSelected}
+            <HintTooltip
+              content={permissions.reason("delete")}
+              wrapDisabled={!permissions.can("delete")}
             >
-              <Trash2 strokeWidth={1.5} className="h-3 w-3" />
-              <span>Delete</span>
-            </Button>
+              <Button
+                variant="destructive"
+                size="xs"
+                className="h-7 px-2.5"
+                disabled={selectedCount === 0 || !permissions.can("delete")}
+                onClick={onDeleteSelected}
+              >
+                <Trash2 strokeWidth={1.5} className="h-3 w-3" />
+                <span>Delete</span>
+              </Button>
+            </HintTooltip>
+            <HintTooltip content="Clear selection">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="h-7 w-7"
+                aria-label="Clear selection"
+                onClick={onClearSelection}
+              >
+                <X strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </Button>
+            </HintTooltip>
           </div>
         ) : (
           <Input
@@ -132,19 +171,35 @@ export function BrowserToolbar({
             </button>
           ))}
         </div>
-        <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={onNewFolder}>
-          <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Folder</span>
-        </Button>
-        <Button
-          variant={folderShared ? "signal" : "outline"}
-          size="xs"
-          className="h-7 px-2.5"
-          onClick={onShareFolder}
+        <HintTooltip
+          content={permissions.reason("createFolder")}
+          wrapDisabled={!permissions.can("createFolder")}
         >
-          <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{folderShared ? "Shared" : "Share"}</span>
-        </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            className="h-7 px-2.5"
+            aria-label="New folder"
+            disabled={!permissions.can("createFolder")}
+            onClick={onNewFolder}
+          >
+            <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Folder</span>
+          </Button>
+        </HintTooltip>
+        <HintTooltip content={permissions.reason("share")} wrapDisabled={!permissions.can("share")}>
+          <Button
+            variant={folderShared ? "signal" : "outline"}
+            size="xs"
+            className="h-7 px-2.5"
+            aria-label={folderShared ? "Manage folder share" : "Share folder"}
+            disabled={!permissions.can("share")}
+            onClick={onShareFolder}
+          >
+            <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{folderShared ? "Shared" : "Share"}</span>
+          </Button>
+        </HintTooltip>
         <HintTooltip content={refreshing ? "Refreshing..." : "Refresh"} wrapDisabled={refreshing}>
           <Button
             variant="ghost"

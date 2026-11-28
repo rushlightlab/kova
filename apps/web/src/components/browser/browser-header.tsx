@@ -98,6 +98,8 @@ export interface BrowserHeaderActionsProps {
   firstFileKey: string | null;
   onToggleInspector: () => void;
   uploadDisabled: boolean;
+  /** Why upload is unavailable (shown as a tooltip), or null. */
+  uploadDisabledReason: string | null;
   onUpload: (files: UploadSource) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
@@ -110,6 +112,7 @@ export function BrowserHeaderActions({
   firstFileKey,
   onToggleInspector,
   uploadDisabled,
+  uploadDisabledReason,
   onUpload,
   fileInputRef,
 }: BrowserHeaderActionsProps) {
@@ -175,13 +178,21 @@ export function BrowserHeaderActions({
       </HintTooltip>
 
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="signal" size="sm" type="button" disabled={uploadDisabled}>
-            <Upload strokeWidth={1.5} className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Upload</span>
-            <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-80" />
-          </Button>
-        </DropdownMenuTrigger>
+        <HintTooltip content={uploadDisabledReason} wrapDisabled={uploadDisabled}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="signal"
+              size="sm"
+              type="button"
+              aria-label="Upload"
+              disabled={uploadDisabled}
+            >
+              <Upload strokeWidth={1.5} className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Upload</span>
+              <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-80" />
+            </Button>
+          </DropdownMenuTrigger>
+        </HintTooltip>
         <DropdownMenuContent align="end" className="w-44">
           <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
             <FileUp className="h-3.5 w-3.5" />

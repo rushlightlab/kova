@@ -15,6 +15,7 @@ import { ApiError, objectsApi, sharesApi, type ConnectionDto } from "@/lib/api";
 import { objectHeadQueryOptions, queryKeys, sharesQueryOptions } from "@/lib/queries";
 import { resolveShareUrl } from "@/lib/share-url";
 import { formatBytes } from "@/lib/uploader";
+import type { BrowserPermissions } from "@/hooks/use-browser-permissions";
 
 const SHORT_MIME_LABELS = new Map<string, string>(
   Object.entries({
@@ -51,6 +52,7 @@ export function ObjectInspector({
   connection,
   bucket,
   objectKey,
+  permissions,
   onClose,
   onDownload,
   onDeleted,
@@ -59,6 +61,7 @@ export function ObjectInspector({
   connection: ConnectionDto;
   bucket: string;
   objectKey: string;
+  permissions: BrowserPermissions;
   onClose: () => void;
   onDownload: (key: string) => void;
   onDeleted: () => void;
@@ -254,23 +257,43 @@ export function ObjectInspector({
               <Copy strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span>1h URL</span>
             </Button>
-            <Button
-              variant={activeShare ? "signal" : "outline"}
-              size="toolbar"
-              onClick={() => setShareDialogOpen(true)}
+            <HintTooltip
+              content={permissions.reason("share")}
+              wrapDisabled={!permissions.can("share")}
             >
-              <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>{activeShare ? "Shared" : "Share"}</span>
-            </Button>
-            <Button variant="outline" size="toolbar" onClick={() => setRenameOpen(true)}>
-              <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>Rename</span>
-            </Button>
-            <HintTooltip content="Delete object">
+              <Button
+                variant={activeShare ? "signal" : "outline"}
+                size="toolbar"
+                disabled={!permissions.can("share")}
+                onClick={() => setShareDialogOpen(true)}
+              >
+                <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <span>{activeShare ? "Shared" : "Share"}</span>
+              </Button>
+            </HintTooltip>
+            <HintTooltip
+              content={permissions.reason("rename")}
+              wrapDisabled={!permissions.can("rename")}
+            >
+              <Button
+                variant="outline"
+                size="toolbar"
+                disabled={!permissions.can("rename")}
+                onClick={() => setRenameOpen(true)}
+              >
+                <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <span>Rename</span>
+              </Button>
+            </HintTooltip>
+            <HintTooltip
+              content={permissions.reason("delete") ?? "Delete object"}
+              wrapDisabled={!permissions.can("delete")}
+            >
               <Button
                 variant="ghost"
                 size="icon-sm"
                 className="ml-auto text-muted-foreground hover:text-destructive"
+                disabled={!permissions.can("delete")}
                 onClick={() => setConfirmDeleteOpen(true)}
                 aria-label="Delete object"
               >

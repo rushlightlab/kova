@@ -43,6 +43,7 @@ import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
+import { useBrowserPermissions } from "@/hooks/use-browser-permissions";
 import { useBrowserSelection } from "@/hooks/use-browser-selection";
 import { useBrowserShortcuts } from "@/hooks/use-browser-shortcuts";
 import { useInspectorResize } from "@/hooks/use-inspector-resize";
@@ -262,6 +263,26 @@ export function BrowserPage() {
     [objectPages, prefix, deferredQuickFilter, typeFilter, sortBy, sortDir],
   );
 
+  // Bulk actions only ever touch selected rows that the current filter shows.
+  const visibleSelectedKeys = useMemo(() => {
+    const visible = new Set<string>();
+
+    for (const row of rows) {
+      if (selectedKeys.has(row.key)) visible.add(row.key);
+    }
+
+    return visible;
+  }, [rows, selectedKeys]);
+
+  const hiddenSelectedCount = selectedKeys.size - visibleSelectedKeys.size;
+
+  const permissions = useBrowserPermissions(
+    meQuery.data?.user ?? null,
+    activeConnection?.id ?? null,
+    activeBucket,
+    prefix,
+  );
+
   const folderSummary = useMemo(() => {
     const currentStat =
       effectiveConnId && effectiveBucket
@@ -460,12 +481,12 @@ export function BrowserPage() {
   };
 
   const handleDeleteSelected = async () => {
-    if (!activeConnection || !activeBucket || selectedKeys.size === 0) return;
+    if (!activeConnection || !activeBucket || visibleSelectedKeys.size === 0) return;
 
     const keys: string[] = [];
     const prefixes: string[] = [];
 
-    for (const k of selectedKeys) {
+    for (const k of visibleSelectedKeys) {
       if (k.endsWith("/")) prefixes.push(k);
       else keys.push(k);
     }
@@ -489,7 +510,7 @@ export function BrowserPage() {
   const handleDownloadZip = async () => {
     if (!activeConnection || !activeBucket) return;
 
-    const fileKeys = [...selectedKeys].filter((k) => !k.endsWith("/"));
+    const fileKeys = [...visibleSelectedKeys].filter((k) => !k.endsWith("/"));
 
     if (fileKeys.length === 0) {
       toast.error("Select at least one file to download as ZIP");
@@ -618,6 +639,12 @@ export function BrowserPage() {
     e.preventDefault();
     setDraggingOver(false);
 
+    if (!permissions.can("upload")) {
+      toast.error(permissions.reason("upload"));
+
+      return;
+    }
+
     const dropped = await collectDroppedFiles(e.dataTransfer);
 
     if (dropped) void startUploads(dropped);
@@ -633,6 +660,7 @@ export function BrowserPage() {
           connection={activeConnection}
           bucket={activeBucket}
           objectKey={inspectedKey}
+          permissions={permissions}
           onClose={() => setInspectedKey(null)}
           onDownload={(k) => void handleDownloadFile(k)}
           onDeleted={() => {
@@ -694,7 +722,8 @@ export function BrowserPage() {
             inspectorOpen={Boolean(inspectedKey)}
             firstFileKey={firstFileKey}
             onToggleInspector={() => setInspectedKey(inspectedKey ? null : firstFileKey)}
-            uploadDisabled={!activeBucket}
+            uploadDisabled={!activeBucket || !permissions.can("upload")}
+            uploadDisabledReason={permissions.reason("upload")}
             onUpload={(files) => void startUploads(files)}
             fileInputRef={fileInputRef}
           />
@@ -754,12 +783,15 @@ export function BrowserPage() {
                 onFilterTextChange={setQuickFilter}
                 typeFilter={typeFilter}
                 onTypeFilterChange={setTypeFilter}
-                selectedCount={selectedKeys.size}
-                allSelected={rows.length > 0 && selectedKeys.size === rows.length}
+                selectedCount={visibleSelectedKeys.size}
+                hiddenSelectedCount={hiddenSelectedCount}
+                allSelected={rows.length > 0 && visibleSelectedKeys.size === rows.length}
                 onSelectAll={(checked) => {
                   if (checked) selection.selectOnly(rows.map((r) => r.key));
                   else selection.clear();
                 }}
+                onClearSelection={selection.clear}
+                permissions={permissions}
                 onDownloadZip={() => void handleDownloadZip()}
                 onDeleteSelected={() => setConfirmDeleteOpen(true)}
                 indexedCount={indexStatusQuery.data?.indexedCount ?? 0}
@@ -873,7 +905,7 @@ export function BrowserPage() {
       <DeleteSelectionDialog
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
-        keys={[...selectedKeys]}
+        keys={[...visibleSelectedKeys]}
         bucket={activeBucket}
         onConfirm={handleDeleteSelected}
       />

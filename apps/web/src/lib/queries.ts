@@ -10,6 +10,7 @@ import {
   bucketsApi,
   connectionsApi,
   objectsApi,
+  permissionsApi,
   sharesApi,
   type ObjectPageDto,
   type PrefixStatDto,
@@ -36,6 +37,8 @@ export const queryKeys = {
     ["object-head", connectionId, bucket, key] as const,
   previewUrl: (connectionId: string, bucket: string, key: string) =>
     ["object-preview-url", connectionId, bucket, key] as const,
+  permissions: (connectionId: string | null, bucket: string | null, prefix: string) =>
+    ["permissions", connectionId, bucket, prefix] as const,
 };
 
 export function meQueryOptions() {
@@ -140,5 +143,19 @@ export function objectHeadQueryOptions(connectionId: string, bucket: string, key
   return queryOptions({
     queryKey: queryKeys.objectHead(connectionId, bucket, key),
     queryFn: () => objectsApi.head(connectionId, bucket, key),
+  });
+}
+
+export function permissionsQueryOptions(
+  connectionId: string | null,
+  bucket: string | null,
+  prefix: string,
+) {
+  return queryOptions({
+    queryKey: queryKeys.permissions(connectionId, bucket, prefix),
+    queryFn: () => permissionsApi.get({ connectionId: connectionId ?? "", bucket, prefix }),
+    enabled: Boolean(connectionId),
+    staleTime: 60_000,
+    retry: false,
   });
 }
