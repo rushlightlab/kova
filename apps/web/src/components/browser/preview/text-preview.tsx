@@ -28,6 +28,8 @@ const LazyMarkdownPreview = lazy(() =>
 );
 
 const LazyCsvTablePreview = lazy(() => import("@/components/browser/viewers/csv-viewer"));
+const LazyCodeEditor = lazy(() => import("@/components/browser/editor/code-editor"));
+const LazyDiffView = lazy(() => import("@/components/browser/editor/diff-view"));
 
 type TextKind = Extract<PreviewKind, "markdown" | "csv" | "html" | "json" | "text">;
 
@@ -36,6 +38,8 @@ export interface TextPreviewProps extends PreviewRendererProps {
   connectionId: string;
   bucket: string;
   head: ObjectHeadDto;
+  /** Freshest preview URL, used to re-read the stored version after a conflict. */
+  latestUrl: string;
   canEdit: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   onSaved: () => void;
@@ -70,6 +74,7 @@ export function TextPreview({
   bucket,
   objectKey,
   head,
+  latestUrl,
   canEdit: hasEditPermission,
   onDirtyChange,
   onSaved,
@@ -84,6 +89,8 @@ export function TextPreview({
   const [fullscreenSplit, setFullscreenSplit] = useState(false);
   const [saving, setSaving] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [compareTheirs, setCompareTheirs] = useState<string | null>(null);
+  const [resolving, setResolving] = useState(false);
   const [peekingRange, setPeekingRange] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [jsonMode, setJsonMode] = useState<"tree" | "raw">("tree");
@@ -140,7 +147,8 @@ export function TextPreview({
     }
   };
 
-  const handleSave = async () => {
+  /** Saves the draft; `force` skips the ETag check (Overwrite after a conflict). */
+  const handleSave = async (force = false) => {
     setSaving(true);
     setConflictError(null);
 
@@ -151,7 +159,7 @@ export function TextPreview({
         key: objectKey,
         content: draft,
         contentType: head.contentType || "text/plain; charset=utf-8",
-        ifMatch: head.etag,
+        ifMatch: force ? null : head.etag,
       });
       setLoadedText({ url: previewUrl, content: draft });
 
@@ -160,7 +168,7 @@ export function TextPreview({
       toast.success("Saved changes");
       onSaved();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 412) {
+      if (err instanceof ApiError && (err.status === 412 || err.code === "ETAG_CONFLICT")) {
         setConflictError(err.message);
       } else {
         toast.error(err instanceof ApiError ? err.message : "Save failed");
@@ -170,11 +178,52 @@ export function TextPreview({
     }
   };
 
-  // Cmd/Ctrl+S shortcut while editing
+  /** Re-reads the version stored in the bucket, bypassing the HTTP cache. */
+  const fetchTheirs = async (): Promise<string | null> => {
+    setResolving(true);
+
+    try {
+      const res = await fetch(latestUrl, { cache: "no-store" });
+
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      return await res.text();
+    } catch {
+      toast.error("Could not load the stored version of this file");
+
+      return null;
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const handleCompare = async () => {
+    const theirs = await fetchTheirs();
+
+    if (theirs !== null) setCompareTheirs(theirs);
+  };
+
+  const handleReloadTheirs = async () => {
+    const theirs = await fetchTheirs();
+
+    if (theirs === null) return;
+
+    setLoadedText({ url: previewUrl, content: theirs });
+    setDraft(theirs);
+    setConflictError(null);
+    setCompareTheirs(null);
+    toast.success("Loaded the latest version");
+    // Refresh HEAD so the next save checks against the version just loaded.
+    onSaved();
+  };
+
+  // Cmd/Ctrl+S shortcut while editing (the editor handles it itself when focused)
   useEffect(() => {
     if (!isEditing) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void handleSave();
@@ -376,20 +425,100 @@ export function TextPreview({
   );
 
   const conflictBanner = conflictError && (
-    <div className="flex shrink-0 items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 font-mono text-[11px] text-destructive">
-      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-      <span>{conflictError}</span>
+    <div
+      role="alert"
+      className="flex shrink-0 flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 font-mono text-[11px] text-destructive"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>Someone else changed this file since you opened it (ETag doesn't match).</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={resolving}
+          onClick={() => void handleCompare()}
+        >
+          Compare
+        </Button>
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={resolving}
+          onClick={() => void handleReloadTheirs()}
+        >
+          Reload theirs
+        </Button>
+        <Button
+          variant="destructive"
+          size="xs"
+          disabled={saving || resolving}
+          onClick={() => void handleSave(true)}
+        >
+          Overwrite
+        </Button>
+      </div>
     </div>
   );
 
   const editor = (className: string) => (
-    <textarea
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      spellCheck={false}
-      aria-label="File editor"
-      className={`${editorClass} ${className}`}
-    />
+    <Suspense
+      fallback={
+        <div
+          className={`${editorClass} ${className} flex items-center justify-center text-muted-foreground`}
+        >
+          Loading editor...
+        </div>
+      }
+    >
+      <LazyCodeEditor
+        value={draft}
+        onChange={setDraft}
+        ext={ext}
+        onSave={() => void handleSave()}
+        className={className}
+      />
+    </Suspense>
+  );
+
+  const compareDialog = (
+    <FullscreenDialog
+      open={compareTheirs !== null}
+      onOpenChange={(open) => {
+        if (!open) setCompareTheirs(null);
+      }}
+      title={`Compare · ${filename}`}
+      headerActions={
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            disabled={resolving}
+            onClick={() => void handleReloadTheirs()}
+          >
+            Reload theirs
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            className="h-7 text-xs"
+            disabled={saving}
+            onClick={() => {
+              setCompareTheirs(null);
+              void handleSave(true);
+            }}
+          >
+            Overwrite with mine
+          </Button>
+        </>
+      }
+    >
+      <Suspense fallback={<PreviewLoading label="Loading diff..." />}>
+        <LazyDiffView theirs={compareTheirs ?? ""} yours={draft} ext={ext} />
+      </Suspense>
+    </FullscreenDialog>
   );
 
   return (
@@ -436,7 +565,7 @@ export function TextPreview({
           {conflictBanner}
           {isEditing && fullscreenSplit && canSplit ? (
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2">
-              {editor("h-full resize-none p-4")}
+              {editor("h-full min-h-0")}
               <div className="min-h-0 overflow-auto rounded-lg border border-border bg-card p-4">
                 {kind === "html" ? (
                   <iframe
@@ -452,15 +581,16 @@ export function TextPreview({
             </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-auto p-1">
-              {isEditing ? editor("h-full resize-none p-4") : renderTextPreview(true)}
+              {isEditing ? editor("h-full min-h-0") : renderTextPreview(true)}
             </div>
           )}
         </div>
       </FullscreenDialog>
 
       {conflictBanner}
+      {compareDialog}
 
-      {isEditing ? editor("h-72 resize-y p-3") : renderTextPreview(false)}
+      {isEditing ? editor("h-72") : renderTextPreview(false)}
     </div>
   );
 }

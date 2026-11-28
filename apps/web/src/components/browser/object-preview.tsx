@@ -113,6 +113,7 @@ export function ObjectPreview({
           connectionId={connectionId}
           bucket={bucket}
           head={head}
+          latestUrl={previewUrl}
           canEdit={canEdit}
           onDirtyChange={onDirtyChange}
           onSaved={onSaved}
