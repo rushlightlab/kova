@@ -135,6 +135,9 @@ export interface ShareLinkDto {
   expiresAt: number | null;
   maxDownloads: number | null;
   downloadCount: number;
+  /** Upload limits for upload/both links (bytes; extensions without dots). */
+  maxFileSize?: number | null;
+  allowedExtensions?: string[] | null;
   createdBy: string | null;
   createdAt: number;
 }
@@ -845,6 +848,8 @@ export const sharesApi = {
     password?: string | null;
     expiresInHours?: number | null;
     maxDownloads?: number | null;
+    maxFileSize?: number | null;
+    allowedExtensions?: string[] | null;
   }) =>
     apiFetch<{
       share: {
@@ -868,6 +873,8 @@ export const sharesApi = {
       password?: string | null;
       expiresInHours?: number | null;
       maxDownloads?: number | null;
+      maxFileSize?: number | null;
+      allowedExtensions?: string[] | null;
     },
   ) =>
     apiFetch<{
