@@ -98,10 +98,10 @@ export function ShareLinkDialog({
   connections = [],
   onChanged,
 }: ShareLinkDialogProps) {
-  const innerKey = existingShare
-    ? `edit:${existingShare.id}`
-    : target
-      ? `target:${target.connectionId}:${target.bucket}:${target.prefix}:${target.targetKind}`
+  const innerKey = target
+    ? `target:${target.connectionId}:${target.bucket}:${target.prefix}:${target.targetKind}`
+    : existingShare
+      ? `edit:${existingShare.id}`
       : "new";
 
   return (
@@ -268,20 +268,19 @@ function ShareLinkDialogInner({
 
         const res = await sharesApi.update(existingShare.id, updatePayload);
 
-        await onChanged();
-
         if (trimmedPasscode) {
           const resolvedUrl = resolveShareUrl(res.share);
-
-          await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
 
           setCreatedResult({
             url: resolvedUrl,
             passcode: trimmedPasscode,
             isEdit: true,
           });
+          await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
+          await onChanged();
           toast.success("Passcode updated & share link copied");
         } else {
+          await onChanged();
           toast.success(removePasscode ? "Passcode removed from share link" : "Share link updated");
           onClose();
         }
@@ -308,17 +307,15 @@ function ShareLinkDialogInner({
           maxDownloads: parsedMaxDownloads,
         });
 
-        await onChanged();
-
         const resolvedUrl = resolveShareUrl(res.share);
-
-        await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
 
         setCreatedResult({
           url: resolvedUrl,
           passcode: trimmedPasscode || null,
           isEdit: false,
         });
+        await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
+        await onChanged();
         toast.success("Share link created & copied to clipboard");
       }
     } catch (err) {

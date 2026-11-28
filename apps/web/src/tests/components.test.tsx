@@ -569,4 +569,77 @@ Share a read-only or upload+read link without exposing S3 credentials.
       resolveShareUrl({ token: "tok123", url: "not-a-valid-url" }, "https://files.example.com"),
     ).toBe("https://files.example.com/s/tok123");
   });
+
+  it("keeps Share link ready view visible when parent populates existingShare after create", async () => {
+    const createdShare: ShareLinkDto = {
+      id: "sh_created",
+      token: "Fg8uIpSNRDlKhJ8m",
+      url: "https://kova.example/s/Fg8uIpSNRDlKhJ8m",
+      connectionId: "conn_1",
+      bucket: "kova",
+      prefix: "examples/3d/sample.gltf",
+      targetKind: "object",
+      mode: "download",
+      passwordProtected: true,
+      expiresAt: Date.now() + 7 * 24 * 3600_000,
+      maxDownloads: null,
+      downloadCount: 0,
+      createdBy: "usr_1",
+      createdAt: Date.now(),
+    };
+
+    const createSpy = vi.spyOn(sharesApi, "create").mockResolvedValue({
+      share: {
+        id: createdShare.id,
+        token: createdShare.token,
+        url: createdShare.url,
+        targetKind: createdShare.targetKind,
+        mode: createdShare.mode,
+        passwordProtected: createdShare.passwordProtected,
+        expiresAt: createdShare.expiresAt,
+        maxDownloads: createdShare.maxDownloads,
+      },
+    });
+
+    function StatefulHost() {
+      const [existing, setExisting] = useState<ShareLinkDto | null>(null);
+
+      return (
+        <ShareLinkDialog
+          open
+          onOpenChange={() => {}}
+          target={{
+            connectionId: "conn_1",
+            connectionName: "kova",
+            bucket: "kova",
+            prefix: "examples/3d/sample.gltf",
+            targetKind: "object",
+          }}
+          existingShare={existing}
+          onChanged={() => {
+            setExisting(createdShare);
+          }}
+        />
+      );
+    }
+
+    try {
+      render(<StatefulHost />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+
+      const passcodeInput = screen.getByLabelText<HTMLInputElement>("Passcode (optional)");
+      const generated = passcodeInput.value;
+
+      fireEvent.click(screen.getByRole("button", { name: "Create share link" }));
+
+      expect(await screen.findByText("Share link ready")).toBeInTheDocument();
+      expect(screen.queryByText("Manage share link")).not.toBeInTheDocument();
+      expect(screen.getByText(createdShare.url)).toBeInTheDocument();
+      expect(screen.getByText(generated)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy link & passcode" })).toBeInTheDocument();
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
 });
