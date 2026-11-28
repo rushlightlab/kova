@@ -1,6 +1,8 @@
 import { createHmac } from "node:crypto";
 import { passkey } from "@better-auth/passkey";
 import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
+import { eq } from "drizzle-orm";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { genericOAuth } from "better-auth/plugins";
 import { PASSWORD_MIN_LENGTH } from "@kova/shared";
@@ -88,6 +90,12 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
           defaultValue: false,
           input: false,
         },
+        disabled: {
+          type: "boolean",
+          required: false,
+          defaultValue: false,
+          input: false,
+        },
       },
     },
     account: {
@@ -117,6 +125,27 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
     },
     plugins,
     hooks: createAuthAuditHooks(db),
+    databaseHooks: {
+      session: {
+        create: {
+          // Disabled accounts cannot start a session by any method (password, passkey, OIDC)
+          before: async (newSession) => {
+            const [owner] = await db
+              .select({ disabled: schema.user.disabled })
+              .from(schema.user)
+              .where(eq(schema.user.id, newSession.userId))
+              .limit(1);
+
+            if (owner?.disabled) {
+              throw new APIError("FORBIDDEN", {
+                message: "This account is disabled. Contact your Kova administrator.",
+                code: "ACCOUNT_DISABLED",
+              });
+            }
+          },
+        },
+      },
+    },
   });
 }
 

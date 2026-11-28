@@ -14,6 +14,7 @@ export const user = sqliteTable("user", {
     .notNull()
     .default("member"),
   mustChangePassword: integer("must_change_password", { mode: "boolean" }).notNull().default(false),
+  disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });

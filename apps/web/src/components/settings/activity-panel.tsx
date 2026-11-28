@@ -69,6 +69,8 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "bucket.delete",
   "bucket.cors_update",
   "multipart.cleanup",
+  "user.disable",
+  "user.enable",
 ] as const;
 
 const ACTIVITY_ACTION_LABELS = new Map<string, string>([
@@ -105,6 +107,8 @@ const ACTIVITY_ACTION_LABELS = new Map<string, string>([
   ["bucket.delete", "Bucket deleted"],
   ["bucket.cors_update", "CORS applied"],
   ["multipart.cleanup", "Uploads cleaned up"],
+  ["user.disable", "User disabled"],
+  ["user.enable", "User enabled"],
 ]);
 
 const SIGN_IN_METHOD_LABELS = new Map<string, string>([

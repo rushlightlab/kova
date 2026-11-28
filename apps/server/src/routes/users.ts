@@ -93,7 +93,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
       }
 
       if (statusFilter.size > 0) {
-        const status = u.mustChangePassword ? "reset_required" : "active";
+        const status = u.disabled ? "disabled" : u.mustChangePassword ? "reset_required" : "active";
 
         if (!statusFilter.has(status)) continue;
       }
@@ -110,6 +110,7 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
         email: u.email,
         role: u.role,
         mustChangePassword: u.mustChangePassword,
+        disabled: u.disabled,
         createdAt: u.createdAt,
         scopes: permsByUser.get(u.id) ?? [],
       });

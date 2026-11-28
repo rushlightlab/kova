@@ -250,6 +250,11 @@ CREATE INDEX IF NOT EXISTS "jobs_status_created_idx" ON "jobs" ("status", "creat
 CREATE INDEX IF NOT EXISTS "jobs_creator_created_idx" ON "jobs" ("created_by", "created_at" DESC);
 `,
   },
+  {
+    version: 3,
+    name: "user_disabled",
+    sql: 'ALTER TABLE "user" ADD COLUMN "disabled" integer DEFAULT 0 NOT NULL;',
+  },
 ];
 
 const SCHEMA_MIGRATIONS_TABLE_SQL = `

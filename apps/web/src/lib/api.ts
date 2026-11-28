@@ -101,6 +101,7 @@ export interface UserWithScopesDto {
   email: string;
   role: AccountRole;
   mustChangePassword: boolean;
+  disabled?: boolean;
   createdAt: string;
   scopes: Array<{
     id: string;
@@ -973,4 +974,22 @@ export const jobsApi = {
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
   },
+};
+
+export const userAccessApi = {
+  disable: (id: string) =>
+    apiFetch<{ ok: boolean; revokedSessions: number }>(
+      `/api/users/${encodeURIComponent(id)}/disable`,
+      { method: "POST" },
+    ),
+  enable: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/users/${encodeURIComponent(id)}/enable`, { method: "POST" }),
+  sessions: (id: string) =>
+    apiFetch<{ sessions: SessionDto[] }>(`/api/users/${encodeURIComponent(id)}/sessions`),
+  /** Pass `"all"` as sessionId to sign the user out everywhere. */
+  revokeSession: (id: string, sessionId: string) =>
+    apiFetch<{ ok: boolean; revoked: number }>(
+      `/api/users/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    ),
 };

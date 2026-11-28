@@ -37,6 +37,7 @@ import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
+import { createUserAccessRoutes } from "./routes/user-access";
 import { createUsersRoutes } from "./routes/users";
 import { securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
@@ -365,6 +366,7 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
   app.route("/api/users", createUsersRoutes(dbHandle.db, auth));
+  app.route("/api/users", createUserAccessRoutes(dbHandle.db));
   app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/activity", createActivityRoutes(dbHandle.db));

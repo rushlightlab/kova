@@ -31,13 +31,16 @@ export function createSessionMiddleware(auth: KovaAuth): MiddlewareHandler<{
       headers: c.req.raw.headers,
     });
 
-    if (result?.user && result?.session) {
-      // SAFETY: Better Auth additionalFields attaches role and mustChangePassword to session users.
-      const rawUser = result.user as typeof result.user & {
-        role?: string;
-        mustChangePassword?: boolean;
-      };
+    // SAFETY: Better Auth additionalFields attaches role, mustChangePassword and disabled to session users.
+    const rawUser = result?.user as
+      | (NonNullable<typeof result>["user"] & {
+          role?: string;
+          mustChangePassword?: boolean;
+          disabled?: boolean;
+        })
+      | undefined;
 
+    if (rawUser && result?.session && !rawUser.disabled) {
       c.set("user", {
         id: rawUser.id,
         name: rawUser.name,

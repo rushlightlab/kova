@@ -161,7 +161,7 @@ export function SettingsPage() {
                 initialProvider={search.provider}
               />
             ) : tab === "users" ? (
-              <LazyUsersPanel />
+              <LazyUsersPanel currentUserId={user.id} />
             ) : tab === "shares" ? (
               <LazySharesPanel />
             ) : tab === "profile" ? (
