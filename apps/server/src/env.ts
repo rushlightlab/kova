@@ -48,6 +48,12 @@ const booleanEnv = z
   .optional()
   .transform((v) => v === "true" || v === "1");
 
+// Like booleanEnv but true unless explicitly "false"/"0"
+const booleanEnvDefaultTrue = z
+  .string()
+  .optional()
+  .transform((v) => v === undefined || v === "true" || v === "1");
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   KOVA_ENCRYPTION_KEY: z.string().min(1, "KOVA_ENCRYPTION_KEY is required"),
@@ -72,7 +78,7 @@ const envSchema = z.object({
   KOVA_OIDC_CLIENT_SECRET: z.string().optional(),
   KOVA_OIDC_NAME: z.string().default("OIDC / SSO"),
   KOVA_OIDC_AUTO_PROVISION: booleanEnv,
-  KOVA_OIDC_ALLOW_IMPLICIT_LINKING: booleanEnv,
+  KOVA_OIDC_ALLOW_IMPLICIT_LINKING: booleanEnvDefaultTrue,
 });
 
 export type KovaEnv = z.infer<typeof envSchema>;

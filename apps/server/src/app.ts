@@ -27,6 +27,7 @@ import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUsersRoutes } from "./routes/users";
 import { securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
+import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
 import { createRateLimiter } from "./security/rate-limit";
 import { S3ClientPool } from "./storage/client-pool";
 
@@ -206,6 +207,26 @@ export function createApp(options: CreateAppOptions) {
   // Attach Better Auth session on all API routes
   app.use("/api/*", createSessionMiddleware(auth));
 
+  // Per-user limits on expensive endpoints (after the session so limits follow the account)
+  if (env.NODE_ENV !== "test") {
+    const heavyLimiter = (keyPrefix: string, max: number, windowMs = 60_000) =>
+      createRateLimiter({
+        windowMs,
+        max,
+        keyPrefix,
+        ipResolver,
+        keyFn: (c) => c.get("user")?.id,
+      });
+
+    app.use("/api/buckets/:connectionId/:bucket/reindex", heavyLimiter("reindex", 5, 10 * 60_000));
+    app.use("/api/objects/zip", heavyLimiter("zip", 20));
+    app.use("/api/search", heavyLimiter("search", 120));
+    app.use("/api/activity/export", heavyLimiter("activity-export", 10));
+  }
+
+  // Failed password sign-ins per account (complements the per-IP auth limiter)
+  const signInLockout = createAccountLockout({ maxFailures: 10, windowMs: 15 * 60_000 });
+
   // Disable open self-registration on Better Auth's sign-up endpoint;
   // accounts are created via /api/auth/setup (when users===0) or by Admins.
   app.all("/api/auth/sign-up/*", (c) => {
@@ -253,7 +274,34 @@ export function createApp(options: CreateAppOptions) {
       headers.set("x-kova-client-ip", clientIp);
     }
 
+    const isPasswordSignIn =
+      c.req.method === "POST" && normalizedPath === "/api/auth/sign-in/email";
+
+    const signInEmail = isPasswordSignIn ? await readSignInEmail(c.req.raw) : null;
+
+    if (signInEmail) {
+      const retryAfterSec = signInLockout.retryAfterSec(signInEmail);
+
+      if (retryAfterSec !== null) {
+        c.header("Retry-After", String(retryAfterSec));
+
+        return c.json(
+          {
+            error: "Too many failed sign-in attempts for this account. Try again later.",
+            code: "RATE_LIMITED",
+            retryAfterSec,
+          },
+          429,
+        );
+      }
+    }
+
     const res = await auth.handler(new Request(c.req.raw, { headers }));
+
+    if (signInEmail) {
+      if (res.status === 401) signInLockout.recordFailure(signInEmail);
+      else if (res.ok) signInLockout.reset(signInEmail);
+    }
 
     return normalizeBetterAuthResponse(res);
   });

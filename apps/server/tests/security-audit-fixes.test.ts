@@ -550,10 +550,15 @@ describe("Security Audit Remediation Suite", () => {
     expect(victimLogin.status).toBe(200);
   });
 
-  it("blocks passkey enrollment during mustChangePassword, revokes passkeys on password reset, and disables OIDC implicit linking", async () => {
+  it("blocks passkey enrollment during mustChangePassword, revokes passkeys on password reset, and links OIDC accounts only by verified email", async () => {
     const { app, dbHandle, auth } = await bootHarness();
 
-    expect(auth.options.account?.accountLinking?.disableImplicitLinking).toBe(true);
+    // Implicit linking is on by default but Better Auth still requires email_verified from the
+    // (untrusted) IdP and a verified local user; Phase 8 made pre-provisioned users work.
+    expect(auth.options.account?.accountLinking).toMatchObject({
+      disableImplicitLinking: false,
+      requireLocalEmailVerified: true,
+    });
 
     const { adminCookie } = await setupAdminAndConnection(app);
 

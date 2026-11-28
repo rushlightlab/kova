@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
+import { Hono } from "hono";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
 import { StorageCache } from "../src/cache/storage-cache";
@@ -21,6 +22,8 @@ import { hashLegacyShareTokens, hashShareToken } from "../src/auth/share-tokens"
 import { loadScopeEvaluator } from "../src/auth/rbac-check";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
+import { createClientIpResolver } from "../src/security/ip";
+import { createRateLimiter } from "../src/security/rate-limit";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, makeS3Error, readJson, type MockS3Record } from "./test-helpers";
 
@@ -1257,5 +1260,68 @@ describe("Phase 8 SEC: share tokens hashed at rest", () => {
 
     expect(lazy?.token).toBe(hashShareToken("legacyTokenBBBB"));
     expect(lazy?.tokenEnc).toBeTruthy();
+  });
+});
+
+describe("Phase 8 SEC: OIDC linking and rate limits", () => {
+  it("links pre-provisioned OIDC users by verified email unless disabled", () => {
+    expect(makeEnv().KOVA_OIDC_ALLOW_IMPLICIT_LINKING).toBe(true);
+
+    const disabled = makeEnv({ KOVA_OIDC_ALLOW_IMPLICIT_LINKING: "false" });
+    expect(disabled.KOVA_OIDC_ALLOW_IMPLICIT_LINKING).toBe(false);
+
+    const dbHandle = createDatabase(disabled);
+    handles.push(dbHandle);
+    const auth = createAuth(dbHandle.db, disabled);
+    expect(auth.options.account?.accountLinking?.disableImplicitLinking).toBe(true);
+  });
+
+  it("locks an account after repeated failed sign-ins without affecting other accounts", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    await createMember(h, adminCookie, "target@example.com", [
+      { connectionId, permissions: ["objects:read"] },
+    ]);
+
+    const signIn = (email: string, password: string) =>
+      h.app.request("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://kova.example.com" },
+        body: JSON.stringify({ email, password }),
+      });
+
+    for (let i = 0; i < 10; i++) {
+      expect((await signIn("target@example.com", "WrongPassword#1!")).status).toBe(401);
+    }
+
+    const locked = await signIn("Target@Example.com", "MemberPass#2026!");
+    expect(locked.status).toBe(429);
+    expect(locked.headers.get("retry-after")).toBeTruthy();
+
+    expect((await signIn("admin@example.com", "KovaAdmin#2026!")).status).toBe(200);
+  });
+
+  it("keys heavy-endpoint limits by the caller identity when provided", async () => {
+    const limited = new Hono();
+
+    limited.use(
+      "*",
+      createRateLimiter({
+        windowMs: 60_000,
+        max: 2,
+        keyPrefix: "zip",
+        ipResolver: createClientIpResolver(undefined),
+        keyFn: (c) => c.req.header("x-user"),
+      }),
+    );
+    limited.get("/", (c) => c.text("ok"));
+
+    const hit = (user: string) => limited.request("/", { headers: { "x-user": user } });
+
+    expect((await hit("alice")).status).toBe(200);
+    expect((await hit("alice")).status).toBe(200);
+    expect((await hit("alice")).status).toBe(429);
+    expect((await hit("bob")).status).toBe(200);
   });
 });

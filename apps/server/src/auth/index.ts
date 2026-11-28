@@ -85,9 +85,14 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
     },
     account: {
       encryptOAuthTokens: true,
+      // Pre-provisioned users sign in with OIDC when the IdP asserts email_verified for the
+      // same address (the OIDC provider is not "trusted", so Better Auth requires that claim,
+      // and the local user must be verified, which Admin-created users are).
+      // KOVA_OIDC_ALLOW_IMPLICIT_LINKING=false requires linking from Profile instead.
       accountLinking: {
         enabled: true,
         disableImplicitLinking: !env.KOVA_OIDC_ALLOW_IMPLICIT_LINKING,
+        requireLocalEmailVerified: true,
       },
     },
     session: {
