@@ -338,6 +338,114 @@ describe("prefix-move job", () => {
   });
 });
 
+describe("bulk-rename job", () => {
+  it("renames each file with copy, verify and delete", async () => {
+    const s3 = new FakeS3();
+    s3.put("media", "pics/IMG_1.JPG", { contentType: "image/jpeg" });
+    s3.put("media", "pics/IMG_2.JPG", { contentType: "image/jpeg" });
+    const t = await setup({ [KEY_A]: s3 });
+
+    const job = await t.startJob("rename", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      items: [
+        { sourceKey: "pics/IMG_1.JPG", destKey: "pics/img_1.jpg" },
+        { sourceKey: "pics/IMG_2.JPG", destKey: "pics/img_2.jpg" },
+      ],
+    });
+
+    const done = await t.finish(job);
+
+    expect(done).toMatchObject({ status: "succeeded", progressTotal: 2, result: { renamed: 2 } });
+    expect(s3.keys("media")).toEqual(["pics/img_1.jpg", "pics/img_2.jpg"]);
+    expect(s3.get("media", "pics/img_1.jpg")?.contentType).toBe("image/jpeg");
+    expect((await t.h.activity("object.rename"))[0]?.key).toBe("pics/IMG_1.JPG");
+  });
+
+  it("fails without renaming anything when a target exists and the choice is fail", async () => {
+    const s3 = new FakeS3();
+    s3.put("media", "a.txt");
+    s3.put("media", "b.txt");
+    s3.put("media", "b-new.txt");
+    const t = await setup({ [KEY_A]: s3 });
+
+    const job = await t.startJob("rename", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      onConflict: "fail",
+      items: [
+        { sourceKey: "a.txt", destKey: "a-new.txt" },
+        { sourceKey: "b.txt", destKey: "b-new.txt" },
+      ],
+    });
+
+    const done = await t.finish(job);
+
+    expect(done.status).toBe("failed");
+    expect(done.error).toContain("nothing was renamed");
+    expect(s3.keys("media")).toEqual(["a.txt", "b-new.txt", "b.txt"]);
+  });
+
+  it("skips existing targets when asked to", async () => {
+    const s3 = new FakeS3();
+    s3.put("media", "a.txt");
+    s3.put("media", "b.txt");
+    s3.put("media", "b-new.txt");
+    const t = await setup({ [KEY_A]: s3 });
+
+    const job = await t.startJob("rename", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      onConflict: "skip",
+      items: [
+        { sourceKey: "a.txt", destKey: "a-new.txt" },
+        { sourceKey: "b.txt", destKey: "b-new.txt" },
+      ],
+    });
+
+    expect((await t.finish(job)).result).toMatchObject({ renamed: 1, skipped: 1 });
+    expect(s3.keys("media")).toEqual(["a-new.txt", "b-new.txt", "b.txt"]);
+  });
+
+  it("rejects duplicate targets and overwrites without edit access", async () => {
+    const t = await setup();
+
+    const duplicate = await t.start("rename", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      items: [
+        { sourceKey: "a.txt", destKey: "same.txt" },
+        { sourceKey: "b.txt", destKey: "same.txt" },
+      ],
+    });
+
+    expect(duplicate.status).toBe(400);
+    expect(duplicate.body.error).toContain("same.txt");
+
+    const member = await t.h.createMember("ren@example.com", [
+      {
+        connectionId: t.connectionId,
+        bucket: "media",
+        prefix: null,
+        permissions: ["objects:read", "objects:upload", "objects:delete"],
+      },
+    ]);
+
+    const overwrite = await t.start(
+      "rename",
+      {
+        connectionId: t.connectionId,
+        bucket: "media",
+        onConflict: "overwrite",
+        items: [{ sourceKey: "a.txt", destKey: "b.txt" }],
+      },
+      member.cookie,
+    );
+
+    expect(overwrite.status).toBe(403);
+  });
+});
+
 const deleteInputSchema = z.object({
   Delete: z.object({ Objects: z.array(z.object({ Key: z.string() })) }),
 });

@@ -4,6 +4,7 @@ import { isSafeObjectKey } from "@kova/shared";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { loadScopeEvaluator, type ScopeTarget } from "../auth/rbac-check";
 import type { KovaDb } from "../db/client";
+import { BULK_RENAME_JOB_TYPE, bulkRenameParamsSchema } from "../jobs/bulk-rename-job";
 import { loadJobConnection, scanPrefix, type ConnectionRow } from "../jobs/object-job-support";
 import { PREFIX_DELETE_JOB_TYPE, prefixDeleteParamsSchema } from "../jobs/prefix-delete-job";
 import { PREFIX_MOVE_JOB_TYPE, prefixMoveParamsSchema } from "../jobs/prefix-move-job";
@@ -13,6 +14,9 @@ import { normalizeS3Error } from "../storage/errors";
 
 /** Objects the delete/move confirmation counts before showing "≥ N". */
 export const PREVIEW_MAX_OBJECTS = 10_000;
+
+/** Files a folder can contribute to a bulk rename. */
+export const LIST_MAX_OBJECTS = 5_000;
 
 const folderPrefix = z
   .string()
@@ -150,6 +154,59 @@ export function createObjectJobsRoutes(deps: {
     return c.json({ objects, bytes, truncated, limit: PREVIEW_MAX_OBJECTS });
   });
 
+  // Every file under folders (capped), for bulk renaming a folder's contents
+  app.post("/list", requireAuth(), async (c) => {
+    const parsed = await readBody(c, prefixesRequestSchema);
+
+    if (!parsed.success)
+      return c.json({ error: firstIssue(parsed.error), code: "VALIDATION_ERROR" }, 400);
+
+    const { connectionId, bucket, prefixes } = parsed.data;
+
+    const denied = await firstDenied(
+      c,
+      prefixes.map((key) => ({ connectionId, bucket, key, permission: "objects:read" as const })),
+    );
+
+    if (denied) return forbidden(c, denied);
+
+    const conn = await connectionOrNull(connectionId);
+
+    if (!conn) return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+
+    const client = clientPool.getClient(conn);
+    const objects: Array<{ key: string; size: number; lastModified: string | null }> = [];
+    let truncated = false;
+
+    try {
+      for (const prefix of prefixes) {
+        const scan = await scanPrefix(client, bucket, prefix, {
+          maxObjects: LIST_MAX_OBJECTS - objects.length,
+          collect: true,
+        });
+
+        for (const obj of scan.items) {
+          objects.push({
+            key: obj.key,
+            size: obj.size,
+            lastModified: obj.lastModified ? new Date(obj.lastModified).toISOString() : null,
+          });
+        }
+
+        if (scan.truncated) {
+          truncated = true;
+          break;
+        }
+      }
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    return c.json({ objects, truncated, limit: LIST_MAX_OBJECTS });
+  });
+
   // Recursive folder delete (plus loose files from the same selection) as a job
   app.post("/delete", requireAuth(), async (c) => {
     const parsed = await readBody(c, prefixDeleteParamsSchema);
@@ -216,6 +273,40 @@ export function createObjectJobsRoutes(deps: {
     }
 
     return enqueue(c, PREFIX_MOVE_JOB_TYPE, params);
+  });
+
+  // Bulk rename of explicit source → destination pairs
+  app.post("/rename", requireAuth(), async (c) => {
+    const parsed = await readBody(c, bulkRenameParamsSchema);
+
+    if (!parsed.success)
+      return c.json({ error: firstIssue(parsed.error), code: "VALIDATION_ERROR" }, 400);
+
+    const params = parsed.data;
+    const { connectionId, bucket } = params;
+    const targets: ScopeTarget[] = [];
+
+    for (const item of params.items) {
+      targets.push(
+        { connectionId, bucket, key: item.sourceKey, permission: "objects:read" },
+        { connectionId, bucket, key: item.sourceKey, permission: "objects:delete" },
+        { connectionId, bucket, key: item.destKey, permission: "objects:upload" },
+      );
+
+      if (params.onConflict === "overwrite") {
+        targets.push({ connectionId, bucket, key: item.destKey, permission: "objects:edit" });
+      }
+    }
+
+    const denied = await firstDenied(c, targets);
+
+    if (denied) return forbidden(c, denied);
+
+    if (!(await connectionOrNull(connectionId))) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    return enqueue(c, BULK_RENAME_JOB_TYPE, params);
   });
 
   return app;
