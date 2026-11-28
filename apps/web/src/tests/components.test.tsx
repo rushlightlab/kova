@@ -1,5 +1,11 @@
+import { useCallback, useState } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  computeGridColumns,
+  VirtualizedBrowserGrid,
+  type BrowserItemRow,
+} from "@/components/browser/browser-grid";
 import { MarkdownPreview } from "@/components/browser/markdown-preview";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
@@ -99,5 +105,125 @@ Share a read-only or upload+read link without exposing S3 credentials.
     expect(container.querySelectorAll(".kova-prose li")).toHaveLength(2);
     expect(container.querySelector(".kova-mdx-callout")).not.toBeNull();
     expect(container.querySelector(".kova-mdx-chip")?.textContent).toContain("<Badge");
+  });
+
+  it("computes responsive grid column counts across widths", () => {
+    expect(computeGridColumns(0)).toBe(4);
+    expect(computeGridColumns(380)).toBe(1);
+    expect(computeGridColumns(600)).toBe(2);
+    expect(computeGridColumns(820)).toBe(3);
+    expect(computeGridColumns(960)).toBe(4);
+    expect(computeGridColumns(1300)).toBe(5);
+    expect(computeGridColumns(1600)).toBe(6);
+  });
+
+  it("virtualizes grid items and matches list view data and actions", () => {
+    const folderModified = "2026-11-27T12:00:00.000Z";
+    const fileModified = "2026-11-26T12:00:00.000Z";
+
+    const items: BrowserItemRow[] = [
+      {
+        kind: "folder",
+        key: "examples/",
+        name: "examples",
+        size: 2048,
+        itemCount: 90,
+        lastModified: folderModified,
+      },
+      {
+        kind: "file",
+        key: "report.pdf",
+        name: "report.pdf",
+        size: 4096,
+        itemCount: null,
+        lastModified: fileModified,
+      },
+    ];
+
+    for (let i = 0; i < 198; i++) {
+      items.push({
+        kind: "file",
+        key: `file-${i}.txt`,
+        name: `file-${i}.txt`,
+        size: 1024,
+        itemCount: null,
+        lastModified: fileModified,
+      });
+    }
+
+    const onToggleSelect = vi.fn();
+    const onOpenItem = vi.fn();
+    const onDownloadFile = vi.fn();
+
+    function GridHarness() {
+      const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+
+      const refCallback = useCallback((el: HTMLDivElement | null) => {
+        if (el) {
+          Object.defineProperty(el, "clientWidth", { configurable: true, value: 960 });
+          Object.defineProperty(el, "clientHeight", { configurable: true, value: 360 });
+          el.getBoundingClientRect = () => ({
+            width: 960,
+            height: 360,
+            top: 0,
+            left: 0,
+            right: 960,
+            bottom: 360,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          });
+        }
+
+        setScrollEl(el);
+      }, []);
+
+      return (
+        <TooltipProvider>
+          <div ref={refCallback} style={{ width: 960, height: 360, overflow: "auto" }}>
+            <VirtualizedBrowserGrid
+              rows={items}
+              scrollElement={scrollEl}
+              selectedKeys={new Set(["report.pdf"])}
+              sharedKeys={new Set(["examples/", "report.pdf"])}
+              inspectedKey={null}
+              onToggleSelect={onToggleSelect}
+              onOpenItem={onOpenItem}
+              onDownloadFile={onDownloadFile}
+              initialRect={{ width: 960, height: 360 }}
+            />
+          </div>
+        </TooltipProvider>
+      );
+    }
+
+    render(<GridHarness />);
+
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes.length).toBeGreaterThan(0);
+    expect(checkboxes.length).toBeLessThan(items.length);
+
+    expect(screen.getByRole("button", { name: "examples/" })).toBeInTheDocument();
+    expect(screen.getByText("90 items")).toBeInTheDocument();
+    expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+    expect(screen.getByText(new Date(folderModified).toLocaleDateString())).toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "report.pdf" })).toBeInTheDocument();
+    expect(screen.getByText("4.0 KB")).toBeInTheDocument();
+    expect(screen.getAllByText("Shared")).toHaveLength(2);
+
+    const downloadButtons = screen.getAllByRole("button", { name: "Download" });
+    expect(downloadButtons.length).toBe(checkboxes.length - 1);
+
+    fireEvent.click(downloadButtons[0]!);
+    expect(onDownloadFile).toHaveBeenCalledWith("report.pdf");
+    expect(onOpenItem).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select examples" }));
+    expect(onToggleSelect).toHaveBeenCalledWith("examples/", true);
+    expect(onOpenItem).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "examples/" }));
+    expect(onOpenItem).toHaveBeenCalledWith(items[0]);
   });
 });

@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { BrowserSidebar } from "@/components/browser/browser-sidebar";
+import { VirtualizedBrowserGrid, type BrowserItemRow } from "@/components/browser/browser-grid";
 import { CommandPalette } from "@/components/browser/command-palette";
 import { FileTypeIcon } from "@/components/browser/file-icon";
 import { ObjectInspector } from "@/components/browser/object-inspector";
@@ -227,7 +228,13 @@ export function BrowserPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
-  const scrollParentRef = useRef<HTMLDivElement>(null);
+  const scrollParentRef = useRef<HTMLDivElement | null>(null);
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
+
+  const handleScrollParentRef = useCallback((el: HTMLDivElement | null) => {
+    scrollParentRef.current = el;
+    setScrollElement(el);
+  }, []);
 
   const meQuery = useQuery({
     queryKey: ["auth", "me"],
@@ -379,16 +386,7 @@ export function BrowserPage() {
     if (!data) return [];
     const q = quickFilter.trim().toLowerCase();
 
-    interface BrowserRow {
-      kind: "folder" | "file";
-      key: string;
-      name: string;
-      size: number | null;
-      itemCount: number | null;
-      lastModified: string | null;
-    }
-
-    const folderRows: BrowserRow[] = data.prefixes
+    const folderRows: BrowserItemRow[] = data.prefixes
       .filter((p) => !q || p.toLowerCase().includes(q))
       .map((p) => {
         const stat = data.prefixStats?.[p];
@@ -403,7 +401,7 @@ export function BrowserPage() {
         };
       });
 
-    const fileRows: BrowserRow[] = data.objects
+    const fileRows: BrowserItemRow[] = data.objects
       .filter((o) => matchesCategory(o.key, typeFilter))
       .filter((o) => !q || o.key.toLowerCase().includes(q))
       .map((o) => ({
@@ -455,11 +453,16 @@ export function BrowserPage() {
   };
 
   const rowVirtualizer = useVirtualizer({
-    count: rows.length,
-    getScrollElement: () => scrollParentRef.current,
+    count: viewMode === "list" ? rows.length : 0,
+    getScrollElement: () => scrollElement,
     estimateSize: () => 38,
     overscan: 12,
+    enabled: viewMode === "list",
   });
+
+  useEffect(() => {
+    scrollParentRef.current?.scrollTo({ top: 0 });
+  }, [viewMode, prefix, activeBucket, activeConnection?.id]);
 
   const startUploads = useCallback(
     async (files: FileList | File[] | Array<{ file: File; relativePath?: string }>) => {
@@ -1410,55 +1413,114 @@ export function BrowserPage() {
                 </div>
               </div>
 
-              {/* List View Column Headers */}
-              {viewMode === "list" && !objectsQuery.isError && rows.length > 0 && (
-                <div className="flex shrink-0 items-center gap-3 border-b border-border bg-muted/35 px-3.5 py-1.5 font-mono text-[10px] font-medium tracking-wider text-muted-foreground uppercase select-none">
-                  <div className="w-4 shrink-0" />
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("name")}
-                    className="flex min-w-0 flex-1 items-center gap-1 text-left transition-colors hover:text-foreground"
-                  >
-                    <span>Name</span>
-                    {sortBy === "name" &&
-                      (sortDir === "asc" ? (
-                        <ArrowUp className="h-3 w-3 text-foreground" />
-                      ) : (
-                        <ArrowDown className="h-3 w-3 text-foreground" />
-                      ))}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("size")}
-                    className="flex w-20 items-center justify-end gap-1 text-right transition-colors hover:text-foreground"
-                  >
-                    {sortBy === "size" &&
-                      (sortDir === "asc" ? (
-                        <ArrowUp className="h-3 w-3 text-foreground" />
-                      ) : (
-                        <ArrowDown className="h-3 w-3 text-foreground" />
-                      ))}
-                    <span>Size</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("modified")}
-                    className="hidden w-32 items-center justify-end gap-1 text-right transition-colors hover:text-foreground sm:flex"
-                  >
-                    {sortBy === "modified" &&
-                      (sortDir === "asc" ? (
-                        <ArrowUp className="h-3 w-3 text-foreground" />
-                      ) : (
-                        <ArrowDown className="h-3 w-3 text-foreground" />
-                      ))}
-                    <span>Modified</span>
-                  </button>
-                  <div className="w-8 shrink-0" />
-                </div>
-              )}
+              {/* List View Column Headers / Grid View Sort Bar */}
+              {!objectsQuery.isError &&
+                rows.length > 0 &&
+                (viewMode === "list" ? (
+                  <div className="flex shrink-0 items-center gap-3 border-b border-border bg-muted/35 px-3.5 py-1.5 font-mono text-[10px] font-medium tracking-wider text-muted-foreground uppercase select-none">
+                    <div className="w-4 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("name")}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-left transition-colors hover:text-foreground"
+                    >
+                      <span>Name</span>
+                      {sortBy === "name" &&
+                        (sortDir === "asc" ? (
+                          <ArrowUp className="h-3 w-3 text-foreground" />
+                        ) : (
+                          <ArrowDown className="h-3 w-3 text-foreground" />
+                        ))}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("size")}
+                      className="flex w-20 items-center justify-end gap-1 text-right transition-colors hover:text-foreground"
+                    >
+                      {sortBy === "size" &&
+                        (sortDir === "asc" ? (
+                          <ArrowUp className="h-3 w-3 text-foreground" />
+                        ) : (
+                          <ArrowDown className="h-3 w-3 text-foreground" />
+                        ))}
+                      <span>Size</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("modified")}
+                      className="hidden w-32 items-center justify-end gap-1 text-right transition-colors hover:text-foreground sm:flex"
+                    >
+                      {sortBy === "modified" &&
+                        (sortDir === "asc" ? (
+                          <ArrowUp className="h-3 w-3 text-foreground" />
+                        ) : (
+                          <ArrowDown className="h-3 w-3 text-foreground" />
+                        ))}
+                      <span>Modified</span>
+                    </button>
+                    <div className="w-8 shrink-0" />
+                  </div>
+                ) : (
+                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-muted/35 px-3.5 py-1.5 font-mono text-[10px] font-medium tracking-wider text-muted-foreground uppercase select-none">
+                    <div className="flex items-center gap-3">
+                      <span className="text-muted-foreground/70">Sort</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("name")}
+                        className={cn(
+                          "flex items-center gap-1 transition-colors hover:text-foreground",
+                          sortBy === "name" && "text-foreground",
+                        )}
+                      >
+                        <span>Name</span>
+                        {sortBy === "name" &&
+                          (sortDir === "asc" ? (
+                            <ArrowUp className="h-3 w-3 text-foreground" />
+                          ) : (
+                            <ArrowDown className="h-3 w-3 text-foreground" />
+                          ))}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("size")}
+                        className={cn(
+                          "flex items-center gap-1 transition-colors hover:text-foreground",
+                          sortBy === "size" && "text-foreground",
+                        )}
+                      >
+                        <span>Size</span>
+                        {sortBy === "size" &&
+                          (sortDir === "asc" ? (
+                            <ArrowUp className="h-3 w-3 text-foreground" />
+                          ) : (
+                            <ArrowDown className="h-3 w-3 text-foreground" />
+                          ))}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("modified")}
+                        className={cn(
+                          "flex items-center gap-1 transition-colors hover:text-foreground",
+                          sortBy === "modified" && "text-foreground",
+                        )}
+                      >
+                        <span>Modified</span>
+                        {sortBy === "modified" &&
+                          (sortDir === "asc" ? (
+                            <ArrowUp className="h-3 w-3 text-foreground" />
+                          ) : (
+                            <ArrowDown className="h-3 w-3 text-foreground" />
+                          ))}
+                      </button>
+                    </div>
+                    <span>
+                      {rows.length} {rows.length === 1 ? "item" : "items"}
+                    </span>
+                  </div>
+                ))}
 
               {/* Virtualized List or Grid Pane */}
-              <div ref={scrollParentRef} className="min-h-0 flex-1 overflow-auto">
+              <div ref={handleScrollParentRef} className="min-h-0 flex-1 overflow-auto">
                 {objectsQuery.isError ? (
                   <div className="flex h-full items-center justify-center p-6">
                     <InlineError
@@ -1486,15 +1548,24 @@ export function BrowserPage() {
                       ))}
                     </div>
                   ) : (
-                    <div className="grid content-start auto-rows-max grid-cols-2 gap-2.5 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                      {Array.from({ length: 10 }).map((_, i) => (
+                    <div className="grid content-start auto-rows-max grid-cols-1 gap-2.5 p-4 min-[440px]:grid-cols-2 min-[680px]:grid-cols-3 min-[920px]:grid-cols-4 min-[1180px]:grid-cols-5 min-[1460px]:grid-cols-6">
+                      {Array.from({ length: 12 }).map((_, i) => (
                         <div
                           key={i}
-                          className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3"
+                          className="flex h-[120px] flex-col justify-between rounded-lg border border-border bg-card p-3"
                         >
-                          <Skeleton className="h-5 w-5 rounded" />
+                          <div className="flex h-7 items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Skeleton className="h-4 w-4 rounded" />
+                              <Skeleton className="h-5 w-5 rounded" />
+                            </div>
+                            <Skeleton className="h-5 w-5 rounded" />
+                          </div>
                           <Skeleton className="h-3.5 w-3/4" />
-                          <Skeleton className="h-3 w-1/2" />
+                          <div className="flex items-center justify-between border-t border-border/60 pt-2">
+                            <Skeleton className="h-3 w-12" />
+                            <Skeleton className="h-3 w-16" />
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1517,6 +1588,7 @@ export function BrowserPage() {
                     {rowVirtualizer.getVirtualItems().map((vRow) => {
                       const item = rows[vRow.index]!;
                       const checked = selectedKeys.has(item.key);
+                      const isInspected = item.kind === "file" && inspectedKey === item.key;
 
                       return (
                         <div
@@ -1532,6 +1604,7 @@ export function BrowserPage() {
                           className={cn(
                             "flex items-center gap-3 border-b border-border/60 px-3.5 text-xs hover:bg-muted/60",
                             checked && "bg-primary/5",
+                            !checked && isInspected && "bg-muted/50",
                           )}
                         >
                           <Checkbox
@@ -1611,47 +1684,31 @@ export function BrowserPage() {
                     })}
                   </div>
                 ) : (
-                  <div className="grid content-start auto-rows-max grid-cols-2 gap-2.5 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                    {rows.map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => {
-                          if (item.kind === "folder") {
-                            setPrefix(item.key);
-                            setSelectedKeys(new Set());
-                          } else {
-                            setInspectedKey(item.key);
-                          }
-                        }}
-                        className="flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-primary/60 hover:bg-muted/40"
-                      >
-                        {item.kind === "folder" ? (
-                          <Folder strokeWidth={1.5} className="h-6 w-6 text-primary" />
-                        ) : (
-                          <FileTypeIcon filename={item.name} size="md" />
-                        )}
-                        <div className="w-full truncate font-mono text-[11px] font-medium">
-                          {item.name}
-                        </div>
-                        <div className="flex w-full items-center justify-between gap-1 font-mono text-[10px] text-muted-foreground">
-                          <span>
-                            {item.kind === "folder"
-                              ? item.itemCount !== null && item.size !== null
-                                ? `${item.itemCount} ${item.itemCount === 1 ? "item" : "items"} · ${formatBytes(item.size)}`
-                                : "Folder"
-                              : formatBytes(item.size ?? 0)}
-                          </span>
-                          {sharedKeysInBucket.has(item.key) && (
-                            <Badge variant="signal">
-                              <Link2 className="h-2.5 w-2.5" />
-                              Shared
-                            </Badge>
-                          )}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
+                  <VirtualizedBrowserGrid
+                    rows={rows}
+                    scrollElement={scrollElement}
+                    selectedKeys={selectedKeys}
+                    sharedKeys={sharedKeysInBucket}
+                    inspectedKey={inspectedKey}
+                    onToggleSelect={(key, checked) => {
+                      const next = new Set(selectedKeys);
+
+                      if (checked) next.add(key);
+                      else next.delete(key);
+                      setSelectedKeys(next);
+                    }}
+                    onOpenItem={(item) => {
+                      if (item.kind === "folder") {
+                        setPrefix(item.key);
+                        setSelectedKeys(new Set());
+                      } else {
+                        setInspectedKey(item.key);
+                      }
+                    }}
+                    onDownloadFile={(key) => {
+                      void handleDownloadFile(key);
+                    }}
+                  />
                 )}
               </div>
 
