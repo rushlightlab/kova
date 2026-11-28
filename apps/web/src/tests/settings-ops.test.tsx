@@ -297,6 +297,9 @@ describe("Connections health and CORS checker", () => {
     expect(connectionHealthState({ health: null, lastTestedAt: null, proxyMode: false })).toBe(
       "untested",
     );
+    expect(connectionHealthState({ health: null, lastTestedAt: 1, proxyMode: false })).toBe(
+      "stale",
+    );
     expect(connectionHealthState({ health, lastTestedAt: 1, proxyMode: false })).toBe(
       "cors-missing",
     );

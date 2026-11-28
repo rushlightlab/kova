@@ -58,13 +58,16 @@ export function formatConnectionLocation(
   return { label: `${host} · ${conn.region}`, title: conn.endpoint };
 }
 
-export type ConnectionHealthState = "untested" | "ok" | "cors-missing" | "failed";
+export type ConnectionHealthState = "untested" | "stale" | "ok" | "cors-missing" | "failed";
 
 /** Health column state; a missing CORS rule only matters for direct (non-proxy) transfers. */
 export function connectionHealthState(
   conn: Pick<ConnectionDto, "health" | "lastTestedAt" | "proxyMode">,
 ): ConnectionHealthState {
-  if (!conn.health || !conn.lastTestedAt) return "untested";
+  if (!conn.lastTestedAt) return "untested";
+
+  // Tested before test results were stored: the time is known but the outcome isn't.
+  if (!conn.health) return "stale";
 
   if (!conn.health.ok) return "failed";
 
@@ -75,6 +78,7 @@ export function connectionHealthState(
 
 export const HEALTH_LABELS = new Map<ConnectionHealthState, string>([
   ["untested", "Not tested"],
+  ["stale", "Re-test"],
   ["ok", "OK"],
   ["cors-missing", "CORS missing"],
   ["failed", "Failed"],

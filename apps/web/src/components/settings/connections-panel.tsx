@@ -217,14 +217,20 @@ export function ConnectionsPanel({
                 ? "The bucket has no CORS rule for Kova, so browser uploads and previews will fail. Test the connection to fix it."
                 : state === "untested"
                   ? "Run Test to check this connection"
-                  : `Responded in ${conn.health?.latencyMs ?? 0}ms`;
+                  : state === "stale"
+                    ? "Tested before Kova kept test results. Run Test again to see its health."
+                    : `Responded in ${conn.health?.latencyMs ?? 0}ms`;
 
           return (
             <HintTooltip content={hint}>
               <div className="flex items-center gap-1.5 font-mono text-[11px]">
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
                 <span
-                  className={state === "untested" ? "text-muted-foreground" : "text-foreground"}
+                  className={
+                    state === "untested" || state === "stale"
+                      ? "text-muted-foreground"
+                      : "text-foreground"
+                  }
                 >
                   {HEALTH_LABELS.get(state)}
                 </span>
