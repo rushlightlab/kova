@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
 import { createApp } from "../src/app";
@@ -16,6 +16,7 @@ import {
   user as userTable,
 } from "../src/db/schema";
 import { moreThanOneAdminSql } from "../src/auth/last-admin";
+import { deriveShareCookieKey, resolveAuthSecret } from "../src/auth/secrets";
 import { loadScopeEvaluator } from "../src/auth/rbac-check";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
@@ -1122,5 +1123,69 @@ describe("Phase 8 SEC: proxied multipart and client upload config", () => {
 
     expect(me.uploads.maxConcurrency).toBe(6);
     expect(me.uploads.proxyPartMaxBytes).toBeGreaterThan(5 * 1024 * 1024);
+  });
+});
+
+describe("Phase 8 SEC: separated secrets", () => {
+  it("uses KOVA_AUTH_SECRET when set and the legacy derivation otherwise", () => {
+    const legacy = createHmac("sha256", TEST_KEY)
+      .update("kova:better-auth:session-secret:v1")
+      .digest("hex");
+
+    expect(resolveAuthSecret(makeEnv())).toBe(legacy);
+
+    const dedicated = "a".repeat(40);
+    expect(resolveAuthSecret(makeEnv({ KOVA_AUTH_SECRET: dedicated }))).toBe(dedicated);
+    expect(deriveShareCookieKey(makeEnv()).equals(Buffer.from(TEST_KEY))).toBe(false);
+  });
+
+  it("issues unlock cookies with the derived key and still accepts legacy cookies", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("docs/a.txt", {
+      body: new Uint8Array([1]),
+      contentType: "text/plain",
+      etag: '"a"',
+    });
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+      password: "open-sesame",
+    });
+
+    const cookieName = `kova_share_${share.token}`;
+
+    const [row] = await h.dbHandle.db.select().from(shareLinks).where(eq(shareLinks.id, share.id));
+    const iat = Math.floor(Date.now() / 1000);
+    const fingerprint = createHash("sha256").update(row!.passwordHash!).digest("hex").slice(0, 16);
+
+    const legacySig = createHmac("sha256", TEST_KEY)
+      .update(`kova:share-unlock:${share.token}:${iat}:${fingerprint}`)
+      .digest("hex");
+
+    const legacyRes = await h.app.request(`/api/public/shares/${share.token}`, {
+      headers: { cookie: `${cookieName}=${iat}.${legacySig}` },
+    });
+
+    expect((await readJson<{ locked: boolean }>(legacyRes)).locked).toBe(false);
+
+    const unlock = await h.app.request(
+      `/api/public/shares/${share.token}/unlock`,
+      jsonRequest(null, "POST", { password: "open-sesame" }),
+    );
+
+    const issued = /kova_share_[^=]+=([^;]+)/.exec(unlock.headers.get("set-cookie") ?? "")?.[1];
+
+    expect(issued).toBeTruthy();
+    expect(issued).not.toBe(`${iat}.${legacySig}`);
+
+    const forged = await h.app.request(`/api/public/shares/${share.token}`, {
+      headers: { cookie: `${cookieName}=${iat}.${"0".repeat(64)}` },
+    });
+
+    expect((await readJson<{ locked: boolean }>(forged)).locked).toBe(true);
   });
 });

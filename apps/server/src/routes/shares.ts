@@ -21,6 +21,7 @@ import {
 } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { deriveShareCookieKey, shareCookieVerifyKeys } from "../auth/secrets";
 import { eq as eqShare } from "drizzle-orm";
 import {
   ruleMatchesScope as shareRuleMatchesScope,
@@ -257,7 +258,7 @@ function passwordFingerprint(passwordHash: string | null): string {
 
 function signUnlockCookie(
   share: { token: string; passwordHash: string | null },
-  secret: string,
+  secret: Buffer | string,
   issuedAtSec = Math.floor(Date.now() / 1000),
 ): string {
   const sig = createHmac("sha256", secret)
@@ -272,7 +273,7 @@ function signUnlockCookie(
 function verifyUnlockCookie(
   cookieVal: string | undefined,
   share: { token: string; passwordHash: string | null },
-  secret: string,
+  secrets: ReadonlyArray<Buffer | string>,
 ): boolean {
   if (!cookieVal) return false;
   const dotIdx = cookieVal.indexOf(".");
@@ -288,11 +289,13 @@ function verifyUnlockCookie(
     return false;
   }
 
-  const expected = signUnlockCookie(share, secret, issuedAtSec);
   const a = Buffer.from(cookieVal);
-  const b = Buffer.from(expected);
 
-  return a.length === b.length && timingSafeEqual(a, b);
+  return secrets.some((secret) => {
+    const b = Buffer.from(signUnlockCookie(share, secret, issuedAtSec));
+
+    return a.length === b.length && timingSafeEqual(a, b);
+  });
 }
 
 export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool: S3ClientPool }) {
@@ -818,6 +821,9 @@ export function createPublicSharesRoutes(deps: {
   const app = new Hono<{ Variables: AppVariables }>();
   const isHttps = env.KOVA_BASE_URL.startsWith("https://");
 
+  const cookieSigningKey = deriveShareCookieKey(env);
+  const cookieVerifyKeys = shareCookieVerifyKeys(env);
+
   const failedUnlocks = new LRUCache<string, { count: number; resetAt: number }>({
     max: 10_000,
     ttl: 15 * 60_000,
@@ -888,7 +894,7 @@ export function createPublicSharesRoutes(deps: {
     if (!share.passwordHash) return true;
     const cookieVal = getCookie(c, `kova_share_${share.token}`);
 
-    return verifyUnlockCookie(cookieVal, share, env.KOVA_ENCRYPTION_KEY);
+    return verifyUnlockCookie(cookieVal, share, cookieVerifyKeys);
   }
 
   function folderBasePrefix(share: typeof shareLinks.$inferSelect): string {
@@ -1138,7 +1144,7 @@ export function createPublicSharesRoutes(deps: {
 
     failedUnlocks.delete(share.id);
 
-    setCookie(c, `kova_share_${share.token}`, signUnlockCookie(share, env.KOVA_ENCRYPTION_KEY), {
+    setCookie(c, `kova_share_${share.token}`, signUnlockCookie(share, cookieSigningKey), {
       httpOnly: true,
       sameSite: "Lax",
       secure: isHttps,
