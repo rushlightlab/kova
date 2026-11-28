@@ -206,3 +206,28 @@ export function summarizeFolder(
     hasMore: Boolean(last?.isTruncated && last.nextContinuationToken),
   };
 }
+
+/** Loaded rows per type filter (folders count toward "all" only). */
+export function countByCategory(
+  pages: readonly ObjectPageDto[],
+): Record<FileCategoryFilter, number> {
+  const counts: Record<FileCategoryFilter, number> = {
+    all: 0,
+    images: 0,
+    media: 0,
+    docs: 0,
+    code: 0,
+  };
+
+  for (const page of pages) {
+    counts.all += page.prefixes.length + page.objects.length;
+
+    for (const o of page.objects) {
+      for (const category of FILE_CATEGORIES) {
+        if (category !== "all" && matchesCategory(o.key, category)) counts[category] += 1;
+      }
+    }
+  }
+
+  return counts;
+}

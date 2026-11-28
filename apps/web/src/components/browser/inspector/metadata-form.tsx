@@ -219,18 +219,29 @@ export function MetadataForm({
         ))}
       </div>
 
-      <HintTooltip content={editDeniedReason} wrapDisabled={!canEdit}>
+      <div className="flex gap-1.5">
         <Button
-          type="submit"
-          variant="signal"
+          type="button"
+          variant="outline"
           size="sm"
-          className="w-full"
-          disabled={saving || !head || !canEdit || !dirty}
+          disabled={saving || !dirty || !baseline}
+          onClick={() => setValues(baseline)}
         >
-          <Save className="h-3.5 w-3.5" />
-          <span>{saving ? "Saving..." : "Save metadata"}</span>
+          Reset
         </Button>
-      </HintTooltip>
+        <HintTooltip content={editDeniedReason} wrapDisabled={!canEdit}>
+          <Button
+            type="submit"
+            variant="signal"
+            size="sm"
+            className="flex-1"
+            disabled={saving || !head || !canEdit || !dirty}
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{saving ? "Saving..." : "Save metadata"}</span>
+          </Button>
+        </HintTooltip>
+      </div>
     </form>
   );
 }

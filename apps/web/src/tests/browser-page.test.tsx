@@ -199,7 +199,7 @@ describe("browser page", () => {
     pressKey("a", { ctrlKey: true });
     expect(await screen.findByText("4 selected")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^images/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /^images/i }));
 
     await waitFor(() => expect(screen.queryByRole("button", { name: "b.txt" })).toBeNull());
     expect(screen.getByText("3 selected")).toBeInTheDocument();

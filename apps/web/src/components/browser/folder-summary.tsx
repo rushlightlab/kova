@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { FolderSummary } from "@/lib/browser-rows";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { FILE_CATEGORIES, type FileCategoryFilter, type FolderSummary } from "@/lib/browser-rows";
 import { formatBytes } from "@/lib/uploader";
 
 const countFormatter = new Intl.NumberFormat();
@@ -39,8 +40,48 @@ export function FolderSummaryBar({
             : "More items to load"}
         </span>
       )}
-      {children && <div className="ml-auto flex min-w-0 items-center">{children}</div>}
+      {children && (
+        <div className="flex min-w-0 basis-full items-center sm:ml-auto sm:basis-auto">
+          {children}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** Type filters with loaded counts; scrolls horizontally on narrow screens. */
+export function TypeFilterGroup({
+  value,
+  counts,
+  onChange,
+}: {
+  value: FileCategoryFilter;
+  counts: Record<FileCategoryFilter, number>;
+  onChange: (value: FileCategoryFilter) => void;
+}) {
+  return (
+    <ToggleGroup
+      type="single"
+      value={value}
+      onValueChange={(next) => {
+        const match = FILE_CATEGORIES.find((c) => c === next);
+
+        if (match) onChange(match);
+      }}
+      aria-label="Filter by file type"
+      className="flex max-w-full gap-0.5 overflow-x-auto rounded-md border border-input bg-background p-0.5 [scrollbar-width:none]"
+    >
+      {FILE_CATEGORIES.map((category) => (
+        <ToggleGroupItem
+          key={category}
+          value={category}
+          className="h-6 shrink-0 gap-1 rounded px-2 font-mono text-[10px] capitalize text-muted-foreground data-[state=on]:bg-foreground data-[state=on]:text-background"
+        >
+          <span>{category}</span>
+          <span className="tabular-nums opacity-70">{countFormatter.format(counts[category])}</span>
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
 }
 

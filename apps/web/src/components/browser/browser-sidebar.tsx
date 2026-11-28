@@ -37,6 +37,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -579,10 +580,14 @@ export function BrowserSidebar({
           <form onSubmit={handleCreateBucket}>
             <div className="space-y-4 p-5">
               <div className="space-y-1.5">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                <Label
+                  htmlFor="create-bucket-name"
+                  className="font-mono text-[10.5px] font-normal tracking-wider text-muted-foreground uppercase"
+                >
                   Bucket name (DNS-compliant)
-                </label>
+                </Label>
                 <Input
+                  id="create-bucket-name"
                   mono
                   required
                   autoFocus
@@ -594,8 +599,9 @@ export function BrowserSidebar({
                   Lowercase letters, numbers, and hyphens (3–63 chars).
                 </p>
               </div>
-              <label className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-2 text-xs">
                 <Checkbox
+                  id="create-bucket-cors"
                   checked={configureCors}
                   onCheckedChange={(v) =>
                     setConfigureCorsOverride({
@@ -604,8 +610,10 @@ export function BrowserSidebar({
                     })
                   }
                 />
-                <span>Configure CORS automatically for direct browser uploads</span>
-              </label>
+                <Label htmlFor="create-bucket-cors" className="text-xs font-normal">
+                  Configure CORS automatically for direct browser uploads
+                </Label>
+              </div>
               {!supportsBucketCorsApi && (
                 <p className="font-mono text-[10px] text-muted-foreground">
                   Open-source MinIO configures CORS globally via MINIO_API_CORS_ALLOW_ORIGIN

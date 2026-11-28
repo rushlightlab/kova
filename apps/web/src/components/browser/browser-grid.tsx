@@ -164,7 +164,15 @@ export function VirtualizedBrowserGrid({
                 shared={sharedKeys.has(item.key)}
                 focused={startIdx + offset === focusedIndex}
                 inspected={item.kind === "file" && inspectedKey === item.key}
-                thumbnail={item.kind === "file" ? renderThumbnail?.(item) : undefined}
+                thumbnail={
+                  !renderThumbnail ? undefined : item.kind === "file" ? (
+                    renderThumbnail(item)
+                  ) : (
+                    <div className="flex h-full items-center justify-center bg-muted/40">
+                      <Folder strokeWidth={1.25} className="h-10 w-10 text-primary/80" />
+                    </div>
+                  )
+                }
                 handlers={handlers}
               />
             ))}
@@ -236,11 +244,12 @@ function GridCard({
               onCheckedChange={(v) => handlers.onToggleSelect(item.key, Boolean(v))}
             />
           </div>
-          {item.kind === "folder" ? (
-            <Folder strokeWidth={1.5} className="h-5 w-5 shrink-0 text-primary" />
-          ) : (
-            !thumbnail && <FileTypeIcon filename={item.name} size="md" />
-          )}
+          {!thumbnail &&
+            (item.kind === "folder" ? (
+              <Folder strokeWidth={1.5} className="h-5 w-5 shrink-0 text-primary" />
+            ) : (
+              <FileTypeIcon filename={item.name} size="md" />
+            ))}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">

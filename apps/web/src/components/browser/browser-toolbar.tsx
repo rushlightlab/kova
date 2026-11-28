@@ -5,15 +5,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import type { BrowserPermissions } from "@/hooks/use-browser-permissions";
-import { FILE_CATEGORIES, type FileCategoryFilter } from "@/lib/browser-rows";
 import { cn } from "@/lib/utils";
 
 export interface BrowserToolbarProps {
   filterInputRef: React.RefObject<HTMLInputElement | null>;
   filterText: string;
   onFilterTextChange: (value: string) => void;
-  typeFilter: FileCategoryFilter;
-  onTypeFilterChange: (value: FileCategoryFilter) => void;
   /** Selected rows that are visible with the current filter (the ones bulk actions touch). */
   selectedCount: number;
   /** Selected rows the current filter hides; kept, but never acted on. */
@@ -38,8 +35,6 @@ export function BrowserToolbar({
   filterInputRef,
   filterText,
   onFilterTextChange,
-  typeFilter,
-  onTypeFilterChange,
   selectedCount,
   hiddenSelectedCount,
   allSelected,
@@ -133,7 +128,7 @@ export function BrowserToolbar({
             type="button"
             disabled={reindexing}
             onClick={onReindex}
-            className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground xl:flex"
+            className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground md:flex"
           >
             <span
               className={cn(
@@ -154,23 +149,6 @@ export function BrowserToolbar({
             />
           </button>
         </HintTooltip>
-        <div className="hidden h-7 items-center gap-0.5 rounded-md border border-input bg-background p-0.5 md:flex">
-          {FILE_CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => onTypeFilterChange(cat)}
-              className={cn(
-                "flex h-full items-center rounded px-2 font-mono text-[10px] capitalize transition-colors",
-                typeFilter === cat
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
         <HintTooltip
           content={permissions.reason("createFolder")}
           wrapDisabled={!permissions.can("createFolder")}

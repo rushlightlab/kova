@@ -14,6 +14,7 @@ import { Navigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { DeleteSelectionDialog, NewFolderDialog } from "@/components/browser/browser-dialogs";
 import { VirtualizedBrowserGrid, type BrowserItemRow } from "@/components/browser/browser-grid";
+import { GRID_THUMB_CARD_HEIGHT, GridThumbnail } from "@/components/browser/grid-thumbnail";
 import {
   BrowserBreadcrumbs,
   BrowserHeaderActions,
@@ -36,7 +37,11 @@ import {
   NoConnectionsState,
 } from "@/components/browser/browser-states";
 import { BrowserToolbar } from "@/components/browser/browser-toolbar";
-import { FolderSummaryBar, LoadMoreFooter } from "@/components/browser/folder-summary";
+import {
+  FolderSummaryBar,
+  LoadMoreFooter,
+  TypeFilterGroup,
+} from "@/components/browser/folder-summary";
 import { InspectorPanel } from "@/components/browser/inspector-panel";
 import { PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
 import { TransferTray } from "@/components/browser/transfer-tray";
@@ -61,6 +66,7 @@ import {
 } from "@/lib/api";
 import {
   buildBrowserRows,
+  countByCategory,
   parentPrefixOf,
   summarizeFolder,
   type FileCategoryFilter,
@@ -324,6 +330,8 @@ export function BrowserPage() {
     activeBucket,
     prefix,
   );
+
+  const categoryCounts = useMemo(() => countByCategory(objectPages), [objectPages]);
 
   const folderSummary = useMemo(() => {
     const currentStat =
@@ -1020,8 +1028,6 @@ export function BrowserPage() {
                 filterInputRef={filterInputRef}
                 filterText={quickFilter}
                 onFilterTextChange={setQuickFilter}
-                typeFilter={typeFilter}
-                onTypeFilterChange={setTypeFilter}
                 selectedCount={visibleSelectedKeys.size}
                 hiddenSelectedCount={hiddenSelectedCount}
                 allSelected={rows.length > 0 && visibleSelectedKeys.size === rows.length}
@@ -1044,7 +1050,13 @@ export function BrowserPage() {
               />
 
               {!objectsQuery.isError && objectPages.length > 0 && (
-                <FolderSummaryBar summary={folderSummary} />
+                <FolderSummaryBar summary={folderSummary}>
+                  <TypeFilterGroup
+                    value={typeFilter}
+                    counts={categoryCounts}
+                    onChange={setTypeFilter}
+                  />
+                </FolderSummaryBar>
               )}
 
               {!objectsQuery.isError &&
@@ -1114,6 +1126,16 @@ export function BrowserPage() {
                     onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
                     focusedIndex={focusedIndex}
                     onColumnCountChange={setGridColumns}
+                    cardHeight={GRID_THUMB_CARD_HEIGHT}
+                    renderThumbnail={(item) =>
+                      activeConnection ? (
+                        <GridThumbnail
+                          connection={activeConnection}
+                          bucket={activeBucket}
+                          item={item}
+                        />
+                      ) : null
+                    }
                     onNearEnd={loadNextPage}
                   />
                 )}
