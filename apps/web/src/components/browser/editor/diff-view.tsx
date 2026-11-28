@@ -3,7 +3,7 @@ import { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
-import { kovaEditorTheme } from "@/components/browser/editor/code-editor";
+import { kovaEditorTheme, kovaSyntax } from "@/components/browser/editor/code-editor";
 import { loadLanguage } from "@/components/browser/editor/languages";
 
 export interface DiffViewProps {
@@ -32,6 +32,7 @@ export default function DiffView({ theirs, yours, ext }: DiffViewProps) {
       const extensions = [
         basicSetup,
         kovaEditorTheme,
+        kovaSyntax,
         EditorView.lineWrapping,
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),

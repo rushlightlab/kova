@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { indentWithTab } from "@codemirror/commands";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
 import { basicSetup } from "codemirror";
 import { loadLanguage } from "@/components/browser/editor/languages";
 
@@ -28,6 +30,42 @@ export const kovaEditorTheme = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--primary) 22%, transparent)",
   },
 });
+
+/**
+ * Syntax colours from `--code-*` tokens (globals.css), so highlighting stays legible in both
+ * themes. Overrides basicSetup's light-only fallback style.
+ */
+export const kovaSyntax = syntaxHighlighting(
+  HighlightStyle.define([
+    {
+      tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword, t.definitionKeyword],
+      color: "var(--code-keyword)",
+    },
+    { tag: [t.string, t.special(t.string), t.regexp, t.escape], color: "var(--code-string)" },
+    { tag: [t.number, t.bool, t.null, t.atom], color: "var(--code-number)" },
+    {
+      tag: [t.comment, t.lineComment, t.blockComment, t.docComment],
+      color: "var(--code-comment)",
+      fontStyle: "italic",
+    },
+    {
+      tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName],
+      color: "var(--code-function)",
+    },
+    {
+      tag: [t.typeName, t.className, t.namespace, t.standard(t.typeName)],
+      color: "var(--code-type)",
+    },
+    { tag: [t.propertyName, t.attributeName, t.labelName], color: "var(--code-property)" },
+    { tag: [t.tagName, t.angleBracket], color: "var(--code-tag)" },
+    { tag: [t.heading], color: "var(--code-keyword)", fontWeight: "600" },
+    { tag: [t.link, t.url], color: "var(--code-function)", textDecoration: "underline" },
+    { tag: [t.emphasis], fontStyle: "italic" },
+    { tag: [t.strong], fontWeight: "600" },
+    { tag: [t.meta, t.processingInstruction], color: "var(--code-comment)" },
+    { tag: [t.invalid], color: "var(--code-invalid)" },
+  ]),
+);
 
 export interface CodeEditorProps {
   value: string;
@@ -88,6 +126,7 @@ export default function CodeEditor({
           ]),
           EditorView.lineWrapping,
           kovaEditorTheme,
+          kovaSyntax,
           language.of([]),
           EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
           EditorView.updateListener.of((update) => {
