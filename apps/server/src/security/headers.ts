@@ -5,15 +5,16 @@ import type { MiddlewareHandler } from "hono";
  * Allows direct-to-S3 presigned fetch/media (`connect-src *`, `img-src * data: blob:`)
  * while preventing framing, MIME sniffing, and unsafe script execution.
  */
-export function securityHeadersMiddleware(isProd: boolean): MiddlewareHandler {
+export function securityHeadersMiddleware(isProd: boolean, isHttps = isProd): MiddlewareHandler {
   const csp = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+    "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' blob: https: http:",
-    "font-src 'self' data:",
-    "connect-src 'self' https: http:",
+    "font-src 'self' data: blob: https: http:",
+    "connect-src 'self' blob: data: https: http:",
     "frame-src 'self' blob: https: http:",
     "frame-ancestors 'self'",
     "base-uri 'self'",
@@ -38,7 +39,7 @@ export function securityHeadersMiddleware(isProd: boolean): MiddlewareHandler {
     c.header("Referrer-Policy", "strict-origin-when-cross-origin");
     c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
 
-    if (isProd) {
+    if (isProd && isHttps) {
       c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
   };

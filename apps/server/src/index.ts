@@ -52,6 +52,7 @@ async function main() {
 
   const server = Bun.serve({
     port: env.KOVA_PORT,
+    idleTimeout: 120,
     maxRequestBodySize: 128 * 1024 * 1024,
     fetch(req, srv) {
       const peer = srv.requestIP(req);

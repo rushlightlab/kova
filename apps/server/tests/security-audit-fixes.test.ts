@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
+import { Hono } from "hono";
 import { isSafeObjectKey, ruleMatchesScope } from "@kova/shared";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
@@ -19,6 +20,7 @@ import { getEnv } from "../src/env";
 import { csvEscape } from "../src/routes/activity";
 import { sanitizeZipEntryName } from "../src/routes/objects";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
+import { securityHeadersMiddleware } from "../src/security/headers";
 import { createClientIpResolver } from "../src/security/ip";
 import { isPrivateOrReservedIp } from "../src/security/ssrf";
 import { S3ClientPool } from "../src/storage/client-pool";
@@ -913,5 +915,29 @@ describe("Security Audit Remediation Suite", () => {
     // CSV formula neutralization & CR quoting
     expect(csvEscape("=3+3")).toBe("'=3+3");
     expect(csvEscape("inbox/x\r=2+2")).toBe('"inbox/x\r=2+2"');
+  });
+
+  it("allows WASM/blob workers/presigned fonts in CSP and gates HSTS on HTTPS", async () => {
+    const httpsApp = new Hono();
+    httpsApp.use("*", securityHeadersMiddleware(true, true));
+    httpsApp.get("/ok", (c) => c.text("ok"));
+
+    const httpsRes = await httpsApp.request("/ok");
+    const csp = httpsRes.headers.get("content-security-policy") ?? "";
+
+    expect(httpsRes.headers.get("strict-transport-security")).toBe(
+      "max-age=31536000; includeSubDomains",
+    );
+    expect(csp).toContain("'wasm-unsafe-eval'");
+    expect(csp).toContain("worker-src 'self' blob:");
+    expect(csp).toContain("font-src 'self' data: blob: https: http:");
+    expect(csp).toContain("connect-src 'self' blob: data: https: http:");
+
+    const httpApp = new Hono();
+    httpApp.use("*", securityHeadersMiddleware(true, false));
+    httpApp.get("/ok", (c) => c.text("ok"));
+
+    const httpRes = await httpApp.request("/ok");
+    expect(httpRes.headers.get("strict-transport-security")).toBeNull();
   });
 });

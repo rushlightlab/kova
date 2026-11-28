@@ -1,5 +1,7 @@
 import { lazy, Suspense, type ComponentType } from "react";
-import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, Outlet } from "@tanstack/react-router";
+import { KovaMark } from "@/components/kova-mark";
+import { Button } from "@/components/ui/button";
 
 const LazyBrowserPage = lazy(() =>
   import("@/routes/browser").then((m) => ({ default: m.BrowserPage })),
@@ -25,6 +27,35 @@ function RouteLoadingFallback() {
   return (
     <div className="flex h-dvh items-center justify-center bg-sidebar font-mono text-xs text-muted-foreground">
       Loading Kova...
+    </div>
+  );
+}
+
+function NotFoundPage() {
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-sidebar p-6">
+      <div className="w-full max-w-md overflow-hidden rounded-xl border border-input bg-background shadow-2xl">
+        <div className="border-b border-border px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <KovaMark className="h-5 w-5 text-foreground" />
+            <span className="font-display text-base font-bold tracking-tight">kova</span>
+          </div>
+        </div>
+        <div className="space-y-4 p-6">
+          <div>
+            <div className="font-mono text-xs text-muted-foreground">404</div>
+            <h1 className="font-display text-base font-bold">Page not found</h1>
+            <p className="mt-1 text-xs text-muted-foreground">
+              The route you requested does not exist.
+            </p>
+          </div>
+          <div className="flex justify-end">
+            <Button asChild variant="signal" size="sm">
+              <Link to="/">Go to browser</Link>
+            </Button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -109,6 +140,7 @@ const routeTree = rootRoute.addChildren([
 export const router = createRouter({
   routeTree,
   defaultPreload: "intent",
+  defaultNotFoundComponent: NotFoundPage,
 });
 
 declare module "@tanstack/react-router" {

@@ -73,6 +73,7 @@ export function createApp(options: CreateAppOptions) {
   const { env, dbHandle, auth } = options;
   const startedAtMs = options.startedAtMs ?? Date.now();
   const isProd = env.NODE_ENV === "production";
+  const isHttps = new URL(env.KOVA_BASE_URL).protocol === "https:";
   const allowedOrigins = buildAllowedOrigins(env);
 
   const ipResolver = createClientIpResolver(env.KOVA_TRUSTED_PROXIES, {
@@ -92,7 +93,7 @@ export function createApp(options: CreateAppOptions) {
 
   // Global security headers, response compression & resolved client IP
   const responseCompressor = compress();
-  app.use("*", securityHeadersMiddleware(isProd));
+  app.use("*", securityHeadersMiddleware(isProd, isHttps));
   app.use("*", async (c, next) => {
     const reqPath = c.req.path;
 
