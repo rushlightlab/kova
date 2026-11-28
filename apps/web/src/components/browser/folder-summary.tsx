@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { FILE_CATEGORIES, type FileCategoryFilter, type FolderSummary } from "@/lib/browser-rows";
 import { formatBytes } from "@/lib/uploader";
+import { cn } from "@/lib/utils";
 
 const countFormatter = new Intl.NumberFormat();
 
@@ -11,15 +12,8 @@ function plural(count: number, word: string): string {
   return `${countFormatter.format(count)} ${word}${count === 1 ? "" : "s"}`;
 }
 
-/** Object count, total size and paging progress for the open folder. */
-export function FolderSummaryBar({
-  summary,
-  children,
-}: {
-  summary: FolderSummary;
-  /** Extra controls on the right (type filters). */
-  children?: ReactNode;
-}) {
+/** Folder totals ("1 folder · 2 files · 29 KB") plus paging progress, as inline text. */
+export function FolderSummaryText({ summary }: { summary: FolderSummary }) {
   const { totalObjects, totalBytes, hasMore } = summary;
 
   const headline =
@@ -28,18 +22,42 @@ export function FolderSummaryBar({
       : `${plural(summary.folderCount, "folder")} · ${plural(summary.fileCount, "file")} · ${formatBytes(summary.loadedBytes)}`;
 
   return (
-    <div
-      className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 border-b border-border px-3.5 py-1.5 font-mono text-[11px] text-muted-foreground"
-      aria-label="Folder summary"
-    >
-      <span className="text-foreground">{headline}</span>
+    <>
+      <span className="whitespace-nowrap text-foreground">{headline}</span>
       {hasMore && (
-        <span>
+        <span className="truncate">
           {totalObjects !== null
             ? `Loaded ${countFormatter.format(Math.min(summary.loadedObjects, totalObjects))} of ${countFormatter.format(totalObjects)}`
             : "More items to load"}
         </span>
       )}
+    </>
+  );
+}
+
+/**
+ * Totals and type filters as their own row. Used on narrower panes; wide panes show the
+ * same content inline in the toolbar instead (see `className`).
+ */
+export function FolderSummaryBar({
+  summary,
+  children,
+  className,
+}: {
+  summary: FolderSummary;
+  /** Extra controls on the right (type filters). */
+  children?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 border-b border-border px-3.5 py-1.5 font-mono text-[11px] text-muted-foreground",
+        className,
+      )}
+      aria-label="Folder summary"
+    >
+      <FolderSummaryText summary={summary} />
       {children && (
         <div className="flex min-w-0 basis-full items-center sm:ml-auto sm:basis-auto">
           {children}

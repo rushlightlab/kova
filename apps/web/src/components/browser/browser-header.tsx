@@ -8,6 +8,7 @@ import {
   FolderUp,
   LayoutGrid,
   List,
+  RefreshCw,
   Search,
   Star,
   Upload,
@@ -177,6 +178,56 @@ export interface BrowserHeaderActionsProps {
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   /** Phone layout: icon-only search; view toggle, inspector and upload move elsewhere. */
   compact?: boolean;
+  /** Bucket search index status; the button re-indexes the whole bucket. Hidden on phones. */
+  index?: IndexStatusButtonProps;
+}
+
+export interface IndexStatusButtonProps {
+  indexedCount: number;
+  reindexing: boolean;
+  onReindex: () => void;
+}
+
+/** Search index status for the current bucket (indexing is per bucket, not per folder). */
+export function IndexStatusButton({ indexedCount, reindexing, onReindex }: IndexStatusButtonProps) {
+  const label = reindexing
+    ? "Indexing..."
+    : indexedCount > 0
+      ? `${indexedCount.toLocaleString()} indexed`
+      : "Index search";
+
+  return (
+    <HintTooltip
+      content={
+        indexedCount > 0
+          ? `${label} in this bucket. Click to re-index for ⌘ + K search.`
+          : "Index this bucket for instant ⌘ + K search"
+      }
+      wrapDisabled={reindexing}
+    >
+      <button
+        type="button"
+        disabled={reindexing}
+        onClick={onReindex}
+        aria-label={indexedCount > 0 ? `${label}. Re-index bucket` : "Index bucket for search"}
+        className="hidden h-8 items-center gap-1.5 rounded-md border border-input bg-background px-2.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground disabled:opacity-70 md:flex"
+      >
+        <span
+          aria-hidden
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            indexedCount > 0 ? "bg-emerald-500" : "bg-muted-foreground/40",
+          )}
+        />
+        <span className="hidden whitespace-nowrap lg:inline">{label}</span>
+        <RefreshCw
+          aria-hidden
+          strokeWidth={1.5}
+          className={cn("h-3 w-3", reindexing && "animate-spin")}
+        />
+      </button>
+    </HintTooltip>
+  );
 }
 
 export function BrowserHeaderActions({
@@ -191,6 +242,7 @@ export function BrowserHeaderActions({
   onUpload,
   fileInputRef,
   compact = false,
+  index,
 }: BrowserHeaderActionsProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const canInspect = Boolean(inspectorOpen || firstFileKey);
@@ -210,6 +262,8 @@ export function BrowserHeaderActions({
 
   return (
     <div className="flex shrink-0 items-center gap-1.5">
+      {index && !compact && <IndexStatusButton {...index} />}
+
       <Button
         variant="outline"
         size="toolbar"

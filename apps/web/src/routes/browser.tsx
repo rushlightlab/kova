@@ -42,6 +42,7 @@ import { BulkRenameDialog } from "@/components/browser/bulk-rename-dialog";
 import { CopyToDialog, type CopySource } from "@/components/browser/copy-to-dialog";
 import {
   FolderSummaryBar,
+  FolderSummaryText,
   LoadMoreFooter,
   TypeFilterGroup,
 } from "@/components/browser/folder-summary";
@@ -1146,13 +1147,22 @@ export function BrowserPage() {
             onUpload={(files) => void startUploads(files)}
             fileInputRef={fileInputRef}
             compact={isMobile}
+            index={
+              activeBucket
+                ? {
+                    indexedCount: indexStatusQuery.data?.indexedCount ?? 0,
+                    reindexing,
+                    onReindex: () => void handleReindexBucket(),
+                  }
+                : undefined
+            }
           />
         </>
       }
     >
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+          className="@container relative flex min-h-0 min-w-0 flex-1 flex-col"
           onDragOver={onDragOver}
           onDragLeave={onDragLeave}
           onDrop={onDrop}
@@ -1236,6 +1246,20 @@ export function BrowserPage() {
                 indexedCount={indexStatusQuery.data?.indexedCount ?? 0}
                 reindexing={reindexing}
                 onReindex={() => void handleReindexBucket()}
+                summary={
+                  !objectsQuery.isError && objectPages.length > 0 ? (
+                    <FolderSummaryText summary={folderSummary} />
+                  ) : undefined
+                }
+                filters={
+                  !objectsQuery.isError && objectPages.length > 0 ? (
+                    <TypeFilterGroup
+                      value={typeFilter}
+                      counts={categoryCounts}
+                      onChange={setTypeFilter}
+                    />
+                  ) : undefined
+                }
                 onNewFolder={() => setNewFolderOpen(true)}
                 folderShared={Boolean(activeCurrentFolderShare)}
                 onShareFolder={() => setShareDialogPrefix(prefix)}
@@ -1247,7 +1271,10 @@ export function BrowserPage() {
               />
 
               {!objectsQuery.isError && objectPages.length > 0 && (
-                <FolderSummaryBar summary={folderSummary}>
+                <FolderSummaryBar
+                  summary={folderSummary}
+                  className={isMobile ? undefined : "@5xl:hidden"}
+                >
                   <TypeFilterGroup
                     value={typeFilter}
                     counts={categoryCounts}

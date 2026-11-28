@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -46,9 +47,14 @@ export interface BrowserToolbarProps {
   renameDisabledReason?: string | null;
   /** Copy the selection to another bucket or connection. */
   onCopyTo?: () => void;
+  /** Bucket index status; on desktop it lives in the header, on phones in the overflow menu. */
   indexedCount: number;
   reindexing: boolean;
   onReindex: () => void;
+  /** Folder totals shown inline when the pane is wide (otherwise in the summary row below). */
+  summary?: ReactNode;
+  /** Type filters shown inline when the pane is wide (otherwise in the summary row below). */
+  filters?: ReactNode;
   onNewFolder: () => void;
   folderShared: boolean;
   onShareFolder: () => void;
@@ -78,6 +84,8 @@ export function BrowserToolbar({
   indexedCount,
   reindexing,
   onReindex,
+  summary,
+  filters,
   onNewFolder,
   folderShared,
   onShareFolder,
@@ -178,15 +186,22 @@ export function BrowserToolbar({
             </HintTooltip>
           </div>
         ) : (
-          <Input
-            ref={filterInputRef}
-            mono
-            value={filterText}
-            onChange={(e) => onFilterTextChange(e.target.value)}
-            placeholder="Filter files & folders (/)"
-            aria-label="Filter files and folders"
-            className="h-7 min-w-0 flex-1 text-[11px] sm:w-44 sm:flex-none"
-          />
+          <>
+            <Input
+              ref={filterInputRef}
+              mono
+              value={filterText}
+              onChange={(e) => onFilterTextChange(e.target.value)}
+              placeholder="Filter files & folders (/)"
+              aria-label="Filter files and folders"
+              className="h-7 min-w-0 flex-1 text-[11px] sm:w-56 sm:flex-none"
+            />
+            {summary && !mobile && (
+              <div className="hidden min-w-0 items-center gap-3 truncate font-mono text-[11px] text-muted-foreground @5xl:flex">
+                {summary}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -237,35 +252,7 @@ export function BrowserToolbar({
         </DropdownMenu>
       ) : (
         <div className="flex shrink-0 items-center gap-1.5">
-          <HintTooltip
-            content="Index this bucket for instant ⌘ + K search"
-            wrapDisabled={reindexing}
-          >
-            <button
-              type="button"
-              disabled={reindexing}
-              onClick={onReindex}
-              className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground md:flex"
-            >
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  indexedCount > 0 ? "bg-emerald-500" : "bg-muted-foreground/40",
-                )}
-              />
-              <span>
-                {reindexing
-                  ? "Indexing..."
-                  : indexedCount > 0
-                    ? `${indexedCount} indexed`
-                    : "Index search"}
-              </span>
-              <RefreshCw
-                strokeWidth={1.5}
-                className={cn("h-2.5 w-2.5", reindexing && "animate-spin")}
-              />
-            </button>
-          </HintTooltip>
+          {filters && <div className="hidden min-w-0 @5xl:flex">{filters}</div>}
           <HintTooltip
             content={permissions.reason("createFolder")}
             wrapDisabled={!permissions.can("createFolder")}
