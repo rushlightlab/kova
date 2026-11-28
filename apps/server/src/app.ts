@@ -22,6 +22,7 @@ import { createConnectionsRoutes } from "./routes/connections";
 import { createHealthRoute } from "./routes/health";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
+import { createPermissionsRoutes } from "./routes/permissions";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUsersRoutes } from "./routes/users";
@@ -294,6 +295,7 @@ export function createApp(options: CreateAppOptions) {
     }),
   );
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
+  app.route("/api/permissions", createPermissionsRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
   app.route("/api/users", createUsersRoutes(dbHandle.db, auth));
   app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
