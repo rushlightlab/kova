@@ -2,6 +2,7 @@ import { lazy, Suspense, type ComponentType } from "react";
 import { createRootRoute, createRoute, createRouter, Link, Outlet } from "@tanstack/react-router";
 import { KovaMark } from "@/components/kova-mark";
 import { Button } from "@/components/ui/button";
+import type { BrowserSearch } from "@/hooks/use-browser-location";
 
 const LazyBrowserPage = lazy(() =>
   import("@/routes/browser").then((m) => ({ default: m.BrowserPage })),
@@ -74,9 +75,30 @@ const rootRoute = createRootRoute({
   component: () => <Outlet />,
 });
 
+/**
+ * `?c=&b=&p=&f=` for the browser. Values are kept as strings: the default parser
+ * turns "2024" or "true" into numbers/booleans, which are valid bucket names and keys.
+ */
+export const validateBrowserSearch = (
+  search: Record<string, string | number | boolean | null | undefined>,
+): BrowserSearch => {
+  const out: BrowserSearch = {};
+
+  if (search.c != null && search.c !== "") out.c = String(search.c);
+
+  if (search.b != null && search.b !== "") out.b = String(search.b);
+
+  if (search.p != null && search.p !== "") out.p = String(search.p);
+
+  if (search.f != null && search.f !== "") out.f = String(search.f);
+
+  return out;
+};
+
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  validateSearch: validateBrowserSearch,
   component: withRouteSuspense(LazyBrowserPage),
 });
 

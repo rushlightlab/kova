@@ -1,86 +1,103 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Link2, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
+import {
+  Copy,
+  Download,
+  FolderInput,
+  Link2,
+  Lock,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
+import { CopyLinkMenu } from "@/components/browser/inspector/copy-link-menu";
+import { MetadataForm } from "@/components/browser/inspector/metadata-form";
+import { ObjectDetails } from "@/components/browser/inspector/object-details";
 import { ObjectPreview } from "@/components/browser/object-preview";
 import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
+import { InlineError } from "@/components/inline-error";
+import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ShareLinkDialog } from "@/components/share-link-dialog";
-import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HintTooltip } from "@/components/ui/tooltip";
-import { ApiError, objectsApi, sharesApi, type ConnectionDto } from "@/lib/api";
+import type { BrowserPermissions } from "@/hooks/use-browser-permissions";
+import { ApiError, objectsApi, sharesApi, type ConnectionDto, type ShareLinkDto } from "@/lib/api";
+import {
+  objectHeadQueryOptions,
+  previewUrlQueryOptions,
+  queryKeys,
+  sharesQueryOptions,
+} from "@/lib/queries";
 import { resolveShareUrl } from "@/lib/share-url";
-import { formatBytes } from "@/lib/uploader";
 
-const SHORT_MIME_LABELS = new Map<string, string>(
-  Object.entries({
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX · Word",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX · Excel",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation":
-      "PPTX · PowerPoint",
-    "application/vnd.oasis.opendocument.spreadsheet": "ODS · Spreadsheet",
-    "application/vnd.oasis.opendocument.text": "ODT · Document",
-    "application/vnd.ms-excel": "XLS · Excel",
-    "application/msword": "DOC · Word",
-    "application/vnd.apache.parquet": "Parquet",
-    "application/vnd.sqlite3": "SQLite",
-    "application/x-sqlite3": "SQLite",
-    "application/octet-stream": "Binary (octet-stream)",
-  }),
-);
+type InspectorTab = "preview" | "metadata";
 
-interface MimeBadge {
-  label: string;
-  isShortened: boolean;
-}
-
-function formatMimeBadge(contentType: string): MimeBadge {
-  const base = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  const friendly = SHORT_MIME_LABELS.get(base);
-
-  if (friendly) return { label: friendly, isShortened: true };
-
-  return { label: contentType, isShortened: false };
-}
-
-export function ObjectInspector({
-  connection,
-  bucket,
-  objectKey,
-  onClose,
-  onDownload,
-  onDeleted,
-  onRenamed,
-}: {
+export interface ObjectInspectorProps {
   connection: ConnectionDto;
   bucket: string;
   objectKey: string;
+  permissions: BrowserPermissions;
+  /** Admins may create 7-day presigned links. */
+  isAdmin?: boolean;
   onClose: () => void;
   onDownload: (key: string) => void;
   onDeleted: () => void;
   onRenamed: (newKey: string) => void;
-}) {
+  /** Reports unsaved edits (editor or metadata) so the browser can guard navigation. */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** Phone bottom sheet: a 4-button action grid (Download, Copy link, Share, More). */
+  mobile?: boolean;
+}
+
+/**
+ * Preview, details and metadata for one object. Mount it with `key={objectKey}`
+ * so no state (form values, editor drafts) carries over to another file.
+ */
+export function ObjectInspector({
+  connection,
+  bucket,
+  objectKey,
+  permissions,
+  isAdmin = false,
+  onClose,
+  onDownload,
+  onDeleted,
+  onRenamed,
+  onDirtyChange,
+  mobile = false,
+}: ObjectInspectorProps) {
   const queryClient = useQueryClient();
   const [mountedAt] = useState(() => Date.now());
-  const [tab, setTab] = useState<"preview" | "metadata">("preview");
-  const [contentType, setContentType] = useState("");
-  const [cacheControl, setCacheControl] = useState("");
-  const [contentDisposition, setContentDisposition] = useState("");
-  const [customMeta, setCustomMeta] = useState<Array<{ k: string; v: string }>>([]);
-  const [savingMeta, setSavingMeta] = useState(false);
+  const [tab, setTab] = useState<InspectorTab>("preview");
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [metadataDirty, setMetadataDirty] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [confirmRevokeShareOpen, setConfirmRevokeShareOpen] = useState(false);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const headQuery = useQuery(objectHeadQueryOptions(connection.id, bucket, objectKey));
+  const sharesQuery = useQuery(sharesQueryOptions());
+  const presignQuery = useQuery(previewUrlQueryOptions(connection, bucket, objectKey));
+  const filename = objectKey.split("/").pop() ?? objectKey;
+  const dirty = editorDirty || metadataDirty;
 
-  const headQuery = useQuery({
-    queryKey: ["object-head", connection.id, bucket, objectKey],
-    queryFn: () => objectsApi.head(connection.id, bucket, objectKey),
-  });
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
-  const sharesQuery = useQuery({
-    queryKey: ["shares"],
-    queryFn: () => sharesApi.list(),
-  });
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const activeShare = (sharesQuery.data?.shares ?? []).find(
     (s) =>
@@ -92,69 +109,17 @@ export function ObjectInspector({
       (!s.maxDownloads || s.downloadCount < s.maxDownloads),
   );
 
-  const activeShareUrl = activeShare ? resolveShareUrl(activeShare) : "";
-
-  const presignQuery = useQuery({
-    queryKey: ["object-preview-url", connection.id, bucket, objectKey],
-    queryFn: async () => {
-      if (connection.proxyMode) {
-        const qs = new URLSearchParams({
-          connectionId: connection.id,
-          bucket,
-          key: objectKey,
-        });
-
-        return { url: `/api/objects/proxy?${qs.toString()}` };
-      }
-
-      return objectsApi.presignGet({
-        connectionId: connection.id,
-        bucket,
-        key: objectKey,
-        download: false,
-        expiresIn: 900,
-      });
-    },
-  });
-
-  const initMetadataForm = () => {
-    if (!headQuery.data) return;
-    setContentType(headQuery.data.contentType);
-    setCacheControl(headQuery.data.cacheControl);
-    setContentDisposition(headQuery.data.contentDisposition);
-    setCustomMeta(Object.entries(headQuery.data.metadata).map(([k, v]) => ({ k, v })));
-  };
-
-  const filename = objectKey.split("/").pop() ?? objectKey;
-
-  const handleCopyPresigned = async () => {
-    try {
-      const { url } = await objectsApi.presignGet({
-        connectionId: connection.id,
-        bucket,
-        key: objectKey,
-        expiresIn: 3600,
-      });
-
-      await navigator.clipboard.writeText(url);
-      toast.success("Copied 1h presigned URL");
-    } catch {
-      toast.error("Failed to copy URL");
-    }
-  };
-
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [confirmRevokeShareOpen, setConfirmRevokeShareOpen] = useState(false);
-  const [shareDialogOpen, setShareDialogOpen] = useState(false);
-  const [renameOpen, setRenameOpen] = useState(false);
+  const refreshHead = useCallback(
+    () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.objectHead(connection.id, bucket, objectKey),
+      }),
+    [queryClient, connection.id, bucket, objectKey],
+  );
 
   const handleDelete = async () => {
     try {
-      await objectsApi.remove({
-        connectionId: connection.id,
-        bucket,
-        keys: [objectKey],
-      });
+      await objectsApi.remove({ connectionId: connection.id, bucket, keys: [objectKey] });
       toast.success(`Deleted ${filename}`);
       onDeleted();
     } catch (err) {
@@ -167,43 +132,10 @@ export function ObjectInspector({
 
     try {
       await sharesApi.revoke(activeShare.id);
-      await queryClient.invalidateQueries({
-        queryKey: ["shares"],
-      });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.shares });
       toast.success("Stopped sharing");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to revoke share");
-    }
-  };
-
-  const handleSaveMetadata = async (e: FormEvent) => {
-    e.preventDefault();
-    setSavingMeta(true);
-
-    try {
-      const metadata: Record<string, string> = {};
-
-      for (const pair of customMeta) {
-        if (pair.k.trim()) metadata[pair.k.trim()] = pair.v;
-      }
-
-      await objectsApi.updateMetadata({
-        connectionId: connection.id,
-        bucket,
-        key: objectKey,
-        contentType: contentType.trim() || "application/octet-stream",
-        cacheControl: cacheControl.trim() || undefined,
-        contentDisposition: contentDisposition.trim() || undefined,
-        metadata,
-      });
-      toast.success("Metadata updated");
-      await queryClient.invalidateQueries({
-        queryKey: ["object-head", connection.id, bucket, objectKey],
-      });
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Metadata save failed");
-    } finally {
-      setSavingMeta(false);
     }
   };
 
@@ -211,37 +143,38 @@ export function ObjectInspector({
     <div className="flex h-full flex-col bg-background">
       {/* Pixel-aligned h-11 Inspector Header */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-        <div className="min-w-0 truncate font-mono text-xs font-medium text-foreground">
-          {filename}
+        <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground">
+          <span className="truncate">{filename}</span>
+          {dirty && (
+            <HintTooltip content="Unsaved changes">
+              <span
+                role="status"
+                aria-label="Unsaved changes"
+                className="size-1.5 shrink-0 rounded-full bg-primary"
+              />
+            </HintTooltip>
+          )}
         </div>
         <div className="flex items-center gap-1">
-          <div className="flex rounded-md border border-input bg-background p-0.5 font-mono text-[10px]">
-            <button
-              type="button"
-              onClick={() => setTab("preview")}
-              className={`rounded px-2 py-0.5 ${
-                tab === "preview"
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Preview
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                initMetadataForm();
-                setTab("metadata");
-              }}
-              className={`rounded px-2 py-0.5 ${
-                tab === "metadata"
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Metadata
-            </button>
-          </div>
+          <ToggleGroup
+            type="single"
+            value={tab}
+            onValueChange={(v) => {
+              if (v === "preview" || v === "metadata") setTab(v);
+            }}
+            aria-label="Inspector view"
+            className="h-7 rounded-md border border-input bg-background p-0.5"
+          >
+            {(["preview", "metadata"] as const).map((value) => (
+              <ToggleGroupItem
+                key={value}
+                value={value}
+                className="h-6 rounded px-2 font-mono text-[10px] capitalize data-[state=on]:bg-foreground data-[state=on]:text-background"
+              >
+                {value}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
           <HintTooltip content="Close inspector">
             <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close inspector">
               <X strokeWidth={1.5} className="h-3.5 w-3.5" />
@@ -250,291 +183,183 @@ export function ObjectInspector({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <div className="w-full min-w-0 space-y-4 overflow-hidden p-4">
-          {/* Quick Actions */}
-          <div className="flex flex-wrap gap-1.5">
-            <Button variant="outline" size="toolbar" onClick={() => onDownload(objectKey)}>
-              <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>Download</span>
-            </Button>
-            <Button variant="outline" size="toolbar" onClick={() => void handleCopyPresigned()}>
-              <Copy strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>1h URL</span>
-            </Button>
-            <Button
-              variant={activeShare ? "signal" : "outline"}
-              size="toolbar"
-              onClick={() => setShareDialogOpen(true)}
-            >
-              <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>{activeShare ? "Shared" : "Share"}</span>
-            </Button>
-            <Button variant="outline" size="toolbar" onClick={() => setRenameOpen(true)}>
-              <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>Rename</span>
-            </Button>
-            <HintTooltip content="Delete object">
+          {mobile ? (
+            <div className="grid grid-cols-4 gap-1.5" aria-label="File actions">
               <Button
-                variant="ghost"
-                size="icon-sm"
-                className="ml-auto text-muted-foreground hover:text-destructive"
-                onClick={() => setConfirmDeleteOpen(true)}
-                aria-label="Delete object"
+                variant="outline"
+                className="h-14 flex-col gap-1 px-1 font-mono text-[10px]"
+                onClick={() => onDownload(objectKey)}
               >
-                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <Download strokeWidth={1.5} className="h-4 w-4" />
+                <span>Download</span>
               </Button>
-            </HintTooltip>
+              <CopyLinkMenu
+                connectionId={connection.id}
+                bucket={bucket}
+                objectKey={objectKey}
+                publicBaseUrl={connection.publicBaseUrl}
+                isAdmin={isAdmin}
+                compact
+              />
+              <Button
+                variant={activeShare ? "signal" : "outline"}
+                className="h-14 flex-col gap-1 px-1 font-mono text-[10px]"
+                disabled={!permissions.can("share")}
+                onClick={() => setShareDialogOpen(true)}
+              >
+                <Link2 strokeWidth={1.5} className="h-4 w-4" />
+                <span>{activeShare ? "Shared" : "Share"}</span>
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    className="h-14 flex-col gap-1 px-1 font-mono text-[10px]"
+                    aria-label="More file actions"
+                  >
+                    <MoreHorizontal strokeWidth={1.5} className="h-4 w-4" />
+                    <span>More</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem
+                    disabled={!permissions.can("rename")}
+                    onSelect={() => setRenameOpen(true)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Rename</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!permissions.can("rename")}
+                    onSelect={() => setRenameOpen(true)}
+                  >
+                    <FolderInput className="h-3.5 w-3.5" />
+                    <span>Move…</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={!permissions.can("delete")}
+                    onSelect={() => setConfirmDeleteOpen(true)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              <Button variant="outline" size="toolbar" onClick={() => onDownload(objectKey)}>
+                <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <span>Download</span>
+              </Button>
+              <CopyLinkMenu
+                connectionId={connection.id}
+                bucket={bucket}
+                objectKey={objectKey}
+                publicBaseUrl={connection.publicBaseUrl}
+                isAdmin={isAdmin}
+              />
+              <HintTooltip
+                content={permissions.reason("share")}
+                wrapDisabled={!permissions.can("share")}
+              >
+                <Button
+                  variant={activeShare ? "signal" : "outline"}
+                  size="toolbar"
+                  disabled={!permissions.can("share")}
+                  onClick={() => setShareDialogOpen(true)}
+                >
+                  <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  <span>{activeShare ? "Shared" : "Share"}</span>
+                </Button>
+              </HintTooltip>
+              <HintTooltip
+                content={permissions.reason("rename")}
+                wrapDisabled={!permissions.can("rename")}
+              >
+                <Button
+                  variant="outline"
+                  size="toolbar"
+                  disabled={!permissions.can("rename")}
+                  onClick={() => setRenameOpen(true)}
+                >
+                  <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  <span>Rename</span>
+                </Button>
+              </HintTooltip>
+              <HintTooltip
+                content={permissions.reason("delete") ?? "Delete object"}
+                wrapDisabled={!permissions.can("delete")}
+              >
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="ml-auto text-muted-foreground hover:text-destructive"
+                  disabled={!permissions.can("delete")}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  aria-label="Delete object"
+                >
+                  <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
+            </div>
+          )}
+
+          {/* Both panes stay mounted so switching tabs never drops an unsaved draft. */}
+          <div hidden={tab !== "preview"} className="space-y-4">
+            {headQuery.isError ? (
+              <InlineError
+                error={headQuery.error}
+                fallback="Could not load this file. It may have been moved or deleted."
+                onRetry={() => void headQuery.refetch()}
+              />
+            ) : headQuery.data ? (
+              <ObjectPreview
+                connectionId={connection.id}
+                bucket={bucket}
+                objectKey={objectKey}
+                head={headQuery.data}
+                previewUrl={presignQuery.data?.url ?? null}
+                canEdit={permissions.can("edit")}
+                onDirtyChange={setEditorDirty}
+                onSaved={() => {
+                  void refreshHead();
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.objectsInBucket(connection.id, bucket),
+                  });
+                }}
+              />
+            ) : (
+              <PreviewSkeleton />
+            )}
+
+            {headQuery.data && <ObjectDetails objectKey={objectKey} head={headQuery.data} />}
+
+            {activeShare && (
+              <ActiveShareCard
+                share={activeShare}
+                onEdit={() => setShareDialogOpen(true)}
+                onRevoke={() => setConfirmRevokeShareOpen(true)}
+              />
+            )}
           </div>
 
-          {tab === "preview" ? (
-            <>
-              {headQuery.data ? (
-                <ObjectPreview
-                  key={`${connection.id}:${bucket}:${objectKey}`}
-                  connectionId={connection.id}
-                  bucket={bucket}
-                  objectKey={objectKey}
-                  head={headQuery.data}
-                  previewUrl={presignQuery.data?.url ?? null}
-                  onSaved={() => {
-                    void queryClient.invalidateQueries({
-                      queryKey: ["object-head", connection.id, bucket, objectKey],
-                    });
-                    void queryClient.invalidateQueries({
-                      queryKey: ["objects", connection.id, bucket],
-                    });
-                  }}
-                />
-              ) : (
-                <div className="space-y-3">
-                  <Skeleton className="h-52 w-full rounded-lg" />
-                  <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
-                    <div className="flex items-center justify-between">
-                      <Skeleton className="h-3 w-10" />
-                      <Skeleton className="h-3 w-44" />
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <Skeleton className="h-3 w-10" />
-                      <Skeleton className="h-3 w-16" />
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <Skeleton className="h-3 w-10" />
-                      <Skeleton className="h-5 w-28 rounded-full" />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {headQuery.data && (
-                <div className="space-y-2 overflow-hidden rounded-lg border border-border bg-card p-3 font-mono text-[11px]">
-                  <div className="grid grid-cols-[56px_minmax(0,1fr)] items-start gap-2">
-                    <span className="text-muted-foreground">Key</span>
-                    <span className="break-all text-right text-foreground">{objectKey}</span>
-                  </div>
-                  <div className="grid grid-cols-[56px_minmax(0,1fr)] items-center gap-2">
-                    <span className="text-muted-foreground">Size</span>
-                    <span className="text-right">{formatBytes(headQuery.data.size)}</span>
-                  </div>
-                  <div className="grid grid-cols-[56px_minmax(0,1fr)] items-center gap-2">
-                    <span className="text-muted-foreground">Type</span>
-                    <div className="flex min-w-0 justify-end">
-                      {(() => {
-                        const { label } = formatMimeBadge(headQuery.data.contentType);
-
-                        return (
-                          <HintTooltip content={`${headQuery.data.contentType} (click to copy)`}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void navigator.clipboard
-                                  .writeText(headQuery.data!.contentType)
-                                  .then(() => toast.success("Copied MIME type"))
-                                  .catch(() => {});
-                              }}
-                              className="inline-flex max-w-full min-w-0 items-center overflow-hidden"
-                            >
-                              <Badge
-                                variant="concrete"
-                                className="max-w-full min-w-0 justify-start overflow-hidden"
-                              >
-                                <span className="block truncate">{label}</span>
-                              </Badge>
-                            </button>
-                          </HintTooltip>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                  {headQuery.data.etag && (
-                    <div className="grid grid-cols-[56px_minmax(0,1fr)] items-center gap-2">
-                      <span className="text-muted-foreground">ETag</span>
-                      <HintTooltip content={headQuery.data.etag}>
-                        <span className="truncate text-right">{headQuery.data.etag}</span>
-                      </HintTooltip>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Inline Active Share Card */}
-              {activeShare && (
-                <div className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-mono text-[11px] font-medium text-foreground">
-                      <Link2 strokeWidth={1.75} className="h-3.5 w-3.5 text-primary" />
-                      <span>Active share link</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Badge variant="signal">{activeShare.mode}</Badge>
-                      {activeShare.passwordProtected && (
-                        <Badge variant="amber">
-                          <Lock className="h-2.5 w-2.5" />
-                          <span>Passcode</span>
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                  <div className="truncate rounded border border-border bg-background px-2 py-1 font-mono text-[10.5px] text-muted-foreground">
-                    {activeShareUrl}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
-                    <span>
-                      {activeShare.downloadCount}
-                      {activeShare.maxDownloads ? `/${activeShare.maxDownloads}` : ""} download
-                      {activeShare.downloadCount === 1 && !activeShare.maxDownloads ? "" : "s"}
-                      {activeShare.expiresAt
-                        ? ` · exp ${new Date(activeShare.expiresAt).toLocaleDateString()}`
-                        : ""}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() => setShareDialogOpen(true)}
-                      >
-                        <Pencil className="h-3 w-3" />
-                        <span>Edit</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(activeShareUrl);
-                          toast.success("Copied share link");
-                        }}
-                      >
-                        <Copy className="h-3 w-3" />
-                        <span>Copy</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="text-destructive hover:text-destructive"
-                        onClick={() => setConfirmRevokeShareOpen(true)}
-                      >
-                        Stop sharing
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <form onSubmit={handleSaveMetadata} className="space-y-3">
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Content-Type
-                </label>
-                <Input mono value={contentType} onChange={(e) => setContentType(e.target.value)} />
-              </div>
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Cache-Control
-                </label>
-                <Input
-                  mono
-                  value={cacheControl}
-                  onChange={(e) => setCacheControl(e.target.value)}
-                  placeholder="public, max-age=3600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Content-Disposition
-                </label>
-                <Input
-                  mono
-                  value={contentDisposition}
-                  onChange={(e) => setContentDisposition(e.target.value)}
-                  placeholder="inline"
-                />
-              </div>
-
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Custom x-amz-meta-*
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => setCustomMeta((prev) => [...prev, { k: "", v: "" }])}
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>Add</span>
-                  </Button>
-                </div>
-                {customMeta.map((pair, idx) => (
-                  <div key={idx} className="flex gap-1.5">
-                    <Input
-                      mono
-                      placeholder="key"
-                      value={pair.k}
-                      onChange={(e) =>
-                        setCustomMeta((prev) =>
-                          prev.map((p, i) => (i === idx ? { ...p, k: e.target.value } : p)),
-                        )
-                      }
-                    />
-                    <Input
-                      mono
-                      placeholder="value"
-                      value={pair.v}
-                      onChange={(e) =>
-                        setCustomMeta((prev) =>
-                          prev.map((p, i) => (i === idx ? { ...p, v: e.target.value } : p)),
-                        )
-                      }
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => setCustomMeta((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-
-              <Button
-                type="submit"
-                variant="signal"
-                size="sm"
-                className="w-full"
-                disabled={savingMeta}
-              >
-                <Save className="h-3.5 w-3.5" />
-                <span>{savingMeta ? "Saving..." : "Save metadata"}</span>
-              </Button>
-            </form>
-          )}
+          <div hidden={tab !== "metadata"}>
+            <MetadataForm
+              connectionId={connection.id}
+              bucket={bucket}
+              objectKey={objectKey}
+              head={headQuery.data}
+              canEdit={permissions.can("edit")}
+              editDeniedReason={permissions.reason("edit")}
+              onDirtyChange={setMetadataDirty}
+              onSaved={refreshHead}
+            />
+          </div>
         </div>
       </div>
 
@@ -579,7 +404,7 @@ export function ObjectInspector({
         }}
         existingShare={activeShare ?? null}
         onChanged={async () => {
-          await queryClient.invalidateQueries({ queryKey: ["shares"] });
+          await queryClient.invalidateQueries({ queryKey: queryKeys.shares });
         }}
       />
 
@@ -591,6 +416,98 @@ export function ObjectInspector({
         objectKey={objectKey}
         onRenamed={onRenamed}
       />
+    </div>
+  );
+}
+
+function PreviewSkeleton() {
+  return (
+    <div className="space-y-3">
+      <Skeleton className="h-52 w-full rounded-lg" />
+      <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-3 w-10" />
+          <Skeleton className="h-3 w-44" />
+        </div>
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-3 w-10" />
+          <Skeleton className="h-3 w-16" />
+        </div>
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-3 w-10" />
+          <Skeleton className="h-5 w-28 rounded-full" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ActiveShareCard({
+  share,
+  onEdit,
+  onRevoke,
+}: {
+  share: ShareLinkDto;
+  onEdit: () => void;
+  onRevoke: () => void;
+}) {
+  const shareUrl = resolveShareUrl(share);
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-mono text-[11px] font-medium text-foreground">
+          <Link2 strokeWidth={1.75} className="h-3.5 w-3.5 text-primary" />
+          <span>Active share link</span>
+        </div>
+        <div className="flex items-center gap-1">
+          <Badge variant="signal">{share.mode}</Badge>
+          {share.passwordProtected && (
+            <Badge variant="amber">
+              <Lock className="h-2.5 w-2.5" />
+              <span>Passcode</span>
+            </Badge>
+          )}
+        </div>
+      </div>
+      <div className="truncate rounded border border-border bg-background px-2 py-1 font-mono text-[10.5px] text-muted-foreground">
+        {shareUrl}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+        <span>
+          {share.downloadCount}
+          {share.maxDownloads ? `/${share.maxDownloads}` : ""} download
+          {share.downloadCount === 1 && !share.maxDownloads ? "" : "s"}
+          {share.expiresAt ? ` · exp ${new Date(share.expiresAt).toLocaleDateString()}` : ""}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button type="button" variant="outline" size="xs" onClick={onEdit}>
+            <Pencil className="h-3 w-3" />
+            <span>Edit</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => {
+              void navigator.clipboard.writeText(shareUrl);
+              toast.success("Copied share link");
+            }}
+          >
+            <Copy className="h-3 w-3" />
+            <span>Copy</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="text-destructive hover:text-destructive"
+            onClick={onRevoke}
+          >
+            Stop sharing
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

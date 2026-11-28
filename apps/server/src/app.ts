@@ -35,6 +35,7 @@ import { metrics } from "./observability/metrics";
 import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
+import { createPermissionsRoutes } from "./routes/permissions";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUserAccessRoutes } from "./routes/user-access";
@@ -429,6 +430,7 @@ export function createApp(options: CreateAppOptions) {
     }),
   );
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
+  app.route("/api/permissions", createPermissionsRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
   app.route("/api/users", createUsersRoutes(dbHandle.db, auth, dbHandle));
   app.route("/api/users", createUserAccessRoutes(dbHandle.db));

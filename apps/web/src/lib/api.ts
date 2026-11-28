@@ -1,6 +1,7 @@
 import type { IconColor, IconKind, ProviderKind } from "@kova/shared/providers";
 import type { AccountRole } from "@kova/shared/rbac";
 import type { BackupSettings, ConnectionCapabilities } from "@kova/shared/schemas";
+import type { ScopePermission } from "@kova/shared/rbac";
 
 export class ApiError extends Error {
   constructor(
@@ -1130,4 +1131,21 @@ export const systemApi = {
       "/api/settings/activity/webhook/test",
       { method: "POST", body: JSON.stringify(url ? { url } : {}) },
     ),
+};
+
+export interface EffectivePermissionsDto {
+  role: AccountRole;
+  permissions: ScopePermission[];
+}
+
+export const permissionsApi = {
+  get: (params: { connectionId: string; bucket?: string | null; prefix?: string }) => {
+    const qs = new URLSearchParams({ connectionId: params.connectionId });
+
+    if (params.bucket) qs.set("bucket", params.bucket);
+
+    if (params.prefix) qs.set("prefix", params.prefix);
+
+    return apiFetch<EffectivePermissionsDto>(`/api/permissions?${qs.toString()}`);
+  },
 };
