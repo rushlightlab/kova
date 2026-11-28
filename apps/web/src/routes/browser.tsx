@@ -87,6 +87,7 @@ import {
   queryKeys,
   sharesQueryOptions,
 } from "@/lib/queries";
+import { recordRecentFile } from "@/lib/recent-files";
 import { readStorageItem, writeStorageItem } from "@/lib/storage";
 import { normalizeUploadConcurrency } from "@/lib/uploader";
 
@@ -245,6 +246,19 @@ export function BrowserPage() {
   useEffect(() => {
     if (activeBucket) writeStorageItem(LAST_BUCKET_STORAGE_KEY, activeBucket);
   }, [activeBucket]);
+
+  // Remember opened files for the palette's Recent group (per user, this browser only).
+  const meUserId = meQuery.data?.user.id ?? null;
+
+  useEffect(() => {
+    if (meUserId && activeConnection && activeBucket && inspectedKey) {
+      recordRecentFile(meUserId, {
+        connectionId: activeConnection.id,
+        bucket: activeBucket,
+        key: inspectedKey,
+      });
+    }
+  }, [meUserId, activeConnection, activeBucket, inspectedKey]);
 
   const uploadsState = useUploads({
     connection: activeConnection,
@@ -1249,6 +1263,11 @@ export function BrowserPage() {
             onSelectConnection={handleSelectConnection}
             onJumpBookmark={handleJumpBookmark}
             onJumpSearchHit={handleJumpSearchHit}
+            onOpenFolder={(connectionId, bucket, folder) =>
+              go({ connectionId, bucket, prefix: folder, file: null })
+            }
+            activeConnectionId={activeConnection?.id ?? null}
+            activeBucket={activeBucket}
             onTriggerUpload={() => fileInputRef.current?.click()}
             onManagePins={() => setManagePinsOpen(true)}
           />
