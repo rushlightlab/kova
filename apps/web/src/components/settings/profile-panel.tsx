@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Circle, KeyRound, Laptop, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { evaluatePassword } from "@kova/shared";
+import { evaluatePassword } from "@kova/shared/password";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";

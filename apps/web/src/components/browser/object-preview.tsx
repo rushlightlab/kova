@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import Papa from "papaparse";
 import {
   AlertTriangle,
   Code2,
@@ -12,7 +11,6 @@ import {
   Save,
 } from "lucide-react";
 import { toast } from "sonner";
-import { MarkdownPreview } from "@/components/browser/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/kbd";
 import { HintTooltip } from "@/components/ui/tooltip";
@@ -21,6 +19,11 @@ import { ApiError, objectsApi, type ObjectHeadDto } from "@/lib/api";
 import { formatBytes } from "@/lib/uploader";
 import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 
+const LazyMarkdownPreview = lazy(() =>
+  import("@/components/browser/markdown-preview").then((m) => ({ default: m.MarkdownPreview })),
+);
+
+const LazyCsvTablePreview = lazy(() => import("@/components/browser/viewers/csv-viewer"));
 const LazyPdfViewer = lazy(() => import("@/components/browser/pdf-viewer"));
 const LazyArchiveViewer = lazy(() => import("@/components/browser/viewers/archive-viewer"));
 const LazySpreadsheetViewer = lazy(() => import("@/components/browser/viewers/spreadsheet-viewer"));
@@ -723,11 +726,31 @@ export function ObjectPreview({
       const activeText = sourceOverride ?? textContent;
 
       if (kind === "markdown") {
-        return <MarkdownPreview content={activeText} isMdx={ext === "mdx"} expanded={expanded} />;
+        return (
+          <Suspense
+            fallback={
+              <div className="flex h-32 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+                Loading preview...
+              </div>
+            }
+          >
+            <LazyMarkdownPreview content={activeText} isMdx={ext === "mdx"} expanded={expanded} />
+          </Suspense>
+        );
       }
 
       if (kind === "csv") {
-        return <CsvTablePreview raw={activeText} fullscreen={expanded} />;
+        return (
+          <Suspense
+            fallback={
+              <div className="flex h-32 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+                Parsing CSV...
+              </div>
+            }
+          >
+            <LazyCsvTablePreview raw={activeText} fullscreen={expanded} />
+          </Suspense>
+        );
       }
 
       if (kind === "html" && htmlMode === "rendered") {
@@ -1195,56 +1218,4 @@ function tryPrettyJson(raw: string): string {
   } catch {
     return raw;
   }
-}
-
-function CsvTablePreview({ raw, fullscreen = false }: { raw: string; fullscreen?: boolean }) {
-  const parsed = useMemo(
-    () =>
-      Papa.parse<string[]>(raw, {
-        preview: fullscreen ? 500 : 50,
-        skipEmptyLines: true,
-      }),
-    [raw, fullscreen],
-  );
-
-  const rows = parsed.data;
-
-  if (rows.length === 0) {
-    return (
-      <div className="rounded-lg border border-border p-3 font-mono text-xs text-muted-foreground">
-        Empty CSV
-      </div>
-    );
-  }
-
-  const [header, ...body] = rows;
-
-  return (
-    <div
-      className={`${fullscreen ? "h-full" : "max-h-72"} overflow-auto rounded-lg border border-border`}
-    >
-      <table className="w-full border-collapse font-mono text-[10.5px]">
-        <thead className="sticky top-0 bg-muted">
-          <tr>
-            {header!.map((cell, i) => (
-              <th key={i} className="border-b border-border px-2 py-1.5 text-left font-medium">
-                {cell}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {body.map((row, rIdx) => (
-            <tr key={rIdx} className="border-b border-border/50">
-              {row.map((cell, cIdx) => (
-                <td key={cIdx} className="px-2 py-1 text-muted-foreground">
-                  {cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
 }

@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS "connection_permissions" (
 );
 CREATE INDEX IF NOT EXISTS "conn_perms_user_idx" ON "connection_permissions" ("user_id");
 CREATE INDEX IF NOT EXISTS "conn_perms_conn_idx" ON "connection_permissions" ("connection_id");
+CREATE INDEX IF NOT EXISTS "conn_perms_user_conn_idx" ON "connection_permissions" ("user_id", "connection_id");
 
 CREATE TABLE IF NOT EXISTS "share_links" (
   "id" text PRIMARY KEY NOT NULL,

@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { ruleMatchesScope, type ScopePermission } from "@kova/shared";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { hasScopePermission } from "../auth/rbac-check";
+import type { StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connectionPermissions } from "../db/schema";
 import {
@@ -18,7 +19,7 @@ import {
   searchIndexedObjects,
 } from "../search/indexer";
 
-export function createSearchRoutes(db: KovaDb) {
+export function createSearchRoutes(db: KovaDb, cache?: StorageCache) {
   const app = new Hono<{ Variables: AppVariables }>();
 
   app.get("/", requireAuth(), async (c) => {
@@ -213,6 +214,7 @@ export function createSearchRoutes(db: KovaDb) {
     }
 
     const cleared = await clearBucketIndex(db, connectionId, bucket);
+    cache?.invalidateBucketObjects(connectionId, bucket);
 
     return c.json({ ok: true, cleared });
   });

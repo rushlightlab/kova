@@ -18,7 +18,7 @@ import {
   SCOPE_PERMISSIONS,
   type AccountRole,
   type ScopePermission,
-} from "@kova/shared";
+} from "@kova/shared/rbac";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
 import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";

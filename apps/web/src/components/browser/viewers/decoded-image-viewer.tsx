@@ -1,6 +1,4 @@
 import { useEffect, useState } from "react";
-import UTIF from "utif2";
-import heic2any from "heic2any";
 import { Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HintTooltip } from "@/components/ui/tooltip";
@@ -36,6 +34,7 @@ export default function DecodedImageViewer({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       if (format === "heic") {
+        const { default: heic2any } = await import("heic2any");
         const blob = await res.blob();
         const converted = await heic2any({ blob, toType: "image/png" });
         const outBlob = Array.isArray(converted) ? converted[0]! : converted;
@@ -43,6 +42,7 @@ export default function DecodedImageViewer({
 
         if (!cancelled) setState({ key: loadKey, src: objectUrl, error: null });
       } else {
+        const { default: UTIF } = await import("utif2");
         const buf = await res.arrayBuffer();
         const ifds = UTIF.decode(buf);
 

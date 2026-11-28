@@ -1,10 +1,17 @@
-import "@fontsource/dm-mono/400.css";
-import "@fontsource/dm-mono/500.css";
-import "@fontsource/inter/400.css";
-import "@fontsource/inter/500.css";
-import "@fontsource/inter/600.css";
-import "@fontsource/syne/700.css";
-import "@fontsource/syne/800.css";
+import "@fontsource/dm-mono/latin-400.css";
+import "@fontsource/dm-mono/latin-ext-400.css";
+import "@fontsource/dm-mono/latin-500.css";
+import "@fontsource/dm-mono/latin-ext-500.css";
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-ext-400.css";
+import "@fontsource/inter/latin-500.css";
+import "@fontsource/inter/latin-ext-500.css";
+import "@fontsource/inter/latin-600.css";
+import "@fontsource/inter/latin-ext-600.css";
+import "@fontsource/syne/latin-700.css";
+import "@fontsource/syne/latin-ext-700.css";
+import "@fontsource/syne/latin-800.css";
+import "@fontsource/syne/latin-ext-800.css";
 import "./styles/globals.css";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

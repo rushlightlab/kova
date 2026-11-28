@@ -160,6 +160,7 @@ export const connectionPermissions = sqliteTable(
   (table) => [
     index("conn_perms_user_idx").on(table.userId),
     index("conn_perms_conn_idx").on(table.connectionId),
+    index("conn_perms_user_conn_idx").on(table.userId, table.connectionId),
   ],
 );
 

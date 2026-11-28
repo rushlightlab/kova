@@ -1,10 +1,6 @@
-import type {
-  AccountRole,
-  ConnectionCapabilities,
-  IconColor,
-  IconKind,
-  ProviderKind,
-} from "@kova/shared";
+import type { IconColor, IconKind, ProviderKind } from "@kova/shared/providers";
+import type { AccountRole } from "@kova/shared/rbac";
+import type { ConnectionCapabilities } from "@kova/shared/schemas";
 
 export class ApiError extends Error {
   constructor(

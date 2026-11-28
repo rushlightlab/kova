@@ -5,7 +5,7 @@ import { bucketNameSchema, ruleMatchesScope, type ScopePermission } from "@kova/
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import type { StorageCache } from "../cache/storage-cache";
-import type { KovaDb } from "../db/client";
+import type { DatabaseHandle, KovaDb } from "../db/client";
 import { connectionPermissions, connections } from "../db/schema";
 import type { KovaEnv } from "../env";
 import { clearBucketIndex, getBucketIndexStatus, reindexBucketObjects } from "../search/indexer";
@@ -71,11 +71,12 @@ async function userHasConnectionPermission(
 
 export function createBucketsRoutes(deps: {
   db: KovaDb;
+  dbHandle?: DatabaseHandle;
   env: KovaEnv;
   clientPool: S3ClientPool;
   cache: StorageCache;
 }) {
-  const { db, env, clientPool, cache } = deps;
+  const { db, dbHandle, env, clientPool, cache } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
 
   // List buckets for a connection (cached 5m; ?refresh=1 bypasses cache)
@@ -456,7 +457,8 @@ export function createBucketsRoutes(deps: {
 
     try {
       const client = clientPool.getClient(conn);
-      const result = await reindexBucketObjects(db, client, connectionId, bucket);
+      const result = await reindexBucketObjects(db, client, connectionId, bucket, dbHandle);
+      cache.invalidateBucketObjects(connectionId, bucket);
 
       await recordActivity(db, {
         category: "connection",

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { Check, Circle, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
-import { evaluatePassword } from "@kova/shared";
+import { evaluatePassword } from "@kova/shared/password";
 import { KovaMark } from "@/components/kova-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";

@@ -1,6 +1,6 @@
 import { and, count, eq, inArray, max, sql } from "drizzle-orm";
 import { ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
-import type { KovaDb } from "../db/client";
+import type { DatabaseHandle, KovaDb } from "../db/client";
 import { objectIndex } from "../db/schema";
 
 export async function upsertObjectIndexEntry(
@@ -184,6 +184,7 @@ export async function reindexBucketObjects(
   client: S3Client,
   connectionId: string,
   bucket: string,
+  dbHandle?: DatabaseHandle,
 ): Promise<{ indexedCount: number; durationMs: number }> {
   const started = Date.now();
 
@@ -218,26 +219,49 @@ export async function reindexBucketObjects(
     token = res.IsTruncated ? res.NextContinuationToken : undefined;
   } while (token);
 
-  // Clear stale rows for this bucket, then batch-insert fresh snapshot
-  await db
-    .delete(objectIndex)
-    .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
-
   const now = Date.now();
 
-  for (let i = 0; i < seenKeys.length; i += 250) {
-    const chunk = seenKeys.slice(i, i + 250);
-    await db.insert(objectIndex).values(
-      chunk.map((item) => ({
-        connectionId,
-        bucket,
-        key: item.key,
-        size: item.size,
-        etag: item.etag,
-        lastModified: item.lastModified,
-        indexedAt: now,
-      })),
-    );
+  const buildChunkRows = (start: number) =>
+    seenKeys.slice(start, start + 250).map((item) => ({
+      connectionId,
+      bucket,
+      key: item.key,
+      size: item.size,
+      etag: item.etag,
+      lastModified: item.lastModified,
+      indexedAt: now,
+    }));
+
+  // Clear stale rows for this bucket and batch-insert fresh snapshot atomically when possible
+  if (dbHandle) {
+    await dbHandle.runInTransaction({
+      bunSqlite: (tx) => {
+        tx.delete(objectIndex)
+          .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)))
+          .run();
+
+        for (let i = 0; i < seenKeys.length; i += 250) {
+          tx.insert(objectIndex).values(buildChunkRows(i)).run();
+        }
+      },
+      libsql: async (tx) => {
+        await tx
+          .delete(objectIndex)
+          .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
+
+        for (let i = 0; i < seenKeys.length; i += 250) {
+          await tx.insert(objectIndex).values(buildChunkRows(i));
+        }
+      },
+    });
+  } else {
+    await db
+      .delete(objectIndex)
+      .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
+
+    for (let i = 0; i < seenKeys.length; i += 250) {
+      await db.insert(objectIndex).values(buildChunkRows(i));
+    }
   }
 
   return {

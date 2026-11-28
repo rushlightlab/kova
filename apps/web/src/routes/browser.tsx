@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -34,9 +36,7 @@ import {
 import { toast } from "sonner";
 import { BrowserSidebar } from "@/components/browser/browser-sidebar";
 import { VirtualizedBrowserGrid, type BrowserItemRow } from "@/components/browser/browser-grid";
-import { CommandPalette } from "@/components/browser/command-palette";
 import { FileTypeIcon } from "@/components/browser/file-icon";
-import { ObjectInspector } from "@/components/browser/object-inspector";
 import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
@@ -133,10 +133,54 @@ function matchesCategory(key: string, filter: FileCategoryFilter): boolean {
   return true;
 }
 
+const LAST_CONN_STORAGE_KEY = "kova:last-connection";
+const LAST_BUCKET_STORAGE_KEY = "kova:last-bucket";
+
+const LazyObjectInspector = lazy(() =>
+  import("@/components/browser/object-inspector").then((m) => ({ default: m.ObjectInspector })),
+);
+
+const LazyCommandPalette = lazy(() =>
+  import("@/components/browser/command-palette").then((m) => ({ default: m.CommandPalette })),
+);
+
+function readStorageItem(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageItem(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function InspectorLoadingFallback() {
+  return (
+    <div className="flex h-full flex-col gap-3 p-4">
+      <Skeleton className="h-5 w-40" />
+      <Skeleton className="h-48 w-full rounded-lg" />
+      <Skeleton className="h-24 w-full rounded-lg" />
+    </div>
+  );
+}
+
 export function BrowserPage() {
   const queryClient = useQueryClient();
-  const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
-  const [selectedBucket, setSelectedBucket] = useState<string | null>(null);
+
+  const [selectedConnId, setSelectedConnId] = useState<string | null>(() =>
+    readStorageItem(LAST_CONN_STORAGE_KEY),
+  );
+
+  const [selectedBucket, setSelectedBucket] = useState<string | null>(() =>
+    readStorageItem(LAST_BUCKET_STORAGE_KEY),
+  );
+
   const [prefix, setPrefix] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [sortBy, setSortBy] = useState<"name" | "size" | "modified">("name");
@@ -255,10 +299,14 @@ export function BrowserPage() {
   const activeConnection =
     connections.find((c) => c.id === selectedConnId) ?? connections[0] ?? null;
 
+  const effectiveConnId =
+    activeConnection?.id ?? (!connectionsQuery.isFetched ? selectedConnId : null);
+
   const bucketsQuery = useQuery({
-    queryKey: ["buckets", activeConnection?.id],
-    queryFn: () => bucketsApi.list(activeConnection!.id),
-    enabled: Boolean(activeConnection),
+    queryKey: ["buckets", effectiveConnId],
+    queryFn: () => bucketsApi.list(effectiveConnId!),
+    enabled: isAuthed && Boolean(effectiveConnId),
+    retry: activeConnection ? 1 : false,
   });
 
   const buckets = bucketsQuery.data?.buckets ?? [];
@@ -266,15 +314,22 @@ export function BrowserPage() {
   const activeBucket =
     buckets.find((b) => b.name === selectedBucket)?.name ?? buckets[0]?.name ?? null;
 
+  const canSpeculateBucket =
+    !connectionsQuery.isFetched || !selectedConnId || activeConnection?.id === selectedConnId;
+
+  const effectiveBucket =
+    activeBucket ?? (canSpeculateBucket && !bucketsQuery.isFetched ? selectedBucket : null);
+
   const objectsQuery = useQuery({
-    queryKey: ["objects", activeConnection?.id, activeBucket, prefix],
+    queryKey: ["objects", effectiveConnId, effectiveBucket, prefix],
     queryFn: () =>
       objectsApi.list({
-        connectionId: activeConnection!.id,
-        bucket: activeBucket!,
+        connectionId: effectiveConnId!,
+        bucket: effectiveBucket!,
         prefix,
       }),
-    enabled: Boolean(activeConnection && activeBucket),
+    enabled: isAuthed && Boolean(effectiveConnId && effectiveBucket),
+    retry: activeConnection && activeBucket ? 1 : false,
   });
 
   const bookmarksQuery = useQuery({
@@ -311,10 +366,23 @@ export function BrowserPage() {
   }, [sharesQuery.data, activeConnection, activeBucket]);
 
   const indexStatusQuery = useQuery({
-    queryKey: ["index-status", activeConnection?.id, activeBucket],
-    queryFn: () => bucketsApi.indexStatus(activeConnection!.id, activeBucket!),
-    enabled: Boolean(activeConnection && activeBucket),
+    queryKey: ["index-status", effectiveConnId, effectiveBucket],
+    queryFn: () => bucketsApi.indexStatus(effectiveConnId!, effectiveBucket!),
+    enabled: isAuthed && Boolean(effectiveConnId && effectiveBucket),
+    retry: activeConnection && activeBucket ? 1 : false,
   });
+
+  useEffect(() => {
+    if (activeConnection) {
+      writeStorageItem(LAST_CONN_STORAGE_KEY, activeConnection.id);
+    }
+  }, [activeConnection]);
+
+  useEffect(() => {
+    if (activeBucket) {
+      writeStorageItem(LAST_BUCKET_STORAGE_KEY, activeBucket);
+    }
+  }, [activeBucket]);
 
   const handleReindexBucket = async () => {
     if (!activeConnection || !activeBucket) return;
@@ -356,9 +424,16 @@ export function BrowserPage() {
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [uploads]);
 
-  // Keyboard shortcuts: '/' focuses filter, Backspace goes up a folder
+  // Keyboard shortcuts: Cmd/Ctrl+K opens search palette, '/' focuses filter, Backspace goes up a folder
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((open) => !open);
+
+        return;
+      }
+
       const tag = e.target instanceof HTMLElement ? e.target.tagName : undefined;
 
       if (tag === "INPUT" || tag === "TEXTAREA") return;
@@ -1783,7 +1858,41 @@ export function BrowserPage() {
                 resizingInspector && "pointer-events-none select-none",
               )}
             >
-              <ObjectInspector
+              <Suspense fallback={<InspectorLoadingFallback />}>
+                <LazyObjectInspector
+                  connection={activeConnection}
+                  bucket={activeBucket}
+                  objectKey={inspectedKey}
+                  onClose={() => setInspectedKey(null)}
+                  onDownload={(k) => void handleDownloadFile(k)}
+                  onDeleted={() => {
+                    const deletedKey = inspectedKey;
+                    setInspectedKey(null);
+                    void handleAfterDelete([deletedKey], []);
+                  }}
+                  onRenamed={(newKey) => {
+                    setInspectedKey(newKey);
+                    void queryClient.invalidateQueries({
+                      queryKey: ["objects", activeConnection.id, activeBucket, prefix],
+                    });
+                  }}
+                />
+              </Suspense>
+            </aside>
+          </>
+        )}
+      </div>
+
+      {inspectedKey && activeConnection && activeBucket && !isDesktop && (
+        <Sheet
+          open={Boolean(inspectedKey)}
+          onOpenChange={(o) => {
+            if (!o) setInspectedKey(null);
+          }}
+        >
+          <SheetContent side="right" className="w-full p-0 sm:max-w-md">
+            <Suspense fallback={<InspectorLoadingFallback />}>
+              <LazyObjectInspector
                 connection={activeConnection}
                 bucket={activeBucket}
                 objectKey={inspectedKey}
@@ -1801,37 +1910,7 @@ export function BrowserPage() {
                   });
                 }}
               />
-            </aside>
-          </>
-        )}
-      </div>
-
-      {inspectedKey && activeConnection && activeBucket && !isDesktop && (
-        <Sheet
-          open={Boolean(inspectedKey)}
-          onOpenChange={(o) => {
-            if (!o) setInspectedKey(null);
-          }}
-        >
-          <SheetContent side="right" className="w-full p-0 sm:max-w-md">
-            <ObjectInspector
-              connection={activeConnection}
-              bucket={activeBucket}
-              objectKey={inspectedKey}
-              onClose={() => setInspectedKey(null)}
-              onDownload={(k) => void handleDownloadFile(k)}
-              onDeleted={() => {
-                const deletedKey = inspectedKey;
-                setInspectedKey(null);
-                void handleAfterDelete([deletedKey], []);
-              }}
-              onRenamed={(newKey) => {
-                setInspectedKey(newKey);
-                void queryClient.invalidateQueries({
-                  queryKey: ["objects", activeConnection.id, activeBucket, prefix],
-                });
-              }}
-            />
+            </Suspense>
           </SheetContent>
         </Sheet>
       )}
@@ -1901,21 +1980,25 @@ export function BrowserPage() {
         );
       })()}
 
-      <CommandPalette
-        open={cmdOpen}
-        onOpenChange={setCmdOpen}
-        user={user}
-        connections={connections}
-        bookmarks={bookmarks}
-        onSelectConnection={(id) => {
-          setSelectedConnId(id);
-          setSelectedBucket(null);
-          setPrefix("");
-        }}
-        onJumpBookmark={handleJumpBookmark}
-        onJumpSearchHit={handleJumpSearchHit}
-        onTriggerUpload={() => fileInputRef.current?.click()}
-      />
+      {cmdOpen && (
+        <Suspense fallback={null}>
+          <LazyCommandPalette
+            open={cmdOpen}
+            onOpenChange={setCmdOpen}
+            user={user}
+            connections={connections}
+            bookmarks={bookmarks}
+            onSelectConnection={(id) => {
+              setSelectedConnId(id);
+              setSelectedBucket(null);
+              setPrefix("");
+            }}
+            onJumpBookmark={handleJumpBookmark}
+            onJumpSearchHit={handleJumpSearchHit}
+            onTriggerUpload={() => fileInputRef.current?.click()}
+          />
+        </Suspense>
+      )}
     </KovaShell>
   );
 }

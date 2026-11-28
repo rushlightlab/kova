@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 export const PROVIDER_KINDS = [
   "aws-s3",
   "cloudflare-r2",
@@ -14,8 +12,6 @@ export const PROVIDER_KINDS = [
 ] as const;
 
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
-
-export const providerKindSchema = z.enum(PROVIDER_KINDS);
 
 export interface ProviderPreset {
   kind: ProviderKind;
@@ -135,10 +131,21 @@ export const ICON_KINDS = ["monogram", "lucide", "image"] as const;
 
 export type IconKind = (typeof ICON_KINDS)[number];
 
-export const iconKindSchema = z.enum(ICON_KINDS);
-
 export const ICON_COLORS = ["concrete", "signal", "ink", "emerald", "sky", "amber"] as const;
 
 export type IconColor = (typeof ICON_COLORS)[number];
 
-export const iconColorSchema = z.enum(ICON_COLORS);
+/**
+ * Validates DNS-compliant S3 bucket names without pulling Zod into client UI bundles.
+ */
+export function validateBucketName(name: string): string | null {
+  if (name.length < 3) return "Bucket name must be at least 3 characters";
+
+  if (name.length > 63) return "Bucket name must be at most 63 characters";
+
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(name)) {
+    return "Use lowercase letters, numbers, and hyphens (no leading/trailing hyphens)";
+  }
+
+  return null;
+}

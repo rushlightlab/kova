@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditPolicySchema, ruleMatchesScope, type ScopePermission } from "@kova/shared";
@@ -16,6 +16,29 @@ import {
 } from "../http/table-query";
 
 export { getAuditPolicy };
+
+type ActivityCategoryValue = "object" | "share" | "connection" | "user" | "auth";
+
+type ActivityStatusValue = "ok" | "failed";
+
+function toValidActivityCategory(v: string): ActivityCategoryValue | null {
+  switch (v) {
+    case "object":
+    case "share":
+    case "connection":
+    case "user":
+    case "auth":
+      return v;
+    default:
+      return null;
+  }
+}
+
+function toValidActivityStatus(v: string): ActivityStatusValue | null {
+  if (v === "ok" || v === "failed") return v;
+
+  return null;
+}
 
 /**
  * Escapes CSV cells per RFC 4180 while neutralizing spreadsheet formula prefixes
@@ -63,6 +86,47 @@ export function createActivityRoutes(db: KovaDb) {
     const actionSet = parseCsvFilter(params.action);
     const categorySet = parseCsvFilter(params.category);
     const statusSet = parseCsvFilter(params.status);
+
+    const validCategories: ActivityCategoryValue[] = [];
+
+    for (const entry of categorySet) {
+      const cat = toValidActivityCategory(entry);
+
+      if (cat) validCategories.push(cat);
+    }
+
+    const validStatuses: ActivityStatusValue[] = [];
+
+    for (const entry of statusSet) {
+      const st = toValidActivityStatus(entry);
+
+      if (st) validStatuses.push(st);
+    }
+
+    if (
+      (categorySet.size > 0 && validCategories.length === 0) ||
+      (statusSet.size > 0 && validStatuses.length === 0)
+    ) {
+      return {
+        items: [],
+        nextCursor: null,
+        availableActions: [],
+        pagination: {
+          page: params.page ?? 1,
+          pageSize: params.pageSize ?? params.limit,
+          total: 0,
+          pageCount: 1,
+        },
+      };
+    }
+
+    if (validCategories.length > 0) {
+      conditions.push(inArray(activityLogs.category, validCategories));
+    }
+
+    if (validStatuses.length > 0) {
+      conditions.push(inArray(activityLogs.status, validStatuses));
+    }
 
     if (params.window === "24h") {
       conditions.push(gte(activityLogs.createdAt, Date.now() - 24 * 3600_000));

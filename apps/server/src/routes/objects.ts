@@ -214,39 +214,58 @@ export function createObjectsRoutes(deps: {
   async function computePrefixStats(
     connectionId: string,
     bucket: string,
+    parentPrefix: string,
     prefixes: string[],
   ): Promise<Record<string, PrefixStat>> {
     const stats: Record<string, PrefixStat> = {};
     // Cap at 150 folders per page to keep list responses instant
     const slice = prefixes.slice(0, 150);
 
-    for (const p of slice) {
-      if (!p) continue;
-      const upper = p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1);
+    if (slice.length === 0) return stats;
 
-      const [row] = await db
-        .select({
-          count: sql<number>`count(*)`,
-          totalSize: sql<number>`coalesce(sum(${objectIndex.size}), 0)`,
-          maxMod: sql<number | null>`max(${objectIndex.lastModified})`,
-        })
-        .from(objectIndex)
-        .where(
-          and(
-            eq(objectIndex.connectionId, connectionId),
-            eq(objectIndex.bucket, bucket),
-            gte(objectIndex.key, p),
-            lt(objectIndex.key, upper),
+    const allowedPrefixes = new Set(slice);
+    const parentLen = parentPrefix.length;
+
+    const rangeCondition = parentPrefix
+      ? and(
+          eq(objectIndex.connectionId, connectionId),
+          eq(objectIndex.bucket, bucket),
+          gte(objectIndex.key, parentPrefix),
+          lt(
+            objectIndex.key,
+            parentPrefix.slice(0, -1) +
+              String.fromCharCode(parentPrefix.charCodeAt(parentPrefix.length - 1) + 1),
           ),
-        );
+        )
+      : and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket));
 
-      if (row && Number(row.count) > 0) {
-        stats[p] = {
-          count: Number(row.count),
-          size: Number(row.totalSize),
-          lastModified: row.maxMod ? new Date(Number(row.maxMod)).toISOString() : null,
-        };
-      }
+    const remainder =
+      parentLen > 0 ? sql`substr(${objectIndex.key}, ${parentLen + 1})` : objectIndex.key;
+
+    const folderExpr =
+      parentLen > 0
+        ? sql<string>`substr(${objectIndex.key}, 1, ${parentLen} + instr(${remainder}, '/'))`
+        : sql<string>`substr(${objectIndex.key}, 1, instr(${objectIndex.key}, '/'))`;
+
+    const grouped = await db
+      .select({
+        folderPrefix: folderExpr,
+        count: sql<number>`count(*)`,
+        totalSize: sql<number>`coalesce(sum(${objectIndex.size}), 0)`,
+        maxMod: sql<number | null>`max(${objectIndex.lastModified})`,
+      })
+      .from(objectIndex)
+      .where(and(rangeCondition, sql`instr(${remainder}, '/') > 0`))
+      .groupBy(folderExpr);
+
+    for (const row of grouped) {
+      if (!row.folderPrefix || !allowedPrefixes.has(row.folderPrefix)) continue;
+
+      stats[row.folderPrefix] = {
+        count: Number(row.count),
+        size: Number(row.totalSize),
+        lastModified: row.maxMod ? new Date(Number(row.maxMod)).toISOString() : null,
+      };
     }
 
     return stats;
@@ -284,10 +303,11 @@ export function createObjectsRoutes(deps: {
       const cached = cache.getObjectPage(connectionId, bucket, prefix, continuationToken);
 
       if (cached) {
-        const prefixStats =
-          cached.prefixes.length > 0
-            ? await computePrefixStats(connectionId, bucket, cached.prefixes)
-            : {};
+        if (cached.prefixStats !== undefined || cached.prefixes.length === 0) {
+          return c.json(cached);
+        }
+
+        const prefixStats = await computePrefixStats(connectionId, bucket, prefix, cached.prefixes);
 
         return c.json({ ...cached, prefixStats });
       }
@@ -317,7 +337,7 @@ export function createObjectsRoutes(deps: {
         .filter((p): p is string => Boolean(p));
 
       const prefixStats =
-        prefixes.length > 0 ? await computePrefixStats(connectionId, bucket, prefixes) : {};
+        prefixes.length > 0 ? await computePrefixStats(connectionId, bucket, prefix, prefixes) : {};
 
       const page: CachedObjectPage = {
         prefixes,
@@ -1101,8 +1121,26 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const rawLen = Number(c.req.header("content-length"));
+    const knownLen = Number.isInteger(rawLen) && rawLen >= 0 ? rawLen : null;
     const contentType = c.req.header("content-type") ?? "application/octet-stream";
+    const PROXY_STREAM_THRESHOLD_BYTES = 4 * 1024 * 1024;
+    const rawBodyStream = c.req.raw.body;
+
+    const shouldStream =
+      knownLen !== null && knownLen > PROXY_STREAM_THRESHOLD_BYTES && rawBodyStream !== null;
+
+    let uploadBody: ReadableStream<Uint8Array> | Uint8Array;
+    let uploadSize: number;
+
+    if (shouldStream && rawBodyStream) {
+      uploadBody = rawBodyStream;
+      uploadSize = knownLen;
+    } else {
+      const buffered = new Uint8Array(await c.req.arrayBuffer());
+      uploadBody = buffered;
+      uploadSize = buffered.byteLength;
+    }
 
     try {
       const client = clientPool.getClient(conn);
@@ -1111,7 +1149,8 @@ export function createObjectsRoutes(deps: {
         new PutObjectCommand({
           Bucket: bucket,
           Key: key,
-          Body: bytes,
+          Body: uploadBody,
+          ContentLength: uploadSize,
           ContentType: contentType,
         }),
       );
@@ -1120,7 +1159,7 @@ export function createObjectsRoutes(deps: {
         connectionId,
         bucket,
         key,
-        size: bytes.byteLength,
+        size: uploadSize,
         etag: res.ETag ?? null,
       });
       cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(key));
@@ -1138,13 +1177,13 @@ export function createObjectsRoutes(deps: {
         key,
         ipAddress: c.get("clientIp"),
         metadata: {
-          size_bytes: bytes.byteLength,
+          size_bytes: uploadSize,
           etag: res.ETag ?? null,
           upload_mode: "proxy",
         },
       });
 
-      return c.json({ ok: true, etag: res.ETag ?? null, size: bytes.byteLength });
+      return c.json({ ok: true, etag: res.ETag ?? null, size: uploadSize });
     } catch (err) {
       const normalized = normalizeS3Error(err);
 

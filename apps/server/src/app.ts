@@ -1,8 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
+import { compress } from "hono/compress";
 import type { KovaAuth } from "./auth/index";
 import { createSessionMiddleware, type AppVariables } from "./auth/middleware";
 import { StorageCache } from "./cache/storage-cache";
@@ -86,8 +87,24 @@ export function createApp(options: CreateAppOptions) {
   // Global error handler — consistent JSON errors, zero stack-trace leaks
   app.onError(handleGlobalError);
 
-  // Global security headers & resolved client IP
+  // Global security headers, response compression & resolved client IP
+  const responseCompressor = compress();
   app.use("*", securityHeadersMiddleware(isProd));
+  app.use("*", async (c, next) => {
+    const reqPath = c.req.path;
+
+    const skipCompression =
+      reqPath === "/api/objects/proxy" ||
+      reqPath === "/api/objects/zip" ||
+      (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
+      (reqPath.startsWith("/api/connections/") && reqPath.endsWith("/icon"));
+
+    if (skipCompression) {
+      return next();
+    }
+
+    return responseCompressor(c, next);
+  });
   app.use("*", async (c, next) => {
     // SAFETY: Bun/Node HTTP adapters optionally attach remoteAddress on c.env.
     const peerIp = (c.env as { remoteAddress?: string } | undefined)?.remoteAddress;
@@ -259,6 +276,7 @@ export function createApp(options: CreateAppOptions) {
     "/api/buckets",
     createBucketsRoutes({
       db: dbHandle.db,
+      dbHandle,
       env,
       clientPool,
       cache: storageCache,
@@ -281,7 +299,7 @@ export function createApp(options: CreateAppOptions) {
     }),
   );
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
-  app.route("/api/search", createSearchRoutes(dbHandle.db));
+  app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
   app.route("/api/users", createUsersRoutes(dbHandle.db, auth));
   app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
@@ -297,18 +315,31 @@ export function createApp(options: CreateAppOptions) {
   const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
 
   if (existsSync(staticDir)) {
-    app.use("/*", serveStatic({ root: staticDir }));
-    app.get("*", async (c) => {
-      const indexPath = join(staticDir, "index.html");
+    const indexPath = join(staticDir, "index.html");
+    const cachedIndexHtml = existsSync(indexPath) ? readFileSync(indexPath, "utf8") : null;
 
-      if (existsSync(indexPath)) {
-        const html = await Bun.file(indexPath).text();
+    app.use("/assets/*", async (c, next) => {
+      await next();
 
-        return c.html(html);
+      if (c.res.status === 200) {
+        c.res.headers.set("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    });
+
+    const serveIndex = (c: Context) => {
+      if (cachedIndexHtml !== null) {
+        c.header("Cache-Control", "no-cache, must-revalidate");
+
+        return c.html(cachedIndexHtml);
       }
 
       return c.text("Kova frontend not built yet.", 404);
-    });
+    };
+
+    app.get("/", serveIndex);
+    app.get("/index.html", serveIndex);
+    app.use("/*", serveStatic({ root: staticDir }));
+    app.get("*", serveIndex);
   }
 
   return app;

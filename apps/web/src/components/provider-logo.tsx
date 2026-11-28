@@ -1,4 +1,4 @@
-import { PROVIDER_PRESETS, type ProviderKind } from "@kova/shared";
+import { PROVIDER_PRESETS, type ProviderKind } from "@kova/shared/providers";
 import { cn } from "@/lib/utils";
 
 interface ProviderSvgSpec {

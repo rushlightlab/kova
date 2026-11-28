@@ -1,10 +1,6 @@
-import { z } from "zod";
-
 export const ACCOUNT_ROLES = ["admin", "member"] as const;
 
 export type AccountRole = (typeof ACCOUNT_ROLES)[number];
-
-export const accountRoleSchema = z.enum(ACCOUNT_ROLES);
 
 export const SCOPE_PERMISSIONS = [
   "objects:read",
@@ -18,8 +14,6 @@ export const SCOPE_PERMISSIONS = [
 ] as const;
 
 export type ScopePermission = (typeof SCOPE_PERMISSIONS)[number];
-
-export const scopePermissionSchema = z.enum(SCOPE_PERMISSIONS);
 
 export const PERMISSION_PRESETS = {
   viewer: ["objects:read"],

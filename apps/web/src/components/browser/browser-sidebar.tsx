@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { bucketNameSchema, PROVIDER_PRESETS } from "@kova/shared";
+import { PROVIDER_PRESETS, validateBucketName } from "@kova/shared/providers";
 import { ProviderLogo } from "@/components/provider-logo";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -97,10 +97,11 @@ export function BrowserSidebar({
     e.preventDefault();
 
     if (!activeConnection) return;
-    const valid = bucketNameSchema.safeParse(newBucketName.trim());
+    const trimmed = newBucketName.trim();
+    const bucketErr = validateBucketName(trimmed);
 
-    if (!valid.success) {
-      toast.error(valid.error.issues[0]?.message ?? "Invalid bucket name");
+    if (bucketErr) {
+      toast.error(bucketErr);
 
       return;
     }
@@ -110,7 +111,7 @@ export function BrowserSidebar({
     try {
       const res = await bucketsApi.create({
         connectionId: activeConnection.id,
-        bucket: valid.data,
+        bucket: trimmed,
         configureCors,
       });
 

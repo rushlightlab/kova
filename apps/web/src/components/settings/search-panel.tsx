@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Database, Eye, HardDrive, Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { PROVIDER_PRESETS } from "@kova/shared";
+import { PROVIDER_PRESETS } from "@kova/shared/providers";
 import { ProviderBadge } from "@/components/provider-logo";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";

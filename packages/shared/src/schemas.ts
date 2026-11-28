@@ -1,12 +1,33 @@
 import { z } from "zod";
-import { strongPasswordSchema } from "./password";
-import { iconColorSchema, iconKindSchema, providerKindSchema } from "./providers";
-import {
-  accountRoleSchema,
-  isSafeObjectKey,
-  normalizeScopePrefix,
-  scopePermissionSchema,
-} from "./rbac";
+import { PASSWORD_MIN_LENGTH } from "./password";
+import { ICON_COLORS, ICON_KINDS, PROVIDER_KINDS } from "./providers";
+import { ACCOUNT_ROLES, SCOPE_PERMISSIONS, isSafeObjectKey, normalizeScopePrefix } from "./rbac";
+
+export const providerKindSchema = z.enum(PROVIDER_KINDS);
+export const iconKindSchema = z.enum(ICON_KINDS);
+export const iconColorSchema = z.enum(ICON_COLORS);
+export const accountRoleSchema = z.enum(ACCOUNT_ROLES);
+export const scopePermissionSchema = z.enum(SCOPE_PERMISSIONS);
+
+export const strongPasswordSchema = z
+  .string()
+  .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+  .max(128, "Password must be at most 128 characters")
+  .refine((v) => v === v.trim(), {
+    message: "Password cannot start or end with spaces",
+  })
+  .refine((v) => /[A-Z]/.test(v), {
+    message: "Password must include at least one uppercase letter",
+  })
+  .refine((v) => /[a-z]/.test(v), {
+    message: "Password must include at least one lowercase letter",
+  })
+  .refine((v) => /\d/.test(v), {
+    message: "Password must include at least one number",
+  })
+  .refine((v) => /[^A-Za-z0-9\s]/.test(v), {
+    message: "Password must include at least one symbol",
+  });
 
 export const setupAdminSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(80),

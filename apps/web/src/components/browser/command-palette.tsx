@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { FileText, HardDrive, Moon, Settings, Star, Sun, Upload } from "lucide-react";
@@ -45,19 +45,6 @@ export function CommandPalette({
   const navigate = useNavigate();
   const { resolved, toggleTheme } = useTheme();
   const [query, setQuery] = useState("");
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        onOpenChange(!open);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onOpenChange]);
 
   const searchQuery = useQuery({
     queryKey: ["search", query],

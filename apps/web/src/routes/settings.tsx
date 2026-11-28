@@ -1,15 +1,47 @@
+import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams, useSearch } from "@tanstack/react-router";
 import { Activity, HardDrive, Link2, Search, Shield, Users } from "lucide-react";
 import { KovaShell } from "@/components/kova-shell";
-import { ActivityPanel } from "@/components/settings/activity-panel";
-import { ConnectionsPanel } from "@/components/settings/connections-panel";
-import { ProfilePanel } from "@/components/settings/profile-panel";
-import { SearchPanel } from "@/components/settings/search-panel";
-import { SharesPanel } from "@/components/settings/shares-panel";
-import { UsersPanel } from "@/components/settings/users-panel";
+import { Skeleton } from "@/components/ui/skeleton";
 import { authApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
+
+const LazyActivityPanel = lazy(() =>
+  import("@/components/settings/activity-panel").then((m) => ({ default: m.ActivityPanel })),
+);
+
+const LazyConnectionsPanel = lazy(() =>
+  import("@/components/settings/connections-panel").then((m) => ({ default: m.ConnectionsPanel })),
+);
+
+const LazyProfilePanel = lazy(() =>
+  import("@/components/settings/profile-panel").then((m) => ({ default: m.ProfilePanel })),
+);
+
+const LazySearchPanel = lazy(() =>
+  import("@/components/settings/search-panel").then((m) => ({ default: m.SearchPanel })),
+);
+
+const LazySharesPanel = lazy(() =>
+  import("@/components/settings/shares-panel").then((m) => ({ default: m.SharesPanel })),
+);
+
+const LazyUsersPanel = lazy(() =>
+  import("@/components/settings/users-panel").then((m) => ({ default: m.UsersPanel })),
+);
+
+function SettingsPanelSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <Skeleton className="h-5 w-48" />
+        <Skeleton className="h-3.5 w-80" />
+      </div>
+      <Skeleton className="h-64 w-full rounded-xl" />
+    </div>
+  );
+}
 
 const SETTINGS_TABS = [
   { id: "connections", label: "Connections", icon: HardDrive, adminOnly: true },
@@ -88,19 +120,24 @@ export function SettingsPage() {
     >
       <div className="flex-1 overflow-auto p-4 sm:p-6">
         <div className="w-full min-w-0">
-          {tab === "connections" ? (
-            <ConnectionsPanel autoOpenNew={search.new === "1"} initialProvider={search.provider} />
-          ) : tab === "users" ? (
-            <UsersPanel />
-          ) : tab === "shares" ? (
-            <SharesPanel />
-          ) : tab === "profile" ? (
-            <ProfilePanel user={user} />
-          ) : tab === "activity" ? (
-            <ActivityPanel user={user} />
-          ) : (
-            <SearchPanel />
-          )}
+          <Suspense fallback={<SettingsPanelSkeleton />}>
+            {tab === "connections" ? (
+              <LazyConnectionsPanel
+                autoOpenNew={search.new === "1"}
+                initialProvider={search.provider}
+              />
+            ) : tab === "users" ? (
+              <LazyUsersPanel />
+            ) : tab === "shares" ? (
+              <LazySharesPanel />
+            ) : tab === "profile" ? (
+              <LazyProfilePanel user={user} />
+            ) : tab === "activity" ? (
+              <LazyActivityPanel user={user} />
+            ) : (
+              <LazySearchPanel />
+            )}
+          </Suspense>
         </div>
       </div>
     </KovaShell>

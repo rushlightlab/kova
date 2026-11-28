@@ -15,7 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { PROVIDER_KINDS, PROVIDER_PRESETS, type ProviderKind } from "@kova/shared";
+import { PROVIDER_KINDS, PROVIDER_PRESETS, type ProviderKind } from "@kova/shared/providers";
 import { ProviderBadge, ProviderLogo } from "@/components/provider-logo";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";

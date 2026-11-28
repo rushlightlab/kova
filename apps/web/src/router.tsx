@@ -1,10 +1,43 @@
+import { lazy, Suspense, type ComponentType } from "react";
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
-import { BrowserPage } from "@/routes/browser";
-import { ChangePasswordPage } from "@/routes/change-password";
-import { LoginPage } from "@/routes/login";
-import { SettingsPage } from "@/routes/settings";
-import { SetupPage } from "@/routes/setup";
-import { PublicSharePage } from "@/routes/share";
+
+const LazyBrowserPage = lazy(() =>
+  import("@/routes/browser").then((m) => ({ default: m.BrowserPage })),
+);
+
+const LazySetupPage = lazy(() => import("@/routes/setup").then((m) => ({ default: m.SetupPage })));
+
+const LazyLoginPage = lazy(() => import("@/routes/login").then((m) => ({ default: m.LoginPage })));
+
+const LazyChangePasswordPage = lazy(() =>
+  import("@/routes/change-password").then((m) => ({ default: m.ChangePasswordPage })),
+);
+
+const LazySettingsPage = lazy(() =>
+  import("@/routes/settings").then((m) => ({ default: m.SettingsPage })),
+);
+
+const LazyPublicSharePage = lazy(() =>
+  import("@/routes/share").then((m) => ({ default: m.PublicSharePage })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex h-dvh items-center justify-center bg-sidebar font-mono text-xs text-muted-foreground">
+      Loading Kova...
+    </div>
+  );
+}
+
+function withRouteSuspense(Component: ComponentType) {
+  return function RouteWrapper() {
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <Component />
+      </Suspense>
+    );
+  };
+}
 
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
@@ -13,25 +46,25 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: BrowserPage,
+  component: withRouteSuspense(LazyBrowserPage),
 });
 
 const setupRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/setup",
-  component: SetupPage,
+  component: withRouteSuspense(LazySetupPage),
 });
 
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
-  component: LoginPage,
+  component: withRouteSuspense(LazyLoginPage),
 });
 
 const changePasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/change-password",
-  component: ChangePasswordPage,
+  component: withRouteSuspense(LazyChangePasswordPage),
 });
 
 interface SettingsSearchParams {
@@ -55,13 +88,13 @@ const settingsRoute = createRoute({
 
     return out;
   },
-  component: SettingsPage,
+  component: withRouteSuspense(LazySettingsPage),
 });
 
 const shareRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/s/$token",
-  component: PublicSharePage,
+  component: withRouteSuspense(LazyPublicSharePage),
 });
 
 const routeTree = rootRoute.addChildren([
