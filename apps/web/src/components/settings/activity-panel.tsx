@@ -113,7 +113,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
   const [policyOpen, setPolicyOpen] = useState(false);
 
   const serverState = useServerTable({
-    defaultPageSize: 20,
+    defaultPageSize: 10,
     defaultSortBy: "createdAt",
     defaultSortDesc: true,
   });
