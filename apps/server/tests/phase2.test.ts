@@ -43,7 +43,10 @@ describe("Provider presets & Connection icon validation", () => {
       expect(cfg.requestChecksumCalculation).toBe("WHEN_REQUIRED");
       expect(cfg.region).toBe(preset.defaultRegion);
       expect(cfg.forcePathStyle).toBe(preset.forcePathStyle);
+      expect(preset.supportsBucketCorsApi).toBe(kind !== "minio");
     }
+
+    expect(PROVIDER_PRESETS.minio.supportsBucketCorsApi).toBe(false);
   });
 
   it("accepts PNG & WebP icons <= 64 KB and rejects SVG or oversized files", () => {
@@ -333,5 +336,176 @@ describe("Phase 2 Connections, Probing, Avatars, Buckets & Caching", () => {
     const cleanupJson = await readJson<{ aborted: number; failed: number }>(cleanupRes);
     expect(cleanupJson.aborted).toBe(1);
     expect(cleanupJson.failed).toBe(0);
+  });
+
+  it("handles MinIO 501 NotImplemented CORS and Garage 403 CreateBucket hints gracefully", async () => {
+    const env = getEnv({
+      NODE_ENV: "test",
+      KOVA_ENCRYPTION_KEY: TEST_KEY,
+      KOVA_BASE_URL: "https://kova.example.com",
+      KOVA_DB_PATH: ":memory:",
+      KOVA_ALLOW_PRIVATE_ENDPOINTS: "true",
+    });
+
+    dbHandle = createDatabase(env);
+    await runAutoMigrations(dbHandle);
+    const auth = createAuth(dbHandle.db, env);
+    const crypto = createSecretCrypto(TEST_KEY);
+    const storageCache = new StorageCache();
+
+    const clientPool = new S3ClientPool(
+      crypto,
+      makeMockS3Factory(async (cmdName, input) => {
+        if (cmdName === "ListBucketsCommand") {
+          return { Buckets: [] };
+        }
+
+        if (cmdName === "GetBucketCorsCommand" || cmdName === "PutBucketCorsCommand") {
+          throw makeS3Error(
+            "A header you provided implies functionality that is not implemented",
+            "NotImplemented",
+            501,
+          );
+        }
+
+        if (cmdName === "CreateBucketCommand") {
+          if (input["Bucket"] === "garage-denied") {
+            throw makeS3Error("Access Denied", "AccessDenied", 403);
+          }
+
+          return {};
+        }
+
+        return {};
+      }),
+    );
+
+    const app = createApp({
+      env,
+      dbHandle,
+      auth,
+      crypto,
+      clientPool,
+      storageCache,
+    });
+
+    const setupRes = await app.request("/api/auth/setup", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Abraham",
+        email: "abraham@rushlightlab.com",
+        password: "KovaAdmin#2026!",
+      }),
+    });
+
+    const cookie = setupRes.headers.get("set-cookie")!;
+
+    // 1. MinIO connection & bucket creation with configureCors: true
+    const minioConnRes = await app.request("/api/connections", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        name: "local-minio",
+        provider: "minio",
+        endpoint: "http://127.0.0.1:9000",
+        region: "us-east-1",
+        forcePathStyle: true,
+        accessKeyId: "minioadmin",
+        secretAccessKey: "minioadmin",
+      }),
+    });
+
+    expect(minioConnRes.status).toBe(201);
+
+    const minioConnJson = await readJson<{ connection: { id: string } }>(minioConnRes);
+    const minioConnId = minioConnJson.connection.id;
+
+    const minioBucketRes = await app.request("/api/buckets", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        connectionId: minioConnId,
+        bucket: "minio-bucket",
+        configureCors: true,
+      }),
+    });
+
+    expect(minioBucketRes.status).toBe(201);
+
+    const minioBucketJson = await readJson<{
+      bucket: string;
+      corsApplied: boolean;
+      corsWarning?: string;
+    }>(minioBucketRes);
+
+    expect(minioBucketJson.bucket).toBe("minio-bucket");
+    expect(minioBucketJson.corsApplied).toBe(false);
+    expect(minioBucketJson.corsWarning).toContain("MINIO_API_CORS_ALLOW_ORIGIN");
+    expect(minioBucketJson.corsWarning).not.toContain("CORS setup failed");
+
+    // 2. MinIO GET/PUT CORS routes preserve 501 status and attach clear MinIO hint
+    const getCorsRes = await app.request(`/api/buckets/${minioConnId}/minio-bucket/cors`, {
+      headers: { cookie },
+    });
+
+    expect(getCorsRes.status).toBe(501);
+    const getCorsJson = await readJson<{ code: string; hint?: string }>(getCorsRes);
+    expect(getCorsJson.code).toBe("NotImplemented");
+    expect(getCorsJson.hint).toContain("MINIO_API_CORS_ALLOW_ORIGIN");
+    expect(getCorsJson.hint).toContain("Proxy fallback");
+
+    const putCorsRes = await app.request(`/api/buckets/${minioConnId}/minio-bucket/cors`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ origins: ["https://kova.example.com"] }),
+    });
+
+    expect(putCorsRes.status).toBe(501);
+    const putCorsJson = await readJson<{ code: string; hint?: string }>(putCorsRes);
+    expect(putCorsJson.code).toBe("NotImplemented");
+    expect(putCorsJson.hint).toContain("MINIO_API_CORS_ALLOW_ORIGIN");
+    expect(putCorsJson.hint).toContain("Proxy fallback");
+
+    // 3. Garage CreateBucket 403 attaches Garage-specific hint and self-learns createBuckets = "no"
+    const garageConnRes = await app.request("/api/connections", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        name: "local-garage",
+        provider: "garage",
+        endpoint: "http://127.0.0.1:3900",
+        region: "garage",
+        forcePathStyle: true,
+        accessKeyId: "GK1234",
+        secretAccessKey: "garage-secret",
+      }),
+    });
+
+    expect(garageConnRes.status).toBe(201);
+
+    const garageConnJson = await readJson<{ connection: { id: string } }>(garageConnRes);
+    const garageConnId = garageConnJson.connection.id;
+
+    const garageDeniedRes = await app.request("/api/buckets", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        connectionId: garageConnId,
+        bucket: "garage-denied",
+        configureCors: true,
+      }),
+    });
+
+    expect(garageDeniedRes.status).toBe(403);
+    const garageDeniedJson = await readJson<{ hint?: string }>(garageDeniedRes);
+    expect(garageDeniedJson.hint).toContain("garage bucket create");
+
+    const listConns = await readJson<{
+      connections: Array<{ id: string; capabilities: { createBuckets: string } | null }>;
+    }>(await app.request("/api/connections", { headers: { cookie } }));
+
+    const updatedGarage = listConns.connections.find((c) => c.id === garageConnId);
+    expect(updatedGarage?.capabilities?.createBuckets).toBe("no");
   });
 });

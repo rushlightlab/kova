@@ -81,8 +81,31 @@ export function BrowserSidebar({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [bucketFilter, setBucketFilter] = useState("");
   const [newBucketName, setNewBucketName] = useState("");
-  const [configureCors, setConfigureCors] = useState(true);
   const [creatingBucket, setCreatingBucket] = useState(false);
+
+  const supportsBucketCorsApi = activeConnection
+    ? (PROVIDER_PRESETS[activeConnection.provider]?.supportsBucketCorsApi ?? true)
+    : true;
+
+  const [configureCorsOverride, setConfigureCorsOverride] = useState<{
+    connectionId: string | null;
+    value: boolean;
+  } | null>(null);
+
+  const activeConnectionId = activeConnection?.id ?? null;
+
+  const configureCors =
+    configureCorsOverride && configureCorsOverride.connectionId === activeConnectionId
+      ? configureCorsOverride.value
+      : supportsBucketCorsApi;
+
+  const handleCreateBucketOpenChange = (open: boolean) => {
+    if (!open) {
+      setConfigureCorsOverride(null);
+    }
+
+    onCreateBucketOpenChange(open);
+  };
 
   const filteredBuckets = buckets.filter((b) =>
     b.name.toLowerCase().includes(bucketFilter.trim().toLowerCase()),
@@ -116,7 +139,7 @@ export function BrowserSidebar({
       });
 
       toast.success(res.corsWarning ? res.corsWarning : `Created bucket ${res.bucket}`);
-      onCreateBucketOpenChange(false);
+      handleCreateBucketOpenChange(false);
       setNewBucketName("");
       onRefreshBuckets();
       onSelectBucket(res.bucket);
@@ -351,7 +374,7 @@ export function BrowserSidebar({
       </div>
 
       {/* Create Bucket Dialog */}
-      <Dialog open={createBucketOpen} onOpenChange={onCreateBucketOpenChange}>
+      <Dialog open={createBucketOpen} onOpenChange={handleCreateBucketOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="font-display text-base font-bold">Create bucket</DialogTitle>
@@ -377,17 +400,28 @@ export function BrowserSidebar({
               <label className="flex items-center gap-2 text-xs">
                 <Checkbox
                   checked={configureCors}
-                  onCheckedChange={(v) => setConfigureCors(Boolean(v))}
+                  onCheckedChange={(v) =>
+                    setConfigureCorsOverride({
+                      connectionId: activeConnectionId,
+                      value: Boolean(v),
+                    })
+                  }
                 />
                 <span>Configure CORS automatically for direct browser uploads</span>
               </label>
+              {!supportsBucketCorsApi && (
+                <p className="font-mono text-[10px] text-muted-foreground">
+                  Open-source MinIO configures CORS globally via MINIO_API_CORS_ALLOW_ORIGIN
+                  (defaults to *), so per-bucket CORS setup is optional.
+                </p>
+              )}
             </div>
             <DialogFooter>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => onCreateBucketOpenChange(false)}
+                onClick={() => handleCreateBucketOpenChange(false)}
               >
                 Cancel
               </Button>

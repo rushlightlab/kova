@@ -15,7 +15,12 @@ import type { CachedBucketInfo, StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connections } from "../db/schema";
 import type { ConnectionRecordForClient, S3ClientPool } from "./client-pool";
-import { extractS3ErrorInfo, isAccessDeniedError, normalizeS3Error } from "./errors";
+import {
+  extractS3ErrorInfo,
+  isAccessDeniedError,
+  isNotImplementedError,
+  normalizeS3Error,
+} from "./errors";
 
 export interface FullConnectionRow extends ConnectionRecordForClient {
   name: string;
@@ -178,7 +183,17 @@ export async function createBucketForConnection(
       corsApplied = true;
     } catch (err) {
       const info = normalizeS3Error(err, { provider, operation: "cors" });
-      corsWarning = `Bucket created, but CORS setup failed: ${info.message}`;
+
+      if (isNotImplementedError(err)) {
+        corsWarning =
+          provider === "minio"
+            ? "Bucket created. Open-source MinIO configures CORS globally via MINIO_API_CORS_ALLOW_ORIGIN rather than per bucket."
+            : info.hint
+              ? `Bucket created. ${info.hint}`
+              : "Bucket created, but this provider does not support per-bucket S3 CORS APIs.";
+      } else {
+        corsWarning = `Bucket created, but CORS setup failed: ${info.message}`;
+      }
     }
   }
 

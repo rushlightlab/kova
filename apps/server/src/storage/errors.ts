@@ -38,6 +38,7 @@ function toHttpErrorStatus(status: number): ContentfulStatusCode {
     case 413:
     case 429:
     case 500:
+    case 501:
     case 502:
     case 503:
     case 504:
@@ -87,6 +88,13 @@ export function isAccessDeniedError(err: unknown): boolean {
   );
 }
 
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error predicate
+export function isNotImplementedError(err: unknown): boolean {
+  const info = extractS3ErrorInfo(err);
+
+  return info.status === 501 || info.code === "NotImplemented";
+}
+
 export function normalizeS3Error(
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error normalizer
   err: unknown,
@@ -116,6 +124,10 @@ export function normalizeS3Error(
         hint =
           "Backblaze B2 bucket-scoped application keys cannot create buckets. Use a Master or All-Buckets key with writeBuckets capability.";
         break;
+      case "garage":
+        hint =
+          "Garage keys cannot create buckets over S3 by default. Create the bucket with `garage bucket create` or enable create_bucket permission on the key.";
+        break;
       case "aws-s3":
         hint = "Your IAM principal is missing the s3:CreateBucket permission.";
         break;
@@ -123,6 +135,11 @@ export function normalizeS3Error(
         hint = "This API key does not have permission to create buckets on the storage provider.";
         break;
     }
+  } else if (context?.operation === "cors" && (status === 501 || code === "NotImplemented")) {
+    hint =
+      context.provider === "minio"
+        ? "Open-source MinIO does not implement per-bucket S3 CORS APIs. Configure CORS globally via MINIO_API_CORS_ALLOW_ORIGIN (defaults to *), or enable Proxy fallback on this connection."
+        : "This storage provider does not implement per-bucket S3 CORS APIs. Configure CORS on your storage server or enable Proxy fallback on this connection.";
   } else if (code === "NoSuchCORSConfiguration") {
     hint = "No CORS configuration is currently set on this bucket.";
   }

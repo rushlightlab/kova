@@ -22,6 +22,8 @@ export interface ProviderPreset {
   supportsStorageClasses: boolean;
   /** Critical for R2, B2, MinIO with AWS SDK v3 >= 3.729 */
   requestChecksumCalculation: "WHEN_REQUIRED" | "WHEN_SUPPORTED";
+  /** Open-source MinIO configures CORS globally via MINIO_API_CORS_ALLOW_ORIGIN rather than per-bucket S3 CORS APIs. */
+  supportsBucketCorsApi: boolean;
   endpointTemplate?: string;
 }
 
@@ -34,6 +36,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: true,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
   },
   "cloudflare-r2": {
     kind: "cloudflare-r2",
@@ -43,6 +46,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "https://<account_id>.r2.cloudflarestorage.com",
   },
   "backblaze-b2": {
@@ -53,6 +57,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "https://s3.<region>.backblazeb2.com",
   },
   minio: {
@@ -63,6 +68,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: false,
     endpointTemplate: "http://localhost:9000",
   },
   garage: {
@@ -73,6 +79,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "http://localhost:3900",
   },
   rustfs: {
@@ -83,6 +90,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "http://localhost:9000",
   },
   "digitalocean-spaces": {
@@ -93,6 +101,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "https://<region>.digitaloceanspaces.com",
   },
   wasabi: {
@@ -103,6 +112,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "https://s3.<region>.wasabisys.com",
   },
   hetzner: {
@@ -113,6 +123,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "https://<region>.your-objectstorage.com",
   },
   custom: {
@@ -123,6 +134,7 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
     supportsListBuckets: true,
     supportsStorageClasses: false,
     requestChecksumCalculation: "WHEN_REQUIRED",
+    supportsBucketCorsApi: true,
     endpointTemplate: "https://s3.example.com",
   },
 };

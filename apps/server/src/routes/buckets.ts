@@ -1,7 +1,12 @@
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { bucketNameSchema, ruleMatchesScope, type ScopePermission } from "@kova/shared";
+import {
+  bucketNameSchema,
+  ruleMatchesScope,
+  type ProviderKind,
+  type ScopePermission,
+} from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import type { StorageCache } from "../cache/storage-cache";
@@ -296,7 +301,9 @@ export function createBucketsRoutes(deps: {
 
       return c.json(cors);
     } catch (err) {
-      const normalized = normalizeS3Error(err, { operation: "cors" });
+      // SAFETY: connections.provider is validated against ProviderKind on insert/update.
+      const provider = conn.provider as ProviderKind;
+      const normalized = normalizeS3Error(err, { provider, operation: "cors" });
 
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
@@ -344,7 +351,9 @@ export function createBucketsRoutes(deps: {
 
       return c.json({ ok: true, rules });
     } catch (err) {
-      const normalized = normalizeS3Error(err, { operation: "cors" });
+      // SAFETY: connections.provider is validated against ProviderKind on insert/update.
+      const provider = conn.provider as ProviderKind;
+      const normalized = normalizeS3Error(err, { provider, operation: "cors" });
 
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
