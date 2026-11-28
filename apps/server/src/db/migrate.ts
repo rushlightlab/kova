@@ -222,6 +222,28 @@ export interface SchemaMigration {
   version: number;
   name: string;
   sql: string;
+  /**
+   * For `ALTER TABLE ... ADD COLUMN` migrations: when the column already exists
+   * (e.g. added earlier by a legacy ad-hoc ALTER), record the version without
+   * running `sql`, so moving an old ALTER into a numbered migration is safe.
+   */
+  skipIfColumnExists?: { table: string; column: string };
+}
+
+/** Builds an idempotent numbered `ADD COLUMN` migration. */
+export function addColumnMigration(
+  version: number,
+  name: string,
+  table: string,
+  column: string,
+  definition: string,
+): SchemaMigration {
+  return {
+    version,
+    name,
+    sql: `ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition};`,
+    skipIfColumnExists: { table, column },
+  };
 }
 
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
@@ -250,16 +272,10 @@ CREATE INDEX IF NOT EXISTS "jobs_status_created_idx" ON "jobs" ("status", "creat
 CREATE INDEX IF NOT EXISTS "jobs_creator_created_idx" ON "jobs" ("created_by", "created_at" DESC);
 `,
   },
-  {
-    version: 3,
-    name: "user_disabled",
-    sql: 'ALTER TABLE "user" ADD COLUMN "disabled" integer DEFAULT 0 NOT NULL;',
-  },
-  {
-    version: 4,
-    name: "connection_last_test",
-    sql: 'ALTER TABLE "connections" ADD COLUMN "last_test_json" text;',
-  },
+  addColumnMigration(3, "user_disabled", "user", "disabled", "integer DEFAULT 0 NOT NULL"),
+  addColumnMigration(4, "connection_last_test", "connections", "last_test_json", "text"),
+  // Next: 5+ (e.g. the share_links ALTERs still in applyBaselineSchema). Append only;
+  // never renumber or edit a migration that has shipped.
 ];
 
 const SCHEMA_MIGRATIONS_TABLE_SQL = `
@@ -271,6 +287,18 @@ CREATE TABLE IF NOT EXISTS "schema_migrations" (
 `;
 
 const MIGRATION_NAME_PATTERN = /^[a-z0-9_]+$/;
+
+async function columnExists(
+  handle: DatabaseHandle,
+  table: string,
+  column: string,
+): Promise<boolean> {
+  const rows = await handle.db.all<{ name: string }>(
+    sql`SELECT "name" FROM pragma_table_info(${table})`,
+  );
+
+  return rows.some((row) => row.name === column);
+}
 
 export async function runAutoMigrations(handle: DatabaseHandle): Promise<void> {
   await applyBaselineSchema(handle);
@@ -310,9 +338,12 @@ export async function applyNumberedMigrations(
     }
 
     const record = `INSERT INTO "schema_migrations" ("version", "name", "applied_at") VALUES (${migration.version}, '${migration.name}', ${Date.now()});`;
+    const guard = migration.skipIfColumnExists;
+    const alreadyApplied = guard ? await columnExists(handle, guard.table, guard.column) : false;
+    const body = alreadyApplied ? "" : migration.sql;
 
     try {
-      await handle.execRaw(["BEGIN;", migration.sql, record, "COMMIT;"].join("\n"));
+      await handle.execRaw(["BEGIN;", body, record, "COMMIT;"].join("\n"));
     } catch (err) {
       await handle.execRaw("ROLLBACK;").catch(() => undefined);
       const message = err instanceof Error ? err.message : String(err);

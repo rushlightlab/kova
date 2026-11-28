@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
 import type { DatabaseHandle } from "../src/db/client";
 import {
+  addColumnMigration,
   applyBaselineSchema,
   applyNumberedMigrations,
   readForeignKeysEnabled,
@@ -69,6 +70,26 @@ describe("versioned schema migrations", () => {
     );
 
     expect(tables).toHaveLength(0);
+  });
+
+  it("records an ADD COLUMN migration without re-running it when the column already exists", async () => {
+    const handle = openDatabase();
+    await runAutoMigrations(handle);
+    await handle.execRaw('ALTER TABLE "share_links" ADD COLUMN "legacy_flag" text;');
+
+    const migration = addColumnMigration(9100, "legacy_flag", "share_links", "legacy_flag", "text");
+
+    expect(await applyNumberedMigrations(handle, [migration])).toEqual([9100]);
+    expect(await appliedVersions(handle)).toContain(9100);
+
+    const fresh = addColumnMigration(9101, "fresh_flag", "share_links", "fresh_flag", "text");
+    await applyNumberedMigrations(handle, [fresh]);
+
+    const columns = await handle.db.all<{ name: string }>(
+      sql`SELECT "name" FROM pragma_table_info('share_links')`,
+    );
+
+    expect(columns.map((c) => c.name)).toContain("fresh_flag");
   });
 
   it("reports foreign_keys as enabled on local SQLite connections", async () => {
