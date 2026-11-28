@@ -25,10 +25,11 @@ import { createObjectsRoutes } from "./routes/objects";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUsersRoutes } from "./routes/users";
-import { securityHeadersMiddleware } from "./security/headers";
+import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
 import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
 import { createRateLimiter } from "./security/rate-limit";
+import { createEndpointGuard } from "./security/ssrf";
 import { S3ClientPool } from "./storage/client-pool";
 
 export interface CreateAppOptions {
@@ -75,17 +76,31 @@ export function createApp(options: CreateAppOptions) {
   const crypto =
     options.crypto ?? createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
 
-  const clientPool = options.clientPool ?? new S3ClientPool(crypto);
+  const clientPool =
+    options.clientPool ??
+    new S3ClientPool(
+      crypto,
+      undefined,
+      createEndpointGuard({ allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS }),
+    );
+
   const storageCache = options.storageCache ?? new StorageCache();
 
   const app = new Hono<{ Variables: AppVariables }>();
+  const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
+  const servedIndexPath = join(staticDir, "index.html");
+
+  // Hash the SPA's inline scripts (theme bootstrap) so CSP needs no 'unsafe-inline'
+  const scriptHashes = existsSync(servedIndexPath)
+    ? inlineScriptHashes(readFileSync(servedIndexPath, "utf8"))
+    : [];
 
   // Global error handler — consistent JSON errors, zero stack-trace leaks
   app.onError(handleGlobalError);
 
   // Global security headers, response compression & resolved client IP
   const responseCompressor = compress();
-  app.use("*", securityHeadersMiddleware(isProd, isHttps));
+  app.use("*", securityHeadersMiddleware(isProd, isHttps, scriptHashes));
   app.use("*", async (c, next) => {
     const reqPath = c.req.path;
 
@@ -360,7 +375,6 @@ export function createApp(options: CreateAppOptions) {
   });
 
   // Serve prebuilt Vite SPA in single-container production mode
-  const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
 
   if (existsSync(staticDir)) {
     const indexPath = join(staticDir, "index.html");

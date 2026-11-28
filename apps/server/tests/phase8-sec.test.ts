@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ListBucketsCommand } from "@aws-sdk/client-s3";
 import { and, eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
 import { Hono } from "hono";
@@ -23,7 +27,9 @@ import { loadScopeEvaluator } from "../src/auth/rbac-check";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
 import { createClientIpResolver } from "../src/security/ip";
+import { inlineScriptHashes } from "../src/security/headers";
 import { createRateLimiter } from "../src/security/rate-limit";
+import { createEndpointGuard } from "../src/security/ssrf";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, makeS3Error, readJson, type MockS3Record } from "./test-helpers";
 
@@ -1323,5 +1329,99 @@ describe("Phase 8 SEC: OIDC linking and rate limits", () => {
     expect((await hit("alice")).status).toBe(200);
     expect((await hit("alice")).status).toBe(429);
     expect((await hit("bob")).status).toBe(200);
+  });
+});
+
+describe("Phase 8 SEC: CSP hashes and request-time SSRF checks", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("allows the SPA's inline scripts by hash instead of 'unsafe-inline'", async () => {
+    const inline = "(function(){document.documentElement.classList.add('dark')})();";
+
+    expect(
+      inlineScriptHashes(`<script>${inline}</script><script type="module" src="/a.js"></script>`),
+    ).toEqual([`'sha256-${createHash("sha256").update(inline).digest("base64")}'`]);
+
+    const staticDir = mkdtempSync(join(tmpdir(), "kova-csp-"));
+    tempDirs.push(staticDir);
+    writeFileSync(
+      join(staticDir, "index.html"),
+      `<html><head><script>${inline}</script></head></html>`,
+    );
+
+    const env = makeEnv();
+    const dbHandle = createDatabase(env);
+    handles.push(dbHandle);
+    await runAutoMigrations(dbHandle);
+
+    const app = createApp({ env, dbHandle, auth: createAuth(dbHandle.db, env), staticDir });
+    const csp = (await app.request("/")).headers.get("content-security-policy") ?? "";
+    const scriptSrc = csp.split(";").find((d) => d.trim().startsWith("script-src")) ?? "";
+
+    expect(scriptSrc).not.toContain("unsafe-inline");
+    expect(scriptSrc).toContain(inlineScriptHashes(`<script>${inline}</script>`)[0]!);
+  });
+
+  it("re-resolves endpoint hosts per request and caches the verdict briefly", async () => {
+    const lookups: string[] = [];
+
+    const guard = createEndpointGuard({
+      allowPrivateEndpoints: false,
+      lookupHost: async (host) => {
+        lookups.push(host);
+
+        return host === "rebind.example"
+          ? { allowed: false, reason: "private" }
+          : { allowed: true };
+      },
+    });
+
+    await guard.assertHostAllowed("s3.example.com");
+    await guard.assertHostAllowed("s3.example.com");
+    expect(lookups).toEqual(["s3.example.com"]);
+    await expect(guard.assertHostAllowed("rebind.example")).rejects.toMatchObject({
+      Code: "ENDPOINT_BLOCKED",
+    });
+
+    const open = createEndpointGuard({
+      allowPrivateEndpoints: true,
+      lookupHost: async () => {
+        throw new Error("must not resolve");
+      },
+    });
+
+    await open.assertHostAllowed("10.0.0.5");
+  });
+
+  it("blocks S3 requests whose endpoint now resolves to a private address", async () => {
+    const crypto = createSecretCrypto(TEST_KEY);
+
+    const guard = createEndpointGuard({
+      allowPrivateEndpoints: false,
+      lookupHost: async () => ({ allowed: false, reason: "resolves to 127.0.0.1" }),
+    });
+
+    const pool = new S3ClientPool(crypto, undefined, guard);
+
+    const client = pool.getClient({
+      id: "c1",
+      provider: "minio",
+      endpoint: "https://rebind.example",
+      region: "us-east-1",
+      forcePathStyle: true,
+      accessKeyEnc: crypto.encrypt("AKIA"),
+      secretKeyEnc: crypto.encrypt("SECRET"),
+      updatedAt: 1,
+    });
+
+    await expect(client.send(new ListBucketsCommand({}))).rejects.toMatchObject({
+      Code: "ENDPOINT_BLOCKED",
+    });
+
+    pool.destroyAll();
   });
 });

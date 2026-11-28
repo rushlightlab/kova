@@ -8,6 +8,7 @@ import { createSecretCrypto } from "./crypto/aes";
 import { createDatabase } from "./db/client";
 import { runAutoMigrations } from "./db/migrate";
 import { getEnv } from "./env";
+import { createEndpointGuard } from "./security/ssrf";
 import { S3ClientPool } from "./storage/client-pool";
 
 async function main() {
@@ -24,7 +25,12 @@ async function main() {
     console.log(`[kova] Hashed ${hashedShareTokens} legacy share token(s) at rest`);
   }
 
-  const clientPool = new S3ClientPool(crypto);
+  const clientPool = new S3ClientPool(
+    crypto,
+    undefined,
+    createEndpointGuard({ allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS }),
+  );
+
   const storageCache = new StorageCache();
 
   const auth = createAuth(dbHandle.db, env);
