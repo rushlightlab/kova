@@ -35,6 +35,15 @@ import {
 } from "../http/table-query";
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
+import { objectExists } from "../storage/object-exists";
+import {
+  fileExtension,
+  MAX_SINGLE_PUT_BYTES,
+  normalizeAllowedExtensions,
+  numberedKeyVariant,
+  parseAllowedExtensions,
+  resolveUploadContentType,
+} from "../storage/upload-policy";
 
 const UNLOCK_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 12;
 const MAX_FAILED_UNLOCKS_PER_SHARE = 10;
@@ -43,6 +52,10 @@ const passcodeSchema = z
   .string()
   .min(4, "Passcode must be at least 4 characters")
   .max(128, "Passcode must be 128 characters or fewer");
+
+const maxFileSizeSchema = z.number().int().min(1).max(MAX_SINGLE_PUT_BYTES).nullable().optional();
+
+const allowedExtensionsSchema = z.array(z.string().max(20)).max(50).nullable().optional();
 
 const createShareSchema = z.object({
   connectionId: z.string().min(1),
@@ -59,6 +72,8 @@ const createShareSchema = z.object({
     .nullable()
     .optional(),
   maxDownloads: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  maxFileSize: maxFileSizeSchema,
+  allowedExtensions: allowedExtensionsSchema,
 });
 
 const updateShareSchema = z.object({
@@ -72,6 +87,8 @@ const updateShareSchema = z.object({
     .nullable()
     .optional(),
   maxDownloads: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  maxFileSize: maxFileSizeSchema,
+  allowedExtensions: allowedExtensionsSchema,
 });
 
 function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string) {
@@ -88,6 +105,8 @@ function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string) {
     expiresAt: row.expiresAt,
     maxDownloads: row.maxDownloads,
     downloadCount: row.downloadCount,
+    maxFileSize: row.maxFileSize,
+    allowedExtensions: parseAllowedExtensions(row.allowedExtensions),
     createdBy: row.createdBy,
     createdAt: row.createdAt,
   };
@@ -99,8 +118,12 @@ const unlockShareSchema = z.object({
 
 const publicUploadSchema = z.object({
   filename: z.string().min(1).max(255),
-  contentType: z.string().default("application/octet-stream"),
+  size: z.number().int().min(0),
+  // Ignored: Kova chooses the stored Content-Type from the file extension
+  contentType: z.string().optional(),
 });
+
+const MAX_UNIQUE_NAME_ATTEMPTS = 20;
 
 /**
  * Strict prefix jail sanitizer: blocks `.` and `..`, leading `/`, backslashes,
@@ -392,6 +415,17 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
 
     const data = parsed.data;
     const rawPrefix = data.prefix.trim();
+    const allowedExtensions = normalizeAllowedExtensions(data.allowedExtensions);
+
+    if (allowedExtensions === undefined) {
+      return c.json(
+        {
+          error: "Allowed file types must be plain extensions like pdf or png",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
 
     const targetKind =
       data.targetKind ?? (rawPrefix === "" || rawPrefix.endsWith("/") ? "folder" : "object");
@@ -476,6 +510,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         passwordHash,
         expiresAt,
         maxDownloads: data.maxDownloads ?? null,
+        maxFileSize: data.maxFileSize ?? null,
+        allowedExtensions: allowedExtensions ? JSON.stringify(allowedExtensions) : null,
         downloadCount: 0,
         createdBy: currentUser.id,
         createdAt: now,
@@ -500,6 +536,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         target_kind: targetKind,
         expires_at: expiresAt,
         password_protected: Boolean(passwordHash),
+        max_file_size: data.maxFileSize ?? null,
+        allowed_extensions: allowedExtensions,
       },
     });
 
@@ -516,6 +554,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
           passwordProtected: Boolean(passwordHash),
           expiresAt,
           maxDownloads: created!.maxDownloads,
+          maxFileSize: created!.maxFileSize,
+          allowedExtensions,
         },
       },
       201,
@@ -621,6 +661,26 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
     const maxDownloads =
       data.maxDownloads === undefined ? existing.maxDownloads : data.maxDownloads;
 
+    const maxFileSize = data.maxFileSize === undefined ? existing.maxFileSize : data.maxFileSize;
+    const nextExtensions = normalizeAllowedExtensions(data.allowedExtensions);
+
+    if (nextExtensions === undefined) {
+      return c.json(
+        {
+          error: "Allowed file types must be plain extensions like pdf or png",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
+
+    const allowedExtensions =
+      data.allowedExtensions === undefined
+        ? existing.allowedExtensions
+        : nextExtensions
+          ? JSON.stringify(nextExtensions)
+          : null;
+
     const [updated] = await db
       .update(shareLinks)
       .set({
@@ -628,6 +688,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         passwordHash,
         expiresAt,
         maxDownloads,
+        maxFileSize,
+        allowedExtensions,
       })
       .where(eq(shareLinks.id, id))
       .returning();
@@ -654,6 +716,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         password_protected: Boolean(updated.passwordHash),
         expires_at: updated.expiresAt,
         max_downloads: updated.maxDownloads,
+        max_file_size: updated.maxFileSize,
+        allowed_extensions: parseAllowedExtensions(updated.allowedExtensions),
       },
     });
 
@@ -809,6 +873,14 @@ export function createPublicSharesRoutes(deps: {
       });
     }
 
+    const uploadLimits =
+      share.mode === "download"
+        ? null
+        : {
+            maxFileSize: share.maxFileSize,
+            allowedExtensions: parseAllowedExtensions(share.allowedExtensions),
+          };
+
     // Blind dropzone: upload-only links do not list existing filenames in the bucket/prefix
     if (share.mode === "upload") {
       return c.json({
@@ -816,6 +888,7 @@ export function createPublicSharesRoutes(deps: {
         mode: share.mode,
         targetKind: share.targetKind,
         expiresAt: share.expiresAt,
+        upload: uploadLimits,
         subPath: "",
         prefixes: [],
         objects: [],
@@ -897,6 +970,7 @@ export function createPublicSharesRoutes(deps: {
         mode: share.mode,
         targetKind: share.targetKind,
         expiresAt: share.expiresAt,
+        upload: uploadLimits,
         subPath: safeSub,
         prefixes: (res.CommonPrefixes ?? [])
           .map((p) => p.Prefix)
@@ -1151,14 +1225,39 @@ export function createPublicSharesRoutes(deps: {
 
     const safeName = sanitizeShareSubPath(parsed.data.filename);
 
-    if (!safeName) {
+    if (!safeName || safeName.endsWith("/")) {
       return c.json({ error: "Invalid filename", code: "INVALID_PATH" }, 400);
     }
 
-    const basePrefix = folderBasePrefix(share);
-    const fullKey = `${basePrefix}${safeName}`;
+    const allowedExtensions = parseAllowedExtensions(share.allowedExtensions);
 
-    if (!isSafeObjectKey(fullKey)) {
+    if (allowedExtensions && !allowedExtensions.includes(fileExtension(safeName))) {
+      return c.json(
+        {
+          error: `This link only accepts: ${allowedExtensions.map((e) => `.${e}`).join(", ")}`,
+          code: "FILE_TYPE_NOT_ALLOWED",
+        },
+        415,
+      );
+    }
+
+    const sizeCap = Math.min(share.maxFileSize ?? MAX_SINGLE_PUT_BYTES, MAX_SINGLE_PUT_BYTES);
+
+    if (parsed.data.size > sizeCap) {
+      return c.json(
+        {
+          error: "File exceeds this link's size limit",
+          code: "FILE_TOO_LARGE",
+          maxFileSize: sizeCap,
+        },
+        413,
+      );
+    }
+
+    const basePrefix = folderBasePrefix(share);
+    const requestedKey = `${basePrefix}${safeName}`;
+
+    if (!isSafeObjectKey(requestedKey)) {
       return c.json({ error: "Invalid filename", code: "INVALID_PATH" }, 400);
     }
 
@@ -1173,15 +1272,52 @@ export function createPublicSharesRoutes(deps: {
     }
 
     const client = clientPool.getClient(conn);
+    let fullKey: string | null = null;
 
+    // Never overwrite: pick the first free "name (n).ext" variant. The signed If-None-Match
+    // header below closes the remaining race on providers that honor conditional writes.
+    try {
+      for (let attempt = 0; attempt < MAX_UNIQUE_NAME_ATTEMPTS && !fullKey; attempt++) {
+        const candidate =
+          attempt === 0 ? requestedKey : numberedKeyVariant(requestedKey, attempt + 1);
+
+        if (!(await objectExists(client, share.bucket, candidate))) {
+          fullKey = candidate;
+        }
+      }
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (!fullKey || !isSafeObjectKey(fullKey)) {
+      return c.json(
+        {
+          error: "A file with this name already exists. Rename it and try again.",
+          code: "CONFLICT",
+        },
+        409,
+      );
+    }
+
+    const contentType = resolveUploadContentType(fullKey);
+
+    // Signed headers: the browser must send exactly this Content-Type, Content-Length and
+    // If-None-Match, so the uploader cannot change the type, the size, or replace an object.
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({
         Bucket: share.bucket,
         Key: fullKey,
-        ContentType: parsed.data.contentType,
+        ContentType: contentType,
+        ContentLength: parsed.data.size,
+        IfNoneMatch: "*",
       }),
-      { expiresIn: 600 },
+      {
+        expiresIn: 600,
+        signableHeaders: new Set(["content-type", "content-length", "if-none-match"]),
+      },
     );
 
     await recordActivity(db, {
@@ -1195,10 +1331,25 @@ export function createPublicSharesRoutes(deps: {
       bucket: share.bucket,
       key: fullKey,
       ipAddress: c.get("clientIp"),
-      metadata: { token_id: share.id },
+      metadata: {
+        token_id: share.id,
+        size_bytes: parsed.data.size,
+        content_type: contentType,
+        renamed: fullKey !== requestedKey,
+      },
     });
 
-    return c.json({ url, key: fullKey });
+    const storedName = fullKey.slice(basePrefix.length);
+
+    return c.json({
+      url,
+      key: storedName,
+      renamed: fullKey !== requestedKey,
+      headers: {
+        "Content-Type": contentType,
+        "If-None-Match": "*",
+      },
+    });
   });
 
   return app;

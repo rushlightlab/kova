@@ -72,24 +72,16 @@ export function PublicSharePage() {
       for (const file of Array.from(files)) {
         const filename = `${subPath}${file.name}`;
 
-        const { url } = await apiFetch<{ url: string }>(
+        const { url, headers } = await apiFetch<{ url: string; headers: Record<string, string> }>(
           `/api/public/shares/${encodeURIComponent(token)}/upload-url`,
           {
             method: "POST",
-            body: JSON.stringify({
-              filename,
-              contentType: file.type || "application/octet-stream",
-            }),
+            body: JSON.stringify({ filename, size: file.size }),
           },
         );
 
-        const putRes = await fetch(url, {
-          method: "PUT",
-          headers: {
-            "Content-Type": file.type || "application/octet-stream",
-          },
-          body: file,
-        });
+        // The URL is signed over these exact headers (server-chosen type, no-overwrite guard)
+        const putRes = await fetch(url, { method: "PUT", headers, body: file });
 
         if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`);
       }

@@ -188,6 +188,8 @@ export const shareLinks = sqliteTable(
       onDelete: "set null",
     }),
     createdAt: integer("created_at").notNull(),
+    maxFileSize: integer("max_file_size"), // bytes; null = no per-share cap (5 GiB single PUT limit)
+    allowedExtensions: text("allowed_extensions"), // JSON string[] | null = any type
   },
   (table) => [
     index("share_links_conn_idx").on(table.connectionId),

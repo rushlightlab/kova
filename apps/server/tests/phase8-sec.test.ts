@@ -1,0 +1,402 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { createApp } from "../src/app";
+import { createAuth } from "../src/auth/index";
+import { StorageCache } from "../src/cache/storage-cache";
+import { createSecretCrypto } from "../src/crypto/aes";
+import { createDatabase, type DatabaseHandle } from "../src/db/client";
+import { runAutoMigrations } from "../src/db/migrate";
+import { getEnv } from "../src/env";
+import { S3ClientPool } from "../src/storage/client-pool";
+import { makeMockS3Factory, makeS3Error, readJson, type MockS3Record } from "./test-helpers";
+
+const TEST_KEY = randomBytes(32).toString("hex");
+
+interface StoredObject {
+  body: Uint8Array;
+  contentType: string;
+  etag: string;
+}
+
+type CommandHook = (commandName: string, input: MockS3Record) => Promise<MockS3Record> | null;
+
+interface HarnessState {
+  hook: CommandHook | null;
+  etagCounter: number;
+}
+
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+type JsonPayload = Record<string, JsonValue>;
+
+function makeEnv(overrides: Record<string, string> = {}) {
+  return getEnv({
+    NODE_ENV: "test",
+    KOVA_ENCRYPTION_KEY: TEST_KEY,
+    KOVA_BASE_URL: "https://kova.example.com",
+    KOVA_DB_PATH: ":memory:",
+    ...overrides,
+  });
+}
+
+const handles: DatabaseHandle[] = [];
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()?.close();
+  }
+});
+
+/** In-memory S3 double: objects live in `store`; `hook` can intercept any command first. */
+async function bootHarness(options: { envOverrides?: Record<string, string> } = {}) {
+  const env = makeEnv(options.envOverrides);
+  const dbHandle = createDatabase(env);
+  handles.push(dbHandle);
+  await runAutoMigrations(dbHandle);
+
+  const auth = createAuth(dbHandle.db, env);
+  const crypto = createSecretCrypto(TEST_KEY);
+  const store = new Map<string, StoredObject>();
+  const calls: Array<{ name: string; input: MockS3Record }> = [];
+  const state: HarnessState = { hook: null, etagCounter: 0 };
+
+  const clientPool = new S3ClientPool(
+    crypto,
+    makeMockS3Factory(async (name, input) => {
+      calls.push({ name, input });
+      const hooked = state.hook?.(name, input);
+
+      if (hooked) return hooked;
+
+      const key = String(input["Key"] ?? "");
+
+      switch (name) {
+        case "PutObjectCommand": {
+          const raw = input["Body"];
+
+          const body =
+            raw instanceof Uint8Array ? raw : new TextEncoder().encode(String(raw ?? ""));
+
+          state.etagCounter++;
+          const etag = `"etag-${state.etagCounter}"`;
+          store.set(key, { body, contentType: String(input["ContentType"] ?? ""), etag });
+
+          return { ETag: etag };
+        }
+
+        case "HeadObjectCommand": {
+          const rec = store.get(key);
+
+          if (!rec) throw makeS3Error("Not Found", "NotFound", 404);
+
+          return {
+            ContentLength: rec.body.byteLength,
+            ContentType: rec.contentType,
+            ETag: rec.etag,
+          };
+        }
+
+        case "GetObjectCommand": {
+          const rec = store.get(key);
+
+          if (!rec) throw makeS3Error("The specified key does not exist.", "NoSuchKey", 404);
+
+          return {
+            ContentType: rec.contentType,
+            ContentLength: rec.body.byteLength,
+            ETag: rec.etag,
+            Body: {
+              transformToWebStream: () =>
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.enqueue(rec.body);
+                    controller.close();
+                  },
+                }),
+            },
+          };
+        }
+
+        case "ListObjectsV2Command": {
+          const prefix = String(input["Prefix"] ?? "");
+          const delimiter = input["Delimiter"] ? String(input["Delimiter"]) : null;
+          const maxKeys = Number(input["MaxKeys"] ?? 1000);
+          const start = input["ContinuationToken"] ? Number(input["ContinuationToken"]) : 0;
+          const keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
+          const contents: MockS3Record[] = [];
+          const commonPrefixes = new Set<string>();
+
+          for (const k of keys) {
+            const rest = k.slice(prefix.length);
+            const slash = delimiter ? rest.indexOf(delimiter) : -1;
+
+            if (slash >= 0) {
+              commonPrefixes.add(prefix + rest.slice(0, slash + 1));
+            } else {
+              contents.push({
+                Key: k,
+                Size: store.get(k)!.body.byteLength,
+                LastModified: new Date("2026-07-01T00:00:00Z"),
+              });
+            }
+          }
+
+          const page = contents.slice(start, start + maxKeys);
+          const truncated = start + maxKeys < contents.length;
+
+          return {
+            Contents: page,
+            CommonPrefixes: start === 0 ? [...commonPrefixes].map((Prefix) => ({ Prefix })) : [],
+            IsTruncated: truncated,
+            NextContinuationToken: truncated ? String(start + maxKeys) : undefined,
+          };
+        }
+
+        case "DeleteObjectsCommand": {
+          // SAFETY: Kova sends Delete.Objects as an array of { Key } records.
+          const objects = (input["Delete"] as { Objects: Array<{ Key: string }> }).Objects;
+
+          for (const o of objects) store.delete(o.Key);
+
+          return { Deleted: objects.map((o) => ({ Key: o.Key })), Errors: [] };
+        }
+
+        default:
+          return {};
+      }
+    }),
+  );
+
+  const app = createApp({
+    env,
+    dbHandle,
+    auth,
+    crypto,
+    clientPool,
+    storageCache: new StorageCache(),
+  });
+
+  return { app, dbHandle, auth, store, calls, state, env };
+}
+
+type Harness = Awaited<ReturnType<typeof bootHarness>>;
+
+async function setupAdmin(h: Harness) {
+  const setupRes = await h.app.request("/api/auth/setup", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "Admin",
+      email: "admin@example.com",
+      password: "KovaAdmin#2026!",
+    }),
+  });
+
+  const adminCookie = setupRes.headers.get("set-cookie")!;
+
+  const connRes = await h.app.request("/api/connections", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: adminCookie },
+    body: JSON.stringify({
+      name: "assets-r2",
+      provider: "cloudflare-r2",
+      region: "auto",
+      accessKeyId: "AKIA1234",
+      secretAccessKey: "SECRET1234",
+    }),
+  });
+
+  const { connection } = await readJson<{ connection: { id: string } }>(connRes);
+
+  return { adminCookie, connectionId: connection.id };
+}
+
+async function createMember(
+  h: Harness,
+  adminCookie: string,
+  email: string,
+  scopes: Array<{ connectionId: string; bucket?: string; prefix?: string; permissions: string[] }>,
+) {
+  await h.app.request("/api/users", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: adminCookie },
+    body: JSON.stringify({
+      name: email.split("@")[0],
+      email,
+      role: "member",
+      password: "MemberPass#2026!",
+      mustChangePassword: false,
+      scopes,
+    }),
+  });
+
+  const signIn = await h.app.request("/api/auth/sign-in/email", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://kova.example.com" },
+    body: JSON.stringify({ email, password: "MemberPass#2026!" }),
+  });
+
+  return signIn.headers.get("set-cookie")!;
+}
+
+function jsonRequest(cookie: string | null, method: string, body: JsonPayload): RequestInit {
+  const headers = new Headers({ "content-type": "application/json" });
+
+  if (cookie) headers.set("cookie", cookie);
+
+  return { method, headers, body: JSON.stringify(body) };
+}
+
+async function createShare(h: Harness, adminCookie: string, body: JsonPayload) {
+  const res = await h.app.request("/api/shares", jsonRequest(adminCookie, "POST", body));
+  expect(res.status).toBe(201);
+
+  return (await readJson<{ share: { id: string; token: string } }>(res)).share;
+}
+
+describe("Phase 8 SEC: share uploads", () => {
+  it("rejects disallowed types and oversized files using the per-share limits", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "inbox/",
+      mode: "upload",
+      maxFileSize: 1000,
+      allowedExtensions: [".PDF", "png"],
+    });
+
+    const wrongType = await h.app.request(
+      `/api/public/shares/${share.token}/upload-url`,
+      jsonRequest(null, "POST", { filename: "page.html", size: 10 }),
+    );
+
+    expect(wrongType.status).toBe(415);
+    expect((await readJson<{ code: string }>(wrongType)).code).toBe("FILE_TYPE_NOT_ALLOWED");
+
+    const tooBig = await h.app.request(
+      `/api/public/shares/${share.token}/upload-url`,
+      jsonRequest(null, "POST", { filename: "report.pdf", size: 1001 }),
+    );
+
+    expect(tooBig.status).toBe(413);
+
+    const info = await readJson<{ upload: { maxFileSize: number; allowedExtensions: string[] } }>(
+      await h.app.request(`/api/public/shares/${share.token}`),
+    );
+
+    expect(info.upload).toEqual({ maxFileSize: 1000, allowedExtensions: ["pdf", "png"] });
+  });
+
+  it("signs Content-Type, Content-Length and If-None-Match, choosing the type on the server", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "inbox/",
+      mode: "upload",
+    });
+
+    const res = await h.app.request(
+      `/api/public/shares/${share.token}/upload-url`,
+      jsonRequest(null, "POST", { filename: "logo.svg", size: 42, contentType: "image/svg+xml" }),
+    );
+
+    expect(res.status).toBe(200);
+
+    const body = await readJson<{ url: string; key: string; headers: Record<string, string> }>(res);
+    const signedHeaders = new URL(body.url).searchParams.get("X-Amz-SignedHeaders");
+
+    expect(signedHeaders).toBe("content-length;content-type;host;if-none-match");
+    expect(body.headers).toEqual({
+      "Content-Type": "application/octet-stream",
+      "If-None-Match": "*",
+    });
+    expect(body.key).toBe("logo.svg");
+
+    const pdf = await readJson<{ headers: Record<string, string> }>(
+      await h.app.request(
+        `/api/public/shares/${share.token}/upload-url`,
+        jsonRequest(null, "POST", { filename: "scan.PDF", size: 42 }),
+      ),
+    );
+
+    expect(pdf.headers["Content-Type"]).toBe("application/pdf");
+  });
+
+  it("never targets an existing key and picks a numbered name instead", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    const existing = { body: new Uint8Array([1]), contentType: "text/plain", etag: '"x"' };
+    h.store.set("inbox/notes.txt", existing);
+    h.store.set("inbox/notes (2).txt", existing);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "inbox/",
+      mode: "both",
+    });
+
+    const res = await h.app.request(
+      `/api/public/shares/${share.token}/upload-url`,
+      jsonRequest(null, "POST", { filename: "notes.txt", size: 3 }),
+    );
+
+    const body = await readJson<{ key: string; renamed: boolean; url: string }>(res);
+
+    expect(body.key).toBe("notes (3).txt");
+    expect(body.renamed).toBe(true);
+    expect(decodeURIComponent(new URL(body.url).pathname)).toEndWith("inbox/notes (3).txt");
+  });
+
+  it("validates and normalizes allowed extensions on create and update", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const invalid = await h.app.request(
+      "/api/shares",
+      jsonRequest(adminCookie, "POST", {
+        connectionId,
+        bucket: "assets",
+        prefix: "inbox/",
+        mode: "upload",
+        allowedExtensions: ["p d f"],
+      }),
+    );
+
+    expect(invalid.status).toBe(400);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "inbox/",
+      mode: "upload",
+    });
+
+    const patched = await h.app.request(
+      `/api/shares/${share.id}`,
+      jsonRequest(adminCookie, "PATCH", { allowedExtensions: [".JPG", "jpg"], maxFileSize: 2048 }),
+    );
+
+    const { share: updated } = await readJson<{
+      share: { allowedExtensions: string[] | null; maxFileSize: number | null };
+    }>(patched);
+
+    expect(updated.allowedExtensions).toEqual(["jpg"]);
+    expect(updated.maxFileSize).toBe(2048);
+
+    const cleared = await readJson<{ share: { allowedExtensions: string[] | null } }>(
+      await h.app.request(
+        `/api/shares/${share.id}`,
+        jsonRequest(adminCookie, "PATCH", { allowedExtensions: [] }),
+      ),
+    );
+
+    expect(cleared.share.allowedExtensions).toBeNull();
+  });
+});
