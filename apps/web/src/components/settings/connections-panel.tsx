@@ -36,19 +36,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, type ConnectionDto, type ProbeResultDto } from "@/lib/api";
+import {
+  ConnectionTestChecks,
+  connectionHealthState,
+  formatConnectionLocation,
+  formatTestedAgo,
+  HEALTH_LABELS,
+} from "./connection-checks";
 
 const PROVIDER_FILTER_OPTIONS = Object.entries(PROVIDER_PRESETS).map(([value, p]) => ({
   label: p.label,
   value,
 }));
-
-function formatConnectionLocation(conn: ConnectionDto): string {
-  if (conn.endpoint) {
-    return conn.endpoint.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  }
-
-  return conn.region;
-}
 
 const CONNECTION_FILTERS: FacetedFilterConfig[] = [
   { id: "provider", title: "Provider", options: PROVIDER_FILTER_OPTIONS },
@@ -183,23 +182,59 @@ export function ConnectionsPanel({
         accessorKey: "region",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Location" />,
         cell: ({ row }) => {
-          const conn = row.original;
-          const label = formatConnectionLocation(conn);
+          const location = formatConnectionLocation(row.original);
 
-          if (conn.endpoint) {
-            return (
-              <HintTooltip content={conn.endpoint}>
-                <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
-                  {label}
-                </div>
-              </HintTooltip>
-            );
-          }
+          const text = (
+            <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
+              {location.label}
+            </div>
+          );
+
+          return location.title ? <HintTooltip content={location.title}>{text}</HintTooltip> : text;
+        },
+      },
+      {
+        id: "lastTestedAt",
+        accessorKey: "lastTestedAt",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Health" />,
+        cell: ({ row }) => {
+          const conn = row.original;
+          const state = connectionHealthState(conn);
+
+          const dot =
+            state === "ok"
+              ? "bg-emerald-500"
+              : state === "cors-missing"
+                ? "bg-amber-500"
+                : state === "failed"
+                  ? "bg-destructive"
+                  : "bg-muted-foreground/40";
+
+          const hint =
+            state === "failed"
+              ? (conn.health?.errorMessage ?? "The last test failed")
+              : state === "cors-missing"
+                ? "The bucket has no CORS rule for Kova, so browser uploads and previews will fail. Test the connection to fix it."
+                : state === "untested"
+                  ? "Run Test to check this connection"
+                  : `Responded in ${conn.health?.latencyMs ?? 0}ms`;
 
           return (
-            <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
-              {label}
-            </div>
+            <HintTooltip content={hint}>
+              <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
+                <span
+                  className={state === "untested" ? "text-muted-foreground" : "text-foreground"}
+                >
+                  {HEALTH_LABELS.get(state)}
+                </span>
+                {conn.lastTestedAt && (
+                  <span className="text-muted-foreground">
+                    {formatTestedAgo(conn.lastTestedAt)}
+                  </span>
+                )}
+              </div>
+            </HintTooltip>
           );
         },
       },
@@ -430,6 +465,7 @@ function ConnectionFormDialog({
   );
 
   const [proxyMode, setProxyMode] = useState(editing?.proxyMode ?? false);
+  const [publicBaseUrl, setPublicBaseUrl] = useState(editing?.publicBaseUrl ?? "");
   const [allowedBuckets, setAllowedBuckets] = useState<string[]>(editing?.allowedBuckets ?? []);
   const [bucketDraft, setBucketDraft] = useState("");
   const [accessKeyId, setAccessKeyId] = useState("");
@@ -520,6 +556,7 @@ function ConnectionFormDialog({
           region: region.trim() || PROVIDER_PRESETS[provider].defaultRegion,
           forcePathStyle,
           proxyMode,
+          publicBaseUrl: publicBaseUrl.trim() || null,
           allowedBuckets: effectiveBuckets.length > 0 ? effectiveBuckets : null,
         };
 
@@ -541,6 +578,7 @@ function ConnectionFormDialog({
           region: region.trim() || PROVIDER_PRESETS[provider].defaultRegion,
           forcePathStyle,
           proxyMode,
+          publicBaseUrl: publicBaseUrl.trim() || null,
           allowedBuckets: effectiveBuckets.length > 0 ? effectiveBuckets : null,
           accessKeyId: accessKeyId.trim(),
           secretAccessKey,
@@ -748,6 +786,27 @@ function ConnectionFormDialog({
               )}
             </div>
 
+            <div className="space-y-1">
+              <label
+                htmlFor="connection-public-url"
+                className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground"
+              >
+                Public URL (optional)
+              </label>
+              <Input
+                id="connection-public-url"
+                type="url"
+                mono
+                value={publicBaseUrl}
+                onChange={(e) => setPublicBaseUrl(e.target.value)}
+                placeholder="https://cdn.example.com"
+              />
+              <p className="text-[10.5px] text-muted-foreground">
+                R2 custom domain, CloudFront or another CDN in front of this storage. Used for the
+                &ldquo;Copy public link&rdquo; options.
+              </p>
+            </div>
+
             <div className="flex flex-wrap gap-4 pt-1">
               <HintTooltip content="Needed for some self-hosted servers like MinIO or Garage.">
                 <label className="flex items-center gap-2 text-xs">
@@ -780,6 +839,19 @@ function ConnectionFormDialog({
                       : (probeResult.error?.message ?? "Connection test failed")}
                   </span>
                 </div>
+
+                {probeResult.ok && (
+                  <ConnectionTestChecks
+                    probe={probeResult}
+                    connectionId={editing?.id ?? null}
+                    proxyMode={proxyMode}
+                    defaultBuckets={allowedBuckets}
+                    onUseProxy={() => {
+                      setProxyMode(true);
+                      toast.message("Transfers will go through Kova once you save");
+                    }}
+                  />
+                )}
 
                 {probeResult.ok && probeResult.discoveredBuckets.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-0.5">

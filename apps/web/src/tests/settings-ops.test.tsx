@@ -2,12 +2,18 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  connectionHealthState,
+  ConnectionTestChecks,
+  formatConnectionLocation,
+} from "@/components/settings/connection-checks";
 import { describeJob, SystemPanel } from "@/components/settings/system-panel";
 import { UserSessionsDialog } from "@/components/settings/users-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   activityApi,
   connectionsApi,
+  type ProbeResultDto,
   jobsApi,
   systemApi,
   userAccessApi,
@@ -218,5 +224,134 @@ describe("System settings panel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /send test event/i }));
     await waitFor(() => expect(testSpy).toHaveBeenCalledWith(undefined));
+  });
+});
+
+const corsMissingProbe: ProbeResultDto = {
+  ok: true,
+  latencyMs: 42,
+  capabilities: {
+    listBuckets: false,
+    readObjects: true,
+    manageCors: true,
+    createBuckets: "no",
+    scopedKey: true,
+  },
+  discoveredBuckets: ["kova", "abraham", "archive"],
+  corsConfigured: false,
+  corsOrigin: "https://kova.example.com",
+  recommendedCors: [
+    {
+      AllowedHeaders: ["*"],
+      AllowedMethods: ["GET", "PUT", "POST", "DELETE", "HEAD"],
+      AllowedOrigins: ["https://kova.example.com"],
+      ExposeHeaders: ["ETag"],
+      MaxAgeSeconds: 3600,
+    },
+  ],
+};
+
+describe("Connections health and CORS checker", () => {
+  it("formats readable locations instead of raw account hostnames", () => {
+    expect(
+      formatConnectionLocation({
+        provider: "cloudflare-r2",
+        endpoint: "https://0123456789abcdef0123456789abead1.r2.cloudflarestorage.com",
+        region: "auto",
+      }).label,
+    ).toBe("R2 · account …ead1 · auto");
+
+    expect(
+      formatConnectionLocation({
+        provider: "backblaze-b2",
+        endpoint: "https://s3.us-west-004.backblazeb2.com",
+        region: "us-west-004",
+      }).label,
+    ).toBe("B2 · us-west-004");
+
+    expect(
+      formatConnectionLocation({ provider: "aws-s3", endpoint: null, region: "eu-west-1" }),
+    ).toEqual({
+      label: "AWS · eu-west-1",
+      title: null,
+    });
+
+    expect(
+      formatConnectionLocation({
+        provider: "minio",
+        endpoint: "http://minio.lan:9000/",
+        region: "us-east-1",
+      }).label,
+    ).toBe("minio.lan:9000 · us-east-1");
+  });
+
+  it("derives the health state from the last test and transfer mode", () => {
+    const health = {
+      ok: true,
+      corsConfigured: false,
+      errorCode: null,
+      errorMessage: null,
+      latencyMs: 10,
+    };
+
+    expect(connectionHealthState({ health: null, lastTestedAt: null, proxyMode: false })).toBe(
+      "untested",
+    );
+    expect(connectionHealthState({ health, lastTestedAt: 1, proxyMode: false })).toBe(
+      "cors-missing",
+    );
+    expect(connectionHealthState({ health, lastTestedAt: 1, proxyMode: true })).toBe("ok");
+    expect(
+      connectionHealthState({
+        health: { ...health, ok: false },
+        lastTestedAt: 1,
+        proxyMode: false,
+      }),
+    ).toBe("failed");
+  });
+
+  it("shows capability results, the CORS rule for KOVA_BASE_URL and applies it to the chosen buckets", async () => {
+    const applySpy = vi
+      .spyOn(connectionsApi, "applyCors")
+      .mockResolvedValue({ ok: true, rules: [] });
+
+    const onUseProxy = vi.fn();
+
+    renderWithClient(
+      <ConnectionTestChecks
+        probe={corsMissingProbe}
+        connectionId="conn_1"
+        proxyMode={false}
+        defaultBuckets={["kova", "abraham"]}
+        onUseProxy={onUseProxy}
+      />,
+    );
+
+    expect(screen.getByText("not configured on kova")).toBeInTheDocument();
+    expect(screen.getByText("denied (key is limited to buckets)")).toBeInTheDocument();
+    expect(screen.getByText(/"https:\/\/kova\.example\.com"/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use server proxy instead" }));
+    expect(onUseProxy).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply to kova, abraham" }));
+
+    await waitFor(() => expect(applySpy).toHaveBeenCalledTimes(2));
+    expect(applySpy).toHaveBeenNthCalledWith(1, "conn_1", "kova");
+    expect(applySpy).toHaveBeenNthCalledWith(2, "conn_1", "abraham");
+  });
+
+  it("asks to save a draft connection before applying CORS", () => {
+    renderWithClient(
+      <ConnectionTestChecks
+        probe={corsMissingProbe}
+        connectionId={null}
+        proxyMode={false}
+        defaultBuckets={[]}
+        onUseProxy={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Apply to kova" })).toBeDisabled();
   });
 });

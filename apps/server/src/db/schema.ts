@@ -114,6 +114,7 @@ export const connections = sqliteTable("connections", {
   allowedBuckets: text("allowed_buckets"), // JSON string[] | null
   capabilitiesJson: text("capabilities_json"), // JSON ConnectionCapabilities | null
   lastTestedAt: integer("last_tested_at"),
+  lastTestJson: text("last_test_json"), // JSON ConnectionHealth | null
   accessKeyEnc: text("access_key_enc").notNull(),
   secretKeyEnc: text("secret_key_enc").notNull(),
   createdBy: text("created_by").references(() => user.id, {

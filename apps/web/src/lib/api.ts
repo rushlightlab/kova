@@ -37,6 +37,7 @@ export interface ConnectionDto {
   allowedBuckets: string[] | null;
   capabilities: ConnectionCapabilities | null;
   lastTestedAt: number | null;
+  health?: ConnectionHealthDto | null;
   accessKeyPreview: string;
   createdAt: number;
   updatedAt: number;
@@ -183,6 +184,22 @@ export interface SearchHitDto {
   lastModified: number;
 }
 
+export interface ConnectionHealthDto {
+  ok: boolean;
+  corsConfigured: boolean | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  latencyMs: number;
+}
+
+export interface CorsRuleDto {
+  AllowedHeaders?: string[];
+  AllowedMethods?: string[];
+  AllowedOrigins?: string[];
+  ExposeHeaders?: string[];
+  MaxAgeSeconds?: number;
+}
+
 export interface ProbeResultDto {
   ok: boolean;
   latencyMs: number;
@@ -190,6 +207,9 @@ export interface ProbeResultDto {
   discoveredBuckets: string[];
   corsConfigured: boolean | null;
   error?: { code: string; message: string; hint?: string };
+  /** Origin (KOVA_BASE_URL) the recommended CORS rule allows. */
+  corsOrigin?: string;
+  recommendedCors?: CorsRuleDto[];
 }
 
 interface ApiErrorPayload {
@@ -429,6 +449,11 @@ export const connectionsApi = {
 
     return apiFetch<ProbeResultDto>(`/api/connections/${id}/test`, reqInit);
   },
+  applyCors: (connectionId: string, bucket: string) =>
+    apiFetch<{ ok: boolean; rules: CorsRuleDto[] }>(
+      `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/cors`,
+      { method: "PUT", body: JSON.stringify({}) },
+    ),
   testDraft: (body: {
     name?: string;
     provider: ProviderKind;

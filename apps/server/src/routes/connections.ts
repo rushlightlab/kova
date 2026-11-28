@@ -22,11 +22,42 @@ import {
   parseTableQuery,
 } from "../http/table-query";
 import { validateEndpointUrl } from "../security/ssrf";
+import { buildRecommendedCorsRules } from "../storage/buckets";
 import type { S3ClientPool } from "../storage/client-pool";
 import { validateConnectionIcon } from "../storage/icons";
-import { probeConnectionCapabilities } from "../storage/probe";
+import { probeConnectionCapabilities, type ProbeResult } from "../storage/probe";
 
 const updateConnectionSchema = createConnectionSchema.partial();
+
+/** Outcome of the last connection test, shown as the Health column. */
+export interface ConnectionHealth {
+  ok: boolean;
+  corsConfigured: boolean | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  latencyMs: number;
+}
+
+function toConnectionHealth(probe: ProbeResult): ConnectionHealth {
+  return {
+    ok: probe.ok,
+    corsConfigured: probe.corsConfigured,
+    errorCode: probe.error?.code ?? null,
+    errorMessage: probe.error?.message ?? null,
+    latencyMs: probe.latencyMs,
+  };
+}
+
+function parseConnectionHealth(raw: string | null): ConnectionHealth | null {
+  if (!raw) return null;
+
+  try {
+    // SAFETY: last_test_json is only written from toConnectionHealth().
+    return JSON.parse(raw) as ConnectionHealth;
+  } catch {
+    return null;
+  }
+}
 
 function serializeConnection(row: typeof connections.$inferSelect, crypto: SecretCrypto) {
   let accessKeyPreview = "••••";
@@ -62,6 +93,7 @@ function serializeConnection(row: typeof connections.$inferSelect, crypto: Secre
     allowedBuckets,
     capabilities,
     lastTestedAt: row.lastTestedAt,
+    health: parseConnectionHealth(row.lastTestJson),
     accessKeyPreview,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -509,6 +541,7 @@ export function createConnectionsRoutes(deps: {
         .set({
           capabilitiesJson: JSON.stringify(probe.capabilities),
           lastTestedAt: testedAt,
+          lastTestJson: JSON.stringify(toConnectionHealth(probe)),
           updatedAt: testedAt,
         })
         .where(eq(connections.id, id));
@@ -535,7 +568,12 @@ export function createConnectionsRoutes(deps: {
         });
       }
 
-      return c.json({ ...probe, lastTestedAt: testedAt });
+      return c.json({
+        ...probe,
+        lastTestedAt: testedAt,
+        corsOrigin: env.KOVA_BASE_URL,
+        recommendedCors: buildRecommendedCorsRules(env.KOVA_BASE_URL),
+      });
     } finally {
       if (body) client.destroy();
     }
@@ -584,7 +622,11 @@ export function createConnectionsRoutes(deps: {
         allowedBuckets: data.allowedBuckets ?? null,
       });
 
-      return c.json(probe);
+      return c.json({
+        ...probe,
+        corsOrigin: env.KOVA_BASE_URL,
+        recommendedCors: buildRecommendedCorsRules(env.KOVA_BASE_URL),
+      });
     } finally {
       client.destroy();
     }
