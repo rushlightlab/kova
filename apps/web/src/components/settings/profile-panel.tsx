@@ -11,6 +11,7 @@ import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
+import { formatIpAddress } from "@/lib/ip-address";
 import { registerPasskey } from "@/lib/passkey";
 import { cn } from "@/lib/utils";
 
@@ -281,8 +282,8 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                     <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 font-mono text-xs">
-                        <span className="truncate">{s.ipAddress || "This device"}</span>
-                        {s.isCurrent && <Badge variant="emerald">Current</Badge>}
+                        <span className="truncate">{formatIpAddress(s.ipAddress)}</span>
+                        {s.isCurrent && <Badge variant="emerald">This device</Badge>}
                       </div>
                       <div className="truncate font-mono text-[10px] text-muted-foreground">
                         {s.userAgent || "Unknown browser"}
@@ -325,7 +326,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
           <>
             Sign out the session from{" "}
             <span className="font-mono text-foreground">
-              {revokeSessionTarget?.ipAddress || "This device"}
+              {formatIpAddress(revokeSessionTarget?.ipAddress)}
             </span>
             ? That device will need to sign in again.
           </>

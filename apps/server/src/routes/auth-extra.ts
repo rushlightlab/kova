@@ -14,6 +14,7 @@ import { isOidcEnabled, type KovaEnv } from "../env";
 import { getUserCount } from "../auth/bootstrap";
 import type { KovaAuth } from "../auth/index";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { withClientIpHeader } from "../security/ip";
 import { MAX_PROXY_PART_BYTES } from "./multipart";
 
 const SETUP_SENTINEL_KEY = "instance.initialized";
@@ -113,6 +114,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
       try {
         signUpResponse = await auth.api.signUpEmail({
+          headers: withClientIpHeader(c.req.raw.headers, c.get("clientIp")),
           body: {
             name: parsed.data.name,
             email: parsed.data.email,
@@ -223,7 +225,8 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
     try {
       await auth.api.changePassword({
-        headers: c.req.raw.headers,
+        // The replacement session (revokeOtherSessions) records the resolved client IP
+        headers: withClientIpHeader(c.req.raw.headers, c.get("clientIp")),
         body: {
           currentPassword: parsed.data.currentPassword,
           newPassword: parsed.data.newPassword,

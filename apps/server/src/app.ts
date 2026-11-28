@@ -48,7 +48,7 @@ import { createUsersRoutes } from "./routes/users";
 import { createVersionsRoutes } from "./routes/versions";
 import { createZipLinkRoutes } from "./routes/zip-links";
 import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
-import { createClientIpResolver } from "./security/ip";
+import { createClientIpResolver, withClientIpHeader } from "./security/ip";
 import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
 import { createRateLimiter } from "./security/rate-limit";
 import { createEndpointGuard } from "./security/ssrf";
@@ -368,13 +368,7 @@ export function createApp(options: CreateAppOptions) {
     }
 
     // Overwrite trusted internal IP header so Better Auth always sees Kova's resolved client IP
-    const headers = new Headers(c.req.raw.headers);
-    headers.delete("x-kova-client-ip");
-    const clientIp = c.get("clientIp");
-
-    if (clientIp && clientIp !== "unknown") {
-      headers.set("x-kova-client-ip", clientIp);
-    }
+    const headers = withClientIpHeader(c.req.raw.headers, c.get("clientIp"));
 
     const isPasswordSignIn =
       c.req.method === "POST" && normalizedPath === "/api/auth/sign-in/email";
