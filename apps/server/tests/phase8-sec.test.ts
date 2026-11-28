@@ -8,7 +8,9 @@ import { StorageCache } from "../src/cache/storage-cache";
 import { createSecretCrypto } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
-import { shareLinks } from "../src/db/schema";
+import { shareLinks, user as userTable } from "../src/db/schema";
+import { loadScopeEvaluator } from "../src/auth/rbac-check";
+import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, makeS3Error, readJson, type MockS3Record } from "./test-helpers";
@@ -607,5 +609,93 @@ describe("Phase 8 SEC: public folder ZIP and pagination", () => {
 
     expect(second.objects.map((o) => o.name)).toEqual(["file-500.txt"]);
     expect(second.nextContinuationToken).toBeNull();
+  });
+});
+
+describe("Phase 8 SEC: batched RBAC and scoped search", () => {
+  it("loads a member's rules once and matches them in memory", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    await createMember(h, adminCookie, "scoped@example.com", [
+      { connectionId, bucket: "assets", prefix: "team/", permissions: ["objects:read"] },
+    ]);
+
+    const [member] = await h.dbHandle.db
+      .select()
+      .from(userTable)
+      .where(eq(userTable.email, "scoped@example.com"));
+
+    const scope = await loadScopeEvaluator(h.dbHandle.db, member!, connectionId);
+    const target = { connectionId, bucket: "assets", permission: "objects:read" as const };
+
+    expect(scope.rules).toHaveLength(1);
+    expect(scope.can({ ...target, key: "team/a.txt" })).toBe(true);
+    expect(scope.can({ ...target, key: "teammate/a.txt" })).toBe(false);
+    expect(scope.can({ ...target, key: "team/a.txt", permission: "objects:delete" })).toBe(false);
+
+    const adminScope = await loadScopeEvaluator(h.dbHandle.db, { id: "x", role: "admin" });
+    expect(adminScope.rules).toBeNull();
+  });
+
+  it("returns in-scope hits even when out-of-scope matches dominate the index", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const memberCookie = await createMember(h, adminCookie, "searcher@example.com", [
+      { connectionId, bucket: "assets", prefix: "team/", permissions: ["objects:read"] },
+    ]);
+
+    for (let i = 0; i < 300; i++) {
+      await upsertObjectIndexEntry(h.dbHandle.db, {
+        connectionId,
+        bucket: "assets",
+        key: `other/report-${i}.txt`,
+        size: 1,
+      });
+    }
+
+    for (const key of ["team/report-a.txt", "team/report-b.txt"]) {
+      await upsertObjectIndexEntry(h.dbHandle.db, { connectionId, bucket: "assets", key, size: 1 });
+    }
+
+    const res = await h.app.request("/api/search?q=report&limit=5", {
+      headers: { cookie: memberCookie },
+    });
+
+    const { hits } = await readJson<{ hits: Array<{ key: string }> }>(res);
+
+    expect(hits.map((hit) => hit.key).sort()).toEqual(["team/report-a.txt", "team/report-b.txt"]);
+  });
+
+  it("denies bulk delete outside the member's delete scope", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    const obj = { body: new Uint8Array([1]), contentType: "text/plain", etag: '"x"' };
+    h.store.set("team/a.txt", obj);
+    h.store.set("team/b.txt", obj);
+
+    const memberCookie = await createMember(h, adminCookie, "deleter@example.com", [
+      {
+        connectionId,
+        bucket: "assets",
+        prefix: "team/",
+        permissions: ["objects:read", "objects:delete"],
+      },
+    ]);
+
+    const denied = await h.app.request(
+      "/api/objects/delete",
+      jsonRequest(memberCookie, "POST", { connectionId, bucket: "assets", keys: ["other/x.txt"] }),
+    );
+
+    expect(denied.status).toBe(403);
+
+    const ok = await h.app.request(
+      "/api/objects/delete",
+      jsonRequest(memberCookie, "POST", { connectionId, bucket: "assets", prefixes: ["team/"] }),
+    );
+
+    expect((await readJson<{ deleted: number }>(ok)).deleted).toBe(2);
   });
 });

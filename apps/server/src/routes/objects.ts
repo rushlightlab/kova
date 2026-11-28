@@ -15,7 +15,7 @@ import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
-import { hasScopePermission } from "../auth/rbac-check";
+import { hasScopePermission, loadScopeEvaluator } from "../auth/rbac-check";
 import type { CachedObjectPage, PrefixStat, StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connections, objectIndex } from "../db/schema";
@@ -708,13 +708,10 @@ export function createObjectsRoutes(deps: {
       return c.json({ deleted: 0, failed: 0, errors: [] });
     }
 
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+
     for (const k of allChecks) {
-      const allowed = await hasScopePermission(db, currentUser, {
-        connectionId,
-        bucket,
-        key: k,
-        permission: "objects:delete",
-      });
+      const allowed = scope.can({ connectionId, bucket, key: k, permission: "objects:delete" });
 
       if (!allowed) {
         return c.json({ error: `Delete permission denied for ${k}`, code: "FORBIDDEN" }, 403);
@@ -756,7 +753,7 @@ export function createObjectsRoutes(deps: {
 
     // Defense-in-depth: re-verify objects:delete on every expanded key before DeleteObjects
     for (const targetKey of targetList) {
-      const allowed = await hasScopePermission(db, currentUser, {
+      const allowed = scope.can({
         connectionId,
         bucket,
         key: targetKey,
@@ -842,18 +839,14 @@ export function createObjectsRoutes(deps: {
 
     const { connectionId, bucket, keys, filename } = parsed.data;
     const uniqueKeys = [...new Set(keys)];
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
 
     for (const key of uniqueKeys) {
       if (!isSafeObjectKey(key)) {
         return c.json({ error: `Invalid key: ${key}`, code: "INVALID_KEY" }, 400);
       }
 
-      const allowed = await hasScopePermission(db, currentUser, {
-        connectionId,
-        bucket,
-        key,
-        permission: "objects:read",
-      });
+      const allowed = scope.can({ connectionId, bucket, key, permission: "objects:read" });
 
       if (!allowed) {
         return c.json({ error: `Access denied for ${key}`, code: "FORBIDDEN" }, 403);
