@@ -38,6 +38,8 @@ import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
 
 export { sanitizeZipEntryName } from "../storage/zip-stream";
 
+const MAX_MEMBER_PRESIGN_SECONDS = 24 * 60 * 60;
+
 const presignGetSchema = z.object({
   connectionId: z.string().min(1),
   bucket: z.string().min(1),
@@ -342,7 +344,13 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, key, download, expiresIn } = parsed.data;
+    const { connectionId, bucket, key, download } = parsed.data;
+
+    // Member links stop being useful soon after access is revoked: cap them at 24h
+    const expiresIn =
+      currentUser.role === "admin"
+        ? parsed.data.expiresIn
+        : Math.min(parsed.data.expiresIn, MAX_MEMBER_PRESIGN_SECONDS);
 
     if (!isSafeObjectKey(key)) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);

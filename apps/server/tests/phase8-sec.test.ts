@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
@@ -8,7 +8,14 @@ import { StorageCache } from "../src/cache/storage-cache";
 import { createSecretCrypto } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
-import { activityLogs, objectIndex, shareLinks, user as userTable } from "../src/db/schema";
+import {
+  activityLogs,
+  connectionPermissions,
+  objectIndex,
+  shareLinks,
+  user as userTable,
+} from "../src/db/schema";
+import { moreThanOneAdminSql } from "../src/auth/last-admin";
 import { loadScopeEvaluator } from "../src/auth/rbac-check";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
@@ -949,5 +956,110 @@ describe("Phase 8 SEC: conditional edits and partial bulk deletes", () => {
 
     expect(audit?.status).toBe("failed");
     expect(JSON.parse(audit!.metadata)).toMatchObject({ deleted_count: 0, failed_count: 2 });
+  });
+});
+
+describe("Phase 8 SEC: presign caps, scope transactions and last-admin safety", () => {
+  it("caps member presigned GET links at 24 hours but not admin links", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const memberCookie = await createMember(h, adminCookie, "viewer@example.com", [
+      { connectionId, bucket: "assets", permissions: ["objects:read"] },
+    ]);
+
+    const presign = async (cookie: string) =>
+      readJson<{ url: string; expiresIn: number }>(
+        await h.app.request(
+          "/api/objects/presign-get",
+          jsonRequest(cookie, "POST", {
+            connectionId,
+            bucket: "assets",
+            key: "a.txt",
+            expiresIn: 604800,
+          }),
+        ),
+      );
+
+    const member = await presign(memberCookie);
+    expect(member.expiresIn).toBe(86400);
+    expect(new URL(member.url).searchParams.get("X-Amz-Expires")).toBe("86400");
+    expect((await presign(adminCookie)).expiresIn).toBe(604800);
+  });
+
+  it("keeps the previous scope rules when replacing them fails midway", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    await createMember(h, adminCookie, "scoped2@example.com", [
+      { connectionId, bucket: "assets", permissions: ["objects:read"] },
+    ]);
+
+    const [member] = await h.dbHandle.db
+      .select()
+      .from(userTable)
+      .where(eq(userTable.email, "scoped2@example.com"));
+
+    // The second rule references a missing connection, so its insert violates the foreign key
+    const res = await h.app.request(
+      `/api/users/${member!.id}`,
+      jsonRequest(adminCookie, "PATCH", {
+        scopes: [
+          { connectionId, bucket: "other", permissions: ["objects:read"] },
+          { connectionId: "missing-connection", permissions: ["objects:read"] },
+        ],
+      }),
+    );
+
+    expect(res.status).toBeGreaterThanOrEqual(400);
+
+    const rules = await h.dbHandle.db
+      .select()
+      .from(connectionPermissions)
+      .where(eq(connectionPermissions.userId, member!.id));
+
+    expect(rules.map((r) => r.bucket)).toEqual(["assets"]);
+  });
+
+  it("never lets concurrent demotions remove the last admin", async () => {
+    const h = await bootHarness();
+    const { adminCookie } = await setupAdmin(h);
+
+    await h.app.request(
+      "/api/users",
+      jsonRequest(adminCookie, "POST", {
+        name: "Second",
+        email: "second@example.com",
+        role: "admin",
+        password: "SecondAdmin#2026!",
+        mustChangePassword: false,
+      }),
+    );
+
+    const admins = await h.dbHandle.db.select().from(userTable).where(eq(userTable.role, "admin"));
+    expect(admins).toHaveLength(2);
+
+    const results = await Promise.all(
+      admins.map((a) =>
+        h.app.request(`/api/users/${a.id}`, jsonRequest(adminCookie, "PATCH", { role: "member" })),
+      ),
+    );
+
+    const remaining = await h.dbHandle.db
+      .select()
+      .from(userTable)
+      .where(eq(userTable.role, "admin"));
+
+    expect(remaining).toHaveLength(1);
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+
+    // The guard lives in the UPDATE itself: with one Admin left it matches no rows
+    const guarded = await h.dbHandle.db
+      .update(userTable)
+      .set({ role: "member" })
+      .where(and(eq(userTable.id, remaining[0]!.id), moreThanOneAdminSql()))
+      .returning();
+
+    expect(guarded).toHaveLength(0);
   });
 });

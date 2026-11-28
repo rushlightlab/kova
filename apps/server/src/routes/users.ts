@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne, or } from "drizzle-orm";
 import { Hono } from "hono";
 import { ulid } from "ulidx";
 import { z } from "zod";
@@ -12,9 +12,13 @@ import {
 } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import type { KovaAuth } from "../auth/index";
-import { assertNotLastAdmin, LastAdminConflictError } from "../auth/last-admin";
+import {
+  assertNotLastAdmin,
+  LastAdminConflictError,
+  moreThanOneAdminSql,
+} from "../auth/last-admin";
 import { requireAdmin, type AppVariables } from "../auth/middleware";
-import type { KovaDb } from "../db/client";
+import type { DatabaseHandle, DatabaseTransactionHandlers, KovaDb } from "../db/client";
 import {
   compareNullableNumbers,
   compareNullableStrings,
@@ -43,8 +47,12 @@ const resetPasswordSchema = z.object({
   revokeSessions: z.boolean().default(true),
 });
 
-export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
+export function createUsersRoutes(db: KovaDb, auth: KovaAuth, dbHandle: DatabaseHandle) {
   const app = new Hono<{ Variables: AppVariables }>();
+
+  // Atomic multi-statement writes (sync bun:sqlite or async libSQL transaction)
+  const runUserTransaction = (handlers: DatabaseTransactionHandlers) =>
+    dbHandle.runInTransaction(handlers);
 
   // List all users with their per-scope access rules (Admin only)
   app.get("/", requireAdmin(), async (c) => {
@@ -286,27 +294,59 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
 
     if (data.role !== undefined) updates.role = data.role;
 
-    await db.update(userTable).set(updates).where(eq(userTable.id, targetId));
+    // Demotion is guarded in the UPDATE itself so two concurrent demotions cannot both succeed
+    const isDemotion =
+      data.role !== undefined && data.role !== "admin" && existing.role === "admin";
 
-    if (data.scopes !== undefined) {
-      await db.delete(connectionPermissions).where(eq(connectionPermissions.userId, targetId));
+    const userWhere = isDemotion
+      ? and(eq(userTable.id, targetId), moreThanOneAdminSql())
+      : eq(userTable.id, targetId);
 
-      const now = Date.now();
+    const now = Date.now();
 
-      if (data.scopes.length > 0) {
-        await db.insert(connectionPermissions).values(
-          data.scopes.map((s) => ({
-            id: ulid(),
-            connectionId: s.connectionId,
-            userId: targetId,
-            bucket: s.bucket ?? null,
-            prefix: s.prefix ?? null,
-            permissions: JSON.stringify(s.permissions),
-            createdAt: now,
-            updatedAt: now,
-          })),
-        );
-      }
+    const scopeRows = (data.scopes ?? []).map((s) => ({
+      id: ulid(),
+      connectionId: s.connectionId,
+      userId: targetId,
+      bucket: s.bucket ?? null,
+      prefix: s.prefix ?? null,
+      permissions: JSON.stringify(s.permissions),
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    const replaceScopes = data.scopes !== undefined;
+    let applied = false;
+
+    // User update + scope replacement commit together: a failure can never leave the user
+    // with their old rules deleted and the new ones missing
+    await runUserTransaction({
+      bunSqlite: (tx) => {
+        applied = tx.update(userTable).set(updates).where(userWhere).returning().all().length > 0;
+
+        if (!applied || !replaceScopes) return;
+
+        tx.delete(connectionPermissions).where(eq(connectionPermissions.userId, targetId)).run();
+
+        if (scopeRows.length > 0) tx.insert(connectionPermissions).values(scopeRows).run();
+      },
+      libsql: async (tx) => {
+        applied = (await tx.update(userTable).set(updates).where(userWhere).returning()).length > 0;
+
+        if (!applied || !replaceScopes) return;
+
+        await tx.delete(connectionPermissions).where(eq(connectionPermissions.userId, targetId));
+
+        if (scopeRows.length > 0) await tx.insert(connectionPermissions).values(scopeRows);
+      },
+    });
+
+    if (!applied) {
+      const conflict = new LastAdminConflictError();
+
+      return isDemotion
+        ? c.json({ error: conflict.message, code: conflict.code }, 409)
+        : c.json({ error: "User not found", code: "NOT_FOUND" }, 404);
     }
 
     await recordActivity(db, {
@@ -432,17 +472,49 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth) {
     }
 
     // Kept links are handed to the deleting Admin so they keep an accountable, re-checkable
-    // owner; links whose owner is gone (created_by NULL) are treated as revoked.
-    if (revokeShares) {
-      await db.delete(shareLinks).where(eq(shareLinks.createdBy, targetId));
-    } else {
-      await db
-        .update(shareLinks)
-        .set({ createdBy: actor.id })
-        .where(eq(shareLinks.createdBy, targetId));
-    }
+    // owner; links whose owner is gone (created_by NULL) are treated as revoked. The guarded
+    // DELETE re-checks the Admin count atomically and rolls the share changes back on conflict.
+    const lastAdminSafe = or(ne(userTable.role, "admin"), moreThanOneAdminSql());
+    const deleteWhere = and(eq(userTable.id, targetId), lastAdminSafe);
 
-    await db.delete(userTable).where(eq(userTable.id, targetId));
+    try {
+      await runUserTransaction({
+        bunSqlite: (tx) => {
+          if (revokeShares) {
+            tx.delete(shareLinks).where(eq(shareLinks.createdBy, targetId)).run();
+          } else {
+            tx.update(shareLinks)
+              .set({ createdBy: actor.id })
+              .where(eq(shareLinks.createdBy, targetId))
+              .run();
+          }
+
+          if (tx.delete(userTable).where(deleteWhere).returning().all().length === 0) {
+            throw new LastAdminConflictError();
+          }
+        },
+        libsql: async (tx) => {
+          if (revokeShares) {
+            await tx.delete(shareLinks).where(eq(shareLinks.createdBy, targetId));
+          } else {
+            await tx
+              .update(shareLinks)
+              .set({ createdBy: actor.id })
+              .where(eq(shareLinks.createdBy, targetId));
+          }
+
+          if ((await tx.delete(userTable).where(deleteWhere).returning()).length === 0) {
+            throw new LastAdminConflictError();
+          }
+        },
+      });
+    } catch (err) {
+      if (err instanceof LastAdminConflictError) {
+        return c.json({ error: err.message, code: err.code }, 409);
+      }
+
+      throw err;
+    }
 
     await recordActivity(db, {
       category: "user",
