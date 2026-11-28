@@ -217,4 +217,22 @@ describe("Share link dialog upload limits and QR code", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/file extensions/);
     expect(createSpy).not.toHaveBeenCalled();
   });
+
+  it("associates its field labels and exposes the expiry presets as a pressed-state group", () => {
+    render(
+      <ShareLinkDialog
+        open
+        onOpenChange={() => {}}
+        target={{ connectionId: "c", bucket: "b", prefix: "in/", targetKind: "folder" }}
+        onChanged={() => {}}
+      />,
+    );
+
+    expect(screen.getByLabelText("Access mode")).toHaveAttribute("role", "combobox");
+
+    const expires = screen.getByRole("group", { name: "Expires" });
+    const pressed = expires.querySelectorAll('button[aria-pressed="true"]');
+
+    expect(pressed).toHaveLength(1);
+  });
 });

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Circle, KeyRound, Laptop, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
@@ -14,6 +15,8 @@ import { registerPasskey } from "@/lib/passkey";
 import { cn } from "@/lib/utils";
 
 export function ProfilePanel({ user }: { user: AuthUserDto }) {
+  const fieldId = useId();
+
   const queryClient = useQueryClient();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -184,10 +187,9 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
           <div className="font-display text-sm font-bold">Change password</div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Current password
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-current-password`}>Current password</FieldLabel>
               <Input
+                id={`${fieldId}-current-password`}
                 type="password"
                 mono
                 required
@@ -196,10 +198,9 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
               />
             </div>
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                New password
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-new-password`}>New password</FieldLabel>
               <Input
+                id={`${fieldId}-new-password`}
                 type="password"
                 mono
                 required
