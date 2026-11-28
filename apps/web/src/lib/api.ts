@@ -292,7 +292,7 @@ export const authApi = {
       oidc: { enabled: boolean; name: string; providerId: string };
       passkey: { enabled: boolean };
     }>("/api/auth/providers"),
-  me: () => apiFetch<{ user: AuthUserDto }>("/api/auth/me"),
+  me: () => apiFetch<{ user: AuthUserDto; limits?: ClientLimitsDto }>("/api/auth/me"),
   setup: (body: { name: string; email: string; password: string }) =>
     apiFetch<{ user: AuthUserDto }>("/api/auth/setup", {
       method: "POST",
@@ -916,3 +916,9 @@ export const permissionsApi = {
     return apiFetch<EffectivePermissionsDto>(`/api/permissions?${qs.toString()}`);
   },
 };
+
+/** Optional server-provided client limits (read defensively; older servers omit them). */
+export interface ClientLimitsDto {
+  /** From KOVA_MAX_UPLOAD_CONCURRENCY: files uploading at once / parts per multipart upload. */
+  maxUploadConcurrency?: number;
+}

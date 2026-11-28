@@ -79,6 +79,7 @@ import {
   sharesQueryOptions,
 } from "@/lib/queries";
 import { readStorageItem, writeStorageItem } from "@/lib/storage";
+import { normalizeUploadConcurrency } from "@/lib/uploader";
 
 const LAST_CONN_STORAGE_KEY = "kova:last-connection";
 const LAST_BUCKET_STORAGE_KEY = "kova:last-bucket";
@@ -228,7 +229,13 @@ export function BrowserPage() {
     if (activeBucket) writeStorageItem(LAST_BUCKET_STORAGE_KEY, activeBucket);
   }, [activeBucket]);
 
-  const uploadsState = useUploads({ connection: activeConnection, bucket: activeBucket, prefix });
+  const uploadsState = useUploads({
+    connection: activeConnection,
+    bucket: activeBucket,
+    prefix,
+    concurrency: normalizeUploadConcurrency(meQuery.data?.limits?.maxUploadConcurrency),
+  });
+
   const { startUploads } = uploadsState;
 
   const navigateToPrefix = useCallback(
@@ -892,6 +899,8 @@ export function BrowserPage() {
                 isPaused={uploadsState.isPaused}
                 onTogglePause={uploadsState.togglePause}
                 onCancel={uploadsState.cancel}
+                onRetry={uploadsState.retry}
+                onResolveConflict={uploadsState.resolveConflict}
                 onClearFinished={uploadsState.clearFinished}
               />
             </>
