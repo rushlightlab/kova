@@ -48,6 +48,7 @@ import { PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
 import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
+import { isSignedOutError, SessionErrorScreen } from "@/components/session-error";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -76,6 +77,7 @@ import {
   type SortDirection,
 } from "@/lib/browser-rows";
 import { collectDroppedFiles } from "@/lib/drop-files";
+import { downloadZip } from "@/lib/zip-download";
 import { isFileDrag, moveDestination } from "@/lib/move-drag";
 import { createPasteNamer, shouldIgnoreGlobalKeys } from "@/lib/keyboard";
 import {
@@ -263,11 +265,17 @@ export function BrowserPage() {
     }
   }, [meUserId, activeConnection, activeBucket, inspectedKey]);
 
+  // Uploads, deletes, moves and renames change what the search index holds.
+  const refreshIndexStatus = (connectionId: string, bucket: string) => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.indexStatus(connectionId, bucket) });
+  };
+
   const uploadsState = useUploads({
     connection: activeConnection,
     bucket: activeBucket,
     prefix,
     concurrency: normalizeUploadConcurrency(meQuery.data?.uploads?.maxConcurrency),
+    onSettled: (connectionId, bucket) => refreshIndexStatus(connectionId, bucket),
     proxyPartMaxBytes: meQuery.data?.uploads?.proxyPartMaxBytes ?? null,
   });
 
@@ -476,6 +484,10 @@ export function BrowserPage() {
     );
   }
 
+  if (meQuery.isError && !isSignedOutError(meQuery.error)) {
+    return <SessionErrorScreen error={meQuery.error} onRetry={() => void meQuery.refetch()} />;
+  }
+
   if (meQuery.isError || !meQuery.data?.user) {
     return <Navigate to="/login" replace />;
   }
@@ -503,18 +515,24 @@ export function BrowserPage() {
         b.connectionId === activeConnection.id && b.bucket === activeBucket && b.prefix === prefix,
     );
 
-    if (existing) {
-      await bookmarksApi.remove(existing.id);
-      toast.success("Unpinned folder");
-    } else {
-      const label = prefix.replace(/\/$/, "").split("/").pop() || activeBucket;
-      await bookmarksApi.create({
-        connectionId: activeConnection.id,
-        bucket: activeBucket,
-        prefix,
-        label,
-      });
-      toast.success(`Pinned ${label}`);
+    try {
+      if (existing) {
+        await bookmarksApi.remove(existing.id);
+        toast.success("Unpinned folder");
+      } else {
+        const label = prefix.replace(/\/$/, "").split("/").pop() || activeBucket;
+        await bookmarksApi.create({
+          connectionId: activeConnection.id,
+          bucket: activeBucket,
+          prefix,
+          label,
+        });
+        toast.success(`Pinned ${label}`);
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError ? err.message : existing ? "Failed to unpin" : "Failed to pin",
+      );
     }
 
     await queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks });
@@ -584,6 +602,8 @@ export function BrowserPage() {
 
   const handleAfterDelete = async (deletedKeys: string[], deletedPrefixes: string[]) => {
     if (!activeConnection || !activeBucket) return;
+
+    refreshIndexStatus(activeConnection.id, activeBucket);
 
     const deletedKeySet = new Set(deletedKeys);
     const deletedPrefixSet = new Set(deletedPrefixes);
@@ -678,27 +698,12 @@ export function BrowserPage() {
     }
 
     try {
-      const res = await fetch("/api/objects/zip", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          connectionId: activeConnection.id,
-          bucket: activeBucket,
-          keys: fileKeys,
-          filename: `${activeBucket}-selection.zip`,
-        }),
+      await downloadZip({
+        connectionId: activeConnection.id,
+        bucket: activeBucket,
+        keys: fileKeys,
+        filename: `${activeBucket}-selection.zip`,
       });
-
-      if (!res.ok) throw new Error("ZIP download failed");
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${activeBucket}-selection.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "ZIP download failed");
     }
@@ -760,9 +765,18 @@ export function BrowserPage() {
       .finally(() => setRefreshingBuckets(false));
   };
 
-  const handleDeleteBookmark = async (id: string) => {
-    await bookmarksApi.remove(id);
-    await queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks });
+  const handleDeleteBookmark = async (id: string): Promise<boolean> => {
+    try {
+      await bookmarksApi.remove(id);
+
+      return true;
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to unpin folder");
+
+      return false;
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks });
+    }
   };
 
   const handleJumpBookmark = (bm: BookmarkDto) => {
@@ -876,6 +890,7 @@ export function BrowserPage() {
 
     selection.clear();
     setPendingMove(null);
+    refreshIndexStatus(activeConnection.id, activeBucket);
     await queryClient.invalidateQueries({
       queryKey: queryKeys.objectsInBucket(activeConnection.id, activeBucket),
     });
@@ -937,6 +952,7 @@ export function BrowserPage() {
           }}
           onRenamed={(newKey) => {
             setInspectedKey(newKey);
+            refreshIndexStatus(activeConnection.id, activeBucket);
             void queryClient.invalidateQueries({
               queryKey: queryKeys.objects(activeConnection.id, activeBucket, prefix),
             });
@@ -1307,8 +1323,7 @@ export function BrowserPage() {
         onJumpBookmark={handleJumpBookmark}
         onRenameBookmark={handleRenameBookmark}
         onDeleteBookmark={async (id) => {
-          await handleDeleteBookmark(id);
-          toast.success("Unpinned folder");
+          if (await handleDeleteBookmark(id)) toast.success("Unpinned folder");
         }}
       />
 

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams, useSearch } from "@tanstack/react-router";
 import { Activity, ChevronRight, HardDrive, Link2, Search, Shield, Users } from "lucide-react";
 import { KovaShell } from "@/components/kova-shell";
+import { isSignedOutError, SessionErrorScreen } from "@/components/session-error";
 import { Skeleton } from "@/components/ui/skeleton";
 import { authApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -86,6 +87,10 @@ export function SettingsPage() {
         Loading settings...
       </div>
     );
+  }
+
+  if (meQuery.isError && !isSignedOutError(meQuery.error)) {
+    return <SessionErrorScreen error={meQuery.error} onRetry={() => void meQuery.refetch()} />;
   }
 
   if (meQuery.isError || !meQuery.data?.user) {

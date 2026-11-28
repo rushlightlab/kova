@@ -252,4 +252,21 @@ describe("browser page", () => {
 
     await waitFor(() => expect(router.state.location.search).toMatchObject({ p: "docs/" }));
   });
+
+  it("shows a retry screen instead of signing out when the server can't be reached", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    renderBrowser();
+
+    expect(await screen.findByRole("button", { name: /retry/i })).toBeInTheDocument();
+    expect(screen.queryByText("login page")).toBeNull();
+  });
+
+  it("sends signed-out users (401) to the login page", async () => {
+    vi.stubGlobal("fetch", async () => json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401));
+    renderBrowser();
+
+    expect(await screen.findByText("login page")).toBeInTheDocument();
+  });
 });
