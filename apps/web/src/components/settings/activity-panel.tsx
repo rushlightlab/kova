@@ -38,6 +38,7 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "object.folder_create",
   "bucket.reindex",
   "share.create",
+  "share.update",
   "share.download",
   "share.upload",
   "share.revoke",

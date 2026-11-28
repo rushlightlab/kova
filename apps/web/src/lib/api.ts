@@ -809,9 +809,33 @@ export const sharesApi = {
     maxDownloads?: number | null;
   }) =>
     apiFetch<{
-      share: { id: string; token: string; url: string; targetKind?: "object" | "folder" };
+      share: {
+        id: string;
+        token: string;
+        url: string;
+        targetKind?: "object" | "folder";
+        mode: "download" | "upload" | "both";
+        passwordProtected: boolean;
+        expiresAt: number | null;
+        maxDownloads: number | null;
+      };
     }>("/api/shares", {
       method: "POST",
+      body: JSON.stringify(body),
+    }),
+  update: (
+    id: string,
+    body: {
+      mode?: "download" | "upload" | "both";
+      password?: string | null;
+      expiresInHours?: number | null;
+      maxDownloads?: number | null;
+    },
+  ) =>
+    apiFetch<{
+      share: ShareLinkDto;
+    }>(`/api/shares/${encodeURIComponent(id)}`, {
+      method: "PATCH",
       body: JSON.stringify(body),
     }),
   revoke: (id: string) => apiFetch<{ ok: boolean }>(`/api/shares/${id}`, { method: "DELETE" }),

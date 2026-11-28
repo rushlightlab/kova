@@ -41,6 +41,7 @@ import { FileTypeIcon } from "@/components/browser/file-icon";
 import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
+import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/kbd";
@@ -212,6 +213,7 @@ export function BrowserPage() {
   const [createBucketOpen, setCreateBucketOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [shareDialogPrefix, setShareDialogPrefix] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [uploads, setUploads] = useState<UploadTaskState[]>([]);
@@ -362,24 +364,38 @@ export function BrowserPage() {
     enabled: isAuthed,
   });
 
-  const sharedKeysInBucket = useMemo(() => {
-    const set = new Set<string>();
+  const [mountedAt] = useState(() => Date.now());
 
-    if (!activeConnection || !activeBucket) return set;
-    const now = Date.now();
+  const activeSharesInBucket = useMemo(() => {
+    if (!activeConnection || !activeBucket) return [];
 
-    for (const s of sharesQuery.data?.shares ?? []) {
-      if (
+    return (sharesQuery.data?.shares ?? []).filter(
+      (s) =>
         s.connectionId === activeConnection.id &&
         s.bucket === activeBucket &&
-        (!s.expiresAt || s.expiresAt > now)
-      ) {
-        set.add(s.prefix);
-      }
-    }
+        (!s.expiresAt || s.expiresAt > mountedAt) &&
+        (!s.maxDownloads || s.downloadCount < s.maxDownloads),
+    );
+  }, [sharesQuery.data, activeConnection, activeBucket, mountedAt]);
 
-    return set;
-  }, [sharesQuery.data, activeConnection, activeBucket]);
+  const sharedKeysInBucket = useMemo(
+    () => new Set(activeSharesInBucket.map((s) => s.prefix)),
+    [activeSharesInBucket],
+  );
+
+  const findActiveFolderShare = useCallback(
+    (folderPrefix: string) =>
+      activeSharesInBucket.find((s) => {
+        const isFolder = s.targetKind
+          ? s.targetKind === "folder"
+          : !s.prefix || s.prefix.endsWith("/");
+
+        return isFolder && s.prefix === folderPrefix;
+      }) ?? null,
+    [activeSharesInBucket],
+  );
+
+  const activeCurrentFolderShare = findActiveFolderShare(prefix);
 
   const indexStatusQuery = useQuery({
     queryKey: ["index-status", effectiveConnId, effectiveBucket],
@@ -1455,6 +1471,18 @@ export function BrowserPage() {
                     <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Folder</span>
                   </Button>
+                  <Button
+                    variant={activeCurrentFolderShare ? "signal" : "outline"}
+                    size="xs"
+                    className="h-7 px-2.5"
+                    disabled={!activeBucket}
+                    onClick={() => setShareDialogPrefix(prefix)}
+                  >
+                    <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {activeCurrentFolderShare ? "Shared" : "Share"}
+                    </span>
+                  </Button>
                   <HintTooltip
                     content={
                       refreshingObjects || objectsQuery.isFetching ? "Refreshing..." : "Refresh"
@@ -1763,7 +1791,7 @@ export function BrowserPage() {
                             {item.modifiedLabel ?? formatShortDate(item.lastModified)}
                           </div>
                           <div className="w-8 text-right">
-                            {item.kind === "file" && (
+                            {item.kind === "file" ? (
                               <HintTooltip content="Download">
                                 <button
                                   type="button"
@@ -1772,6 +1800,27 @@ export function BrowserPage() {
                                   className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                                 >
                                   <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                                </button>
+                              </HintTooltip>
+                            ) : (
+                              <HintTooltip
+                                content={
+                                  sharedKeysInBucket.has(item.key)
+                                    ? "Manage share & passcode"
+                                    : "Share folder"
+                                }
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setShareDialogPrefix(item.key)}
+                                  aria-label={
+                                    sharedKeysInBucket.has(item.key)
+                                      ? "Manage share"
+                                      : "Share folder"
+                                  }
+                                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                >
+                                  <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
                                 </button>
                               </HintTooltip>
                             )}
@@ -1805,6 +1854,7 @@ export function BrowserPage() {
                     onDownloadFile={(key) => {
                       void handleDownloadFile(key);
                     }}
+                    onShareFolder={(key) => setShareDialogPrefix(key)}
                   />
                 )}
               </div>
@@ -2024,6 +2074,32 @@ export function BrowserPage() {
             onTriggerUpload={() => fileInputRef.current?.click()}
           />
         </Suspense>
+      )}
+
+      {activeConnection && activeBucket && (
+        <ShareLinkDialog
+          open={shareDialogPrefix !== null}
+          onOpenChange={(open) => {
+            if (!open) setShareDialogPrefix(null);
+          }}
+          target={
+            shareDialogPrefix !== null
+              ? {
+                  connectionId: activeConnection.id,
+                  connectionName: activeConnection.name,
+                  bucket: activeBucket,
+                  prefix: shareDialogPrefix,
+                  targetKind: "folder",
+                }
+              : null
+          }
+          existingShare={
+            shareDialogPrefix !== null ? findActiveFolderShare(shareDialogPrefix) : null
+          }
+          onChanged={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["shares"] });
+          }}
+        />
       )}
     </KovaShell>
   );

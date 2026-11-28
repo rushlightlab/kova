@@ -236,6 +236,86 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
 
     expect(traversalRes.status).toBe(400);
 
+    // 4b. Manage / update share passcode, limits, and expiry via PATCH /api/shares/:id
+    const shortPassPatch = await app.request(`/api/shares/${share.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({ password: "abc" }),
+    });
+
+    expect(shortPassPatch.status).toBe(400);
+
+    const memberPatch = await app.request(`/api/shares/${share.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: memberCookie },
+      body: JSON.stringify({ maxDownloads: 10 }),
+    });
+
+    expect(memberPatch.status).toBe(403);
+
+    const rotatePatch = await app.request(`/api/shares/${share.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({
+        password: "rotated-pass-2026",
+        maxDownloads: 10,
+        expiresInHours: 48,
+      }),
+    });
+
+    expect(rotatePatch.status).toBe(200);
+
+    const rotatedJson = await readJson<{
+      share: {
+        passwordProtected: boolean;
+        maxDownloads: number | null;
+        expiresAt: number | null;
+      };
+    }>(rotatePatch);
+
+    expect(rotatedJson.share.passwordProtected).toBe(true);
+    expect(rotatedJson.share.maxDownloads).toBe(10);
+    expect(rotatedJson.share.expiresAt).not.toBeNull();
+
+    // Old unlock cookie is invalidated immediately after passcode rotation
+    const staleCookieRes = await app.request(`/api/public/shares/${share.token}`, {
+      headers: { cookie: shareCookie },
+    });
+
+    const staleCookieJson = await readJson<{ locked: boolean }>(staleCookieRes);
+    expect(staleCookieJson.locked).toBe(true);
+
+    const newUnlockRes = await app.request(`/api/public/shares/${share.token}/unlock`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "rotated-pass-2026" }),
+    });
+
+    expect(newUnlockRes.status).toBe(200);
+    const newShareCookie = newUnlockRes.headers.get("set-cookie")!;
+
+    const unlockedRotatedRes = await app.request(`/api/public/shares/${share.token}`, {
+      headers: { cookie: newShareCookie },
+    });
+
+    const unlockedRotatedJson = await readJson<{ locked: boolean }>(unlockedRotatedRes);
+    expect(unlockedRotatedJson.locked).toBe(false);
+
+    // Removing passcode via password: null makes the link publicly accessible again
+    const removePassPatch = await app.request(`/api/shares/${share.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({ password: null }),
+    });
+
+    expect(removePassPatch.status).toBe(200);
+    const removedJson = await readJson<{ share: { passwordProtected: boolean } }>(removePassPatch);
+    expect(removedJson.share.passwordProtected).toBe(false);
+
+    const publicAfterRemoval = await app.request(`/api/public/shares/${share.token}`);
+    const publicAfterJson = await readJson<{ locked: boolean }>(publicAfterRemoval);
+    expect(publicAfterJson.locked).toBe(false);
+
     // 5. Admin updates audit policy & exports CSV
     const policyRes = await app.request("/api/settings/activity", {
       method: "PATCH",
@@ -256,6 +336,7 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
     expect(csvRes.status).toBe(200);
     expect(csvRes.headers.get("content-type")).toContain("text/csv");
     const csvText = await csvRes.text();
+    expect(csvText).toContain("share.update");
     expect(csvText).toContain("settings.audit_policy");
   });
 });

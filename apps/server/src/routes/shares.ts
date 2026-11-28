@@ -39,13 +39,18 @@ import { normalizeS3Error } from "../storage/errors";
 const UNLOCK_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 12;
 const MAX_FAILED_UNLOCKS_PER_SHARE = 10;
 
+const passcodeSchema = z
+  .string()
+  .min(4, "Passcode must be at least 4 characters")
+  .max(128, "Passcode must be 128 characters or fewer");
+
 const createShareSchema = z.object({
   connectionId: z.string().min(1),
   bucket: z.string().min(1),
   prefix: z.string().default(""),
   targetKind: shareTargetKindSchema.optional(),
   mode: shareModeSchema.default("download"),
-  password: z.string().min(4).max(128).nullable().optional(),
+  password: passcodeSchema.nullable().optional(),
   expiresInHours: z
     .number()
     .int()
@@ -55,6 +60,38 @@ const createShareSchema = z.object({
     .optional(),
   maxDownloads: z.number().int().min(1).max(1_000_000).nullable().optional(),
 });
+
+const updateShareSchema = z.object({
+  mode: shareModeSchema.optional(),
+  password: passcodeSchema.nullable().optional(),
+  expiresInHours: z
+    .number()
+    .int()
+    .min(1)
+    .max(24 * 365)
+    .nullable()
+    .optional(),
+  maxDownloads: z.number().int().min(1).max(1_000_000).nullable().optional(),
+});
+
+function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string) {
+  return {
+    id: row.id,
+    token: row.token,
+    url: `${baseUrl}/s/${row.token}`,
+    connectionId: row.connectionId,
+    bucket: row.bucket,
+    prefix: row.prefix,
+    targetKind: row.targetKind,
+    mode: row.mode,
+    passwordProtected: Boolean(row.passwordHash),
+    expiresAt: row.expiresAt,
+    maxDownloads: row.maxDownloads,
+    downloadCount: row.downloadCount,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt,
+  };
+}
 
 const unlockShareSchema = z.object({
   password: z.string().min(1).max(128),
@@ -241,22 +278,7 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         if (!haystack.includes(tq.q)) continue;
       }
 
-      visible.push({
-        id: row.id,
-        token: row.token,
-        url: `${baseUrl}/s/${row.token}`,
-        connectionId: row.connectionId,
-        bucket: row.bucket,
-        prefix: row.prefix,
-        targetKind: row.targetKind,
-        mode: row.mode,
-        passwordProtected,
-        expiresAt: row.expiresAt,
-        maxDownloads: row.maxDownloads,
-        downloadCount: row.downloadCount,
-        createdBy: row.createdBy,
-        createdAt: row.createdAt,
-      });
+      visible.push(toShareDto(row, baseUrl));
     }
 
     const dir = tq.sortDir === "asc" ? 1 : -1;
@@ -299,7 +321,13 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
     const parsed = createShareSchema.safeParse(body);
 
     if (!parsed.success) {
-      return c.json({ error: "Invalid share link payload", code: "VALIDATION_ERROR" }, 400);
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message ?? "Invalid share link payload",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
     }
 
     const data = parsed.data;
@@ -430,6 +458,146 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       },
       201,
     );
+  });
+
+  // Update share link settings (mode, passcode, expiry, download cap)
+  app.patch("/:id", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const id = c.req.param("id");
+    const [existing] = await db.select().from(shareLinks).where(eq(shareLinks.id, id)).limit(1);
+
+    if (!existing) {
+      return c.json({ error: "Share link not found", code: "NOT_FOUND" }, 404);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = updateShareSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message ?? "Invalid share update payload",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
+
+    const data = parsed.data;
+
+    const canManage = await hasScopePermission(db, currentUser, {
+      connectionId: existing.connectionId,
+      bucket: existing.bucket,
+      key: existing.prefix,
+      permission: "shares:manage",
+    });
+
+    if (!canManage) {
+      return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
+    }
+
+    if (currentUser.role !== "admin" && existing.createdBy !== currentUser.id) {
+      const canModifyOthers = await hasScopePermission(db, currentUser, {
+        connectionId: existing.connectionId,
+        bucket: existing.bucket,
+        key: existing.prefix,
+        permission: "objects:delete",
+      });
+
+      if (!canModifyOthers) {
+        return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
+      }
+    }
+
+    const nextMode = data.mode ?? existing.mode;
+
+    if (existing.targetKind === "object" && nextMode !== "download") {
+      return c.json(
+        { error: "Single-file shares support download mode only", code: "VALIDATION_ERROR" },
+        400,
+      );
+    }
+
+    if (data.mode !== undefined && data.mode !== existing.mode) {
+      const modePerms: ScopePermission[] = [];
+
+      if (nextMode !== "upload") modePerms.push("objects:read");
+
+      if (nextMode !== "download") modePerms.push("objects:upload");
+
+      for (const permission of modePerms) {
+        const allowed = await hasScopePermission(db, currentUser, {
+          connectionId: existing.connectionId,
+          bucket: existing.bucket,
+          key: existing.prefix,
+          permission,
+        });
+
+        if (!allowed) {
+          return c.json(
+            { error: "Insufficient permission for this share mode", code: "FORBIDDEN" },
+            403,
+          );
+        }
+      }
+    }
+
+    const passwordHash =
+      data.password === undefined
+        ? existing.passwordHash
+        : data.password === null
+          ? null
+          : await Bun.password.hash(data.password, { algorithm: "argon2id" });
+
+    const expiresAt =
+      data.expiresInHours === undefined
+        ? existing.expiresAt
+        : data.expiresInHours === null
+          ? null
+          : Date.now() + data.expiresInHours * 3600_000;
+
+    const maxDownloads =
+      data.maxDownloads === undefined ? existing.maxDownloads : data.maxDownloads;
+
+    const [updated] = await db
+      .update(shareLinks)
+      .set({
+        mode: nextMode,
+        passwordHash,
+        expiresAt,
+        maxDownloads,
+      })
+      .where(eq(shareLinks.id, id))
+      .returning();
+
+    if (!updated) {
+      return c.json({ error: "Share link not found", code: "NOT_FOUND" }, 404);
+    }
+
+    await recordActivity(db, {
+      category: "share",
+      action: "share.update",
+      actorType: "user",
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      actorEmail: currentUser.email,
+      connectionId: existing.connectionId,
+      bucket: existing.bucket,
+      key: existing.prefix || null,
+      ipAddress: c.get("clientIp"),
+      metadata: {
+        token_id: existing.id,
+        mode: updated.mode,
+        password_changed: data.password !== undefined,
+        password_protected: Boolean(updated.passwordHash),
+        expires_at: updated.expiresAt,
+        max_downloads: updated.maxDownloads,
+      },
+    });
+
+    const baseUrl = env.KOVA_BASE_URL.replace(/\/+$/, "");
+
+    return c.json({ share: toShareDto(updated, baseUrl) });
   });
 
   // Revoke share link

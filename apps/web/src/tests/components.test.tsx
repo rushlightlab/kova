@@ -10,9 +10,10 @@ import { MarkdownPreview } from "@/components/browser/markdown-preview";
 import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
+import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError } from "@/lib/api";
+import { ApiError, sharesApi, type ShareLinkDto } from "@/lib/api";
 import { toFriendlyError } from "@/lib/errors";
 import { ThemeProvider } from "@/lib/theme";
 import { formatBytes } from "@/lib/uploader";
@@ -241,5 +242,120 @@ Share a read-only or upload+read link without exposing S3 credentials.
 
     expect(screen.getByText('"item-249"')).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /show .* more/i })).not.toBeInTheDocument();
+  });
+
+  it("creates a passcode-protected share link with expiry and max downloads", async () => {
+    const createSpy = vi.spyOn(sharesApi, "create").mockResolvedValue({
+      share: {
+        id: "sh_1",
+        token: "tok123456",
+        url: "https://kova.example/s/tok123456",
+        targetKind: "folder",
+        mode: "download",
+        passwordProtected: true,
+        expiresAt: Date.now() + 24 * 3600_000,
+        maxDownloads: 5,
+      },
+    });
+
+    const onChanged = vi.fn();
+
+    try {
+      render(
+        <ShareLinkDialog
+          open
+          onOpenChange={() => {}}
+          target={{
+            connectionId: "conn_1",
+            connectionName: "prod-r2",
+            bucket: "assets",
+            prefix: "releases/",
+            targetKind: "folder",
+          }}
+          onChanged={onChanged}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+      const passcodeInput = screen.getByLabelText<HTMLInputElement>("Passcode (optional)");
+      const generated = passcodeInput.value;
+      expect(generated).toMatch(/^[a-z0-9]{4}-[a-z0-9]{4}$/);
+
+      fireEvent.click(screen.getByRole("button", { name: "24h" }));
+      fireEvent.change(screen.getByLabelText("Max downloads"), { target: { value: "5" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create share link" }));
+
+      expect(await screen.findByText("Share link ready")).toBeInTheDocument();
+      expect(screen.getByText("https://kova.example/s/tok123456")).toBeInTheDocument();
+      expect(screen.getByText(generated)).toBeInTheDocument();
+
+      expect(createSpy).toHaveBeenCalledWith({
+        connectionId: "conn_1",
+        bucket: "assets",
+        prefix: "releases/",
+        targetKind: "folder",
+        mode: "download",
+        password: generated,
+        expiresInHours: 24,
+        maxDownloads: 5,
+      });
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it("removes an active passcode when editing an existing share link", async () => {
+    const existing: ShareLinkDto = {
+      id: "sh_2",
+      token: "tok999",
+      url: "https://kova.example/s/tok999",
+      connectionId: "conn_1",
+      bucket: "assets",
+      prefix: "report.pdf",
+      targetKind: "object",
+      mode: "download",
+      passwordProtected: true,
+      expiresAt: Date.now() + 72 * 3600_000,
+      maxDownloads: null,
+      downloadCount: 2,
+      createdBy: "usr_1",
+      createdAt: Date.now() - 3600_000,
+    };
+
+    const updateSpy = vi.spyOn(sharesApi, "update").mockResolvedValue({
+      share: {
+        ...existing,
+        passwordProtected: false,
+      },
+    });
+
+    const onOpenChange = vi.fn();
+    const onChanged = vi.fn();
+
+    try {
+      render(
+        <ShareLinkDialog
+          open
+          onOpenChange={onOpenChange}
+          existingShare={existing}
+          onChanged={onChanged}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /Remove passcode/i }));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+
+      expect(updateSpy).toHaveBeenCalledWith("sh_2", {
+        mode: "download",
+        password: null,
+        maxDownloads: null,
+      });
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
   });
 });

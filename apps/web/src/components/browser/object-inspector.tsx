@@ -6,6 +6,7 @@ import { ObjectPreview } from "@/components/browser/object-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HintTooltip } from "@/components/ui/tooltip";
@@ -85,7 +86,8 @@ export function ObjectInspector({
       s.bucket === bucket &&
       s.prefix === objectKey &&
       s.targetKind !== "folder" &&
-      (!s.expiresAt || s.expiresAt > mountedAt),
+      (!s.expiresAt || s.expiresAt > mountedAt) &&
+      (!s.maxDownloads || s.downloadCount < s.maxDownloads),
   );
 
   const presignQuery = useQuery({
@@ -158,6 +160,7 @@ export function ObjectInspector({
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmRevokeShareOpen, setConfirmRevokeShareOpen] = useState(false);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
 
   const handleDelete = async () => {
     try {
@@ -276,31 +279,7 @@ export function ObjectInspector({
             <Button
               variant={activeShare ? "signal" : "outline"}
               size="toolbar"
-              onClick={async () => {
-                if (activeShare) {
-                  await navigator.clipboard.writeText(activeShare.url).catch(() => {});
-                  toast.success("Copied active share link");
-
-                  return;
-                }
-
-                try {
-                  const res = await sharesApi.create({
-                    connectionId: connection.id,
-                    bucket,
-                    prefix: objectKey,
-                    targetKind: "object",
-                    mode: "download",
-                    expiresInHours: 168,
-                  });
-
-                  await queryClient.invalidateQueries({ queryKey: ["shares"] });
-                  await navigator.clipboard.writeText(res.share.url).catch(() => {});
-                  toast.success("Created 7d scoped share link & copied");
-                } catch (err) {
-                  toast.error(err instanceof ApiError ? err.message : "Share failed");
-                }
-              }}
+              onClick={() => setShareDialogOpen(true)}
             >
               <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span>{activeShare ? "Shared" : "Share"}</span>
@@ -425,6 +404,7 @@ export function ObjectInspector({
                       {activeShare.passwordProtected && (
                         <Badge variant="amber">
                           <Lock className="h-2.5 w-2.5" />
+                          <span>Passcode</span>
                         </Badge>
                       )}
                     </div>
@@ -432,15 +412,25 @@ export function ObjectInspector({
                   <div className="truncate rounded border border-border bg-background px-2 py-1 font-mono text-[10.5px] text-muted-foreground">
                     {activeShare.url}
                   </div>
-                  <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
                     <span>
-                      {activeShare.downloadCount} download
-                      {activeShare.downloadCount === 1 ? "" : "s"}
+                      {activeShare.downloadCount}
+                      {activeShare.maxDownloads ? `/${activeShare.maxDownloads}` : ""} download
+                      {activeShare.downloadCount === 1 && !activeShare.maxDownloads ? "" : "s"}
                       {activeShare.expiresAt
                         ? ` · exp ${new Date(activeShare.expiresAt).toLocaleDateString()}`
                         : ""}
                     </span>
                     <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setShareDialogOpen(true)}
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Edit</span>
+                      </Button>
                       <Button
                         type="button"
                         variant="outline"
@@ -589,6 +579,22 @@ export function ObjectInspector({
         }
         confirmLabel="Stop sharing"
         onConfirm={handleRevokeShare}
+      />
+
+      <ShareLinkDialog
+        open={shareDialogOpen}
+        onOpenChange={setShareDialogOpen}
+        target={{
+          connectionId: connection.id,
+          connectionName: connection.name,
+          bucket,
+          prefix: objectKey,
+          targetKind: "object",
+        }}
+        existingShare={activeShare ?? null}
+        onChanged={async () => {
+          await queryClient.invalidateQueries({ queryKey: ["shares"] });
+        }}
       />
     </div>
   );

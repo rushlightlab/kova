@@ -118,7 +118,7 @@ export function PublicSharePage() {
 
       <main className="flex flex-1 items-center justify-center p-5">
         {shareQuery.isLoading ? (
-          <div className="font-mono text-xs text-muted-foreground">Loading shared folder...</div>
+          <div className="font-mono text-xs text-muted-foreground">Loading shared link...</div>
         ) : shareQuery.isError || !data ? (
           <div className="w-full max-w-md rounded-xl border border-input bg-background p-6 text-center shadow-sm">
             <h1 className="font-display text-lg font-bold">Link expired or revoked</h1>
@@ -137,7 +137,8 @@ export function PublicSharePage() {
                 <span>Passcode required</span>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Enter the passcode to view this shared folder.
+                Enter the passcode to view this shared{" "}
+                {data.targetKind === "object" ? "file" : "folder"}.
               </p>
             </div>
             <div className="space-y-3 p-5">

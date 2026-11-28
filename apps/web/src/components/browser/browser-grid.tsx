@@ -54,6 +54,7 @@ export interface VirtualizedBrowserGridProps {
   onToggleSelect: (key: string, checked: boolean) => void;
   onOpenItem: (item: BrowserItemRow) => void;
   onDownloadFile: (key: string) => void;
+  onShareFolder?: (key: string) => void;
   initialRect?: { width: number; height: number };
 }
 
@@ -70,6 +71,7 @@ export function VirtualizedBrowserGrid({
   onToggleSelect,
   onOpenItem,
   onDownloadFile,
+  onShareFolder,
   initialRect,
 }: VirtualizedBrowserGridProps) {
   const [containerWidth, setContainerWidth] = useState<number>(
@@ -178,6 +180,23 @@ export function VirtualizedBrowserGrid({
                           <Link2 className="h-2.5 w-2.5" />
                           Shared
                         </Badge>
+                      )}
+                      {item.kind === "folder" && onShareFolder && (
+                        <HintTooltip
+                          content={isShared ? "Manage share & passcode" : "Share folder"}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onShareFolder(item.key);
+                            }}
+                            aria-label={isShared ? "Manage share" : "Share folder"}
+                            className="rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                          >
+                            <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                          </button>
+                        </HintTooltip>
                       )}
                       {item.kind === "file" && (
                         <HintTooltip content="Download">
