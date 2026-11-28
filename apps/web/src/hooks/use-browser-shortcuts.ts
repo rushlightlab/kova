@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { shouldIgnoreGlobalKeys } from "@/lib/keyboard";
 
 export interface BrowserShortcutHandlers {
   onToggleCommandPalette: () => void;
@@ -9,7 +10,8 @@ export interface BrowserShortcutHandlers {
 
 /**
  * Global browser shortcuts: ⌘/Ctrl+K toggles the palette, `/` focuses the filter,
- * Backspace goes up a folder.
+ * Backspace goes up a folder. Single-key shortcuts are ignored while typing or
+ * while a dialog, menu or popover is open.
  */
 export function useBrowserShortcuts(handlers: BrowserShortcutHandlers): void {
   const handlersRef = useRef(handlers);
@@ -29,9 +31,7 @@ export function useBrowserShortcuts(handlers: BrowserShortcutHandlers): void {
         return;
       }
 
-      const tag = e.target instanceof HTMLElement ? e.target.tagName : undefined;
-
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.defaultPrevented || shouldIgnoreGlobalKeys(e.target)) return;
 
       if (e.key === "/") {
         e.preventDefault();

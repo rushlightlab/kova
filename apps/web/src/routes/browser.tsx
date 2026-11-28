@@ -66,6 +66,7 @@ import {
   type SortDirection,
 } from "@/lib/browser-rows";
 import { collectDroppedFiles } from "@/lib/drop-files";
+import { createPasteNamer, shouldIgnoreGlobalKeys } from "@/lib/keyboard";
 import {
   bookmarksQueryOptions,
   bucketsQueryOptions,
@@ -315,18 +316,34 @@ export function BrowserPage() {
     scrollParentRef.current?.scrollTo({ top: 0 });
   }, [viewMode, prefix, activeBucket, activeConnection?.id]);
 
-  // Clipboard paste upload (e.g. screenshots)
+  // Clipboard paste upload (e.g. screenshots), named uniquely so pastes never collide
+  const [pasteNamer] = useState(createPasteNamer);
+  const canUpload = permissions.can("upload");
+  const uploadDeniedReason = permissions.reason("upload");
+
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
-        void startUploads(e.clipboardData.files);
+      const files = e.clipboardData?.files;
+
+      if (!files || files.length === 0 || shouldIgnoreGlobalKeys(e.target)) return;
+
+      e.preventDefault();
+
+      if (!canUpload) {
+        toast.error(uploadDeniedReason);
+
+        return;
       }
+
+      const now = new Date();
+
+      void startUploads(Array.from(files, (file) => pasteNamer(file, now)));
     };
 
     window.addEventListener("paste", onPaste);
 
     return () => window.removeEventListener("paste", onPaste);
-  }, [startUploads]);
+  }, [startUploads, pasteNamer, canUpload, uploadDeniedReason]);
 
   if (meQuery.isLoading) {
     return (
