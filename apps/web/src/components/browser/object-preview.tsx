@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AudioPreview,
   BinaryPreview,
@@ -27,7 +27,10 @@ export interface ObjectPreviewProps {
   bucket: string;
   objectKey: string;
   head: ObjectHeadDto;
+  /** Latest preview URL; refreshed in the background before it expires. */
   previewUrl: string | null;
+  canEdit?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved: () => void;
 }
 
@@ -38,6 +41,8 @@ export function ObjectPreview({
   objectKey,
   head,
   previewUrl,
+  canEdit = true,
+  onDirtyChange,
   onSaved,
 }: ObjectPreviewProps) {
   const kind = useMemo(
@@ -45,7 +50,13 @@ export function ObjectPreview({
     [objectKey, head.contentType],
   );
 
-  if (!previewUrl) {
+  // Renderers that read the whole file keep the first URL, so a background refresh
+  // never reloads them; streaming media switch to the fresh URL only if needed.
+  const [firstUrl, setFirstUrl] = useState(previewUrl);
+
+  if (!firstUrl && previewUrl) setFirstUrl(previewUrl);
+
+  if (!previewUrl || !firstUrl) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 text-center font-mono text-xs text-muted-foreground">
         Loading preview...
@@ -56,7 +67,7 @@ export function ObjectPreview({
   const filename = objectKey.split("/").pop() ?? objectKey;
 
   const props: PreviewRendererProps = {
-    previewUrl,
+    previewUrl: firstUrl,
     objectKey,
     filename,
     ext: getExt(objectKey),
@@ -71,9 +82,9 @@ export function ObjectPreview({
     case "tiff":
       return <DecodedImagePreview {...props} format={kind} />;
     case "video":
-      return <VideoPreview {...props} />;
+      return <VideoPreview {...props} latestUrl={previewUrl} />;
     case "audio":
-      return <AudioPreview {...props} />;
+      return <AudioPreview {...props} latestUrl={previewUrl} />;
     case "pdf":
       return <PdfPreview {...props} />;
     case "archive":
@@ -102,6 +113,8 @@ export function ObjectPreview({
           connectionId={connectionId}
           bucket={bucket}
           head={head}
+          canEdit={canEdit}
+          onDirtyChange={onDirtyChange}
           onSaved={onSaved}
         />
       );

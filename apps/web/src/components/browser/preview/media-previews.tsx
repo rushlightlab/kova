@@ -9,21 +9,62 @@ import { Button } from "@/components/ui/button";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/uploader";
 
-export function VideoPreview({ previewUrl }: PreviewRendererProps) {
+/**
+ * Keeps playing from the URL it started with; if that URL has expired (the media
+ * element errors on a later range request), resumes from the refreshed URL at
+ * the same position.
+ */
+function useResumableMediaSrc(initialUrl: string, latestUrl: string) {
+  const [src, setSrc] = useState(initialUrl);
+
+  const onError = (e: React.SyntheticEvent<HTMLMediaElement>) => {
+    if (latestUrl === src) return;
+
+    const media = e.currentTarget;
+    const resumeAt = media.currentTime;
+    const wasPlaying = !media.paused;
+
+    setSrc(latestUrl);
+    media.addEventListener(
+      "loadedmetadata",
+      () => {
+        media.currentTime = resumeAt;
+
+        if (wasPlaying) void media.play().catch(() => {});
+      },
+      { once: true },
+    );
+  };
+
+  return { src, onError };
+}
+
+export function VideoPreview({
+  previewUrl,
+  latestUrl,
+}: PreviewRendererProps & { latestUrl: string }) {
+  const media = useResumableMediaSrc(previewUrl, latestUrl);
+
   return (
     <video
       controls
       preload="metadata"
-      src={previewUrl}
+      src={media.src}
+      onError={media.onError}
       className="max-h-72 w-full rounded-lg border border-border bg-black"
     />
   );
 }
 
-export function AudioPreview({ previewUrl }: PreviewRendererProps) {
+export function AudioPreview({
+  previewUrl,
+  latestUrl,
+}: PreviewRendererProps & { latestUrl: string }) {
+  const media = useResumableMediaSrc(previewUrl, latestUrl);
+
   return (
     <div className="rounded-lg border border-border bg-muted/40 p-3">
-      <audio controls src={previewUrl} className="w-full" />
+      <audio controls src={media.src} onError={media.onError} className="w-full" />
     </div>
   );
 }

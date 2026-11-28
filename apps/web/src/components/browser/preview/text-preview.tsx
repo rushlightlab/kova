@@ -36,6 +36,8 @@ export interface TextPreviewProps extends PreviewRendererProps {
   connectionId: string;
   bucket: string;
   head: ObjectHeadDto;
+  canEdit: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved: () => void;
 }
 
@@ -68,6 +70,8 @@ export function TextPreview({
   bucket,
   objectKey,
   head,
+  canEdit: hasEditPermission,
+  onDirtyChange,
   onSaved,
 }: TextPreviewProps) {
   const [loadedText, setLoadedText] = useState<{ url: string | null; content: string | null }>({
@@ -87,6 +91,11 @@ export function TextPreview({
   const shouldAutoLoadText = kind === "csv" || head.size <= MAX_AUTO_TEXT_BYTES;
   const textContent = loadedText.url === previewUrl ? loadedText.content : null;
   const loadingText = shouldAutoLoadText && loadedText.url !== previewUrl;
+  const hasUnsavedChanges = isEditing && textContent !== null && draft !== textContent;
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, onDirtyChange]);
 
   // Load text/CSV/JSON/HTML/Markdown (respecting 2 MB cap; CSV uses 1 MB Range peek)
   useEffect(() => {
@@ -203,9 +212,8 @@ export function TextPreview({
     );
   }
 
-  const canEdit = head.size <= MAX_AUTO_TEXT_BYTES;
+  const canEdit = hasEditPermission && head.size <= MAX_AUTO_TEXT_BYTES;
   const canSplit = canEdit && (kind === "markdown" || kind === "html");
-  const hasUnsavedChanges = isEditing && draft !== textContent;
 
   const renderTextPreview = (expanded: boolean, sourceOverride?: string) => {
     const activeText = sourceOverride ?? textContent;

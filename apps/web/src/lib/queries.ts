@@ -12,6 +12,7 @@ import {
   objectsApi,
   permissionsApi,
   sharesApi,
+  type ConnectionDto,
   type ObjectPageDto,
   type PrefixStatDto,
 } from "@/lib/api";
@@ -157,5 +158,41 @@ export function permissionsQueryOptions(
     enabled: Boolean(connectionId),
     staleTime: 60_000,
     retry: false,
+  });
+}
+
+/** Lifetime requested for inline preview URLs. */
+export const PREVIEW_URL_TTL_SECONDS = 900;
+
+/**
+ * Short-lived URL for inline previews. Never refetched on window focus (that would
+ * restart videos); refreshed in the background two minutes before it expires.
+ * Proxy URLs go through Kova and never expire.
+ */
+export function previewUrlQueryOptions(connection: ConnectionDto, bucket: string, key: string) {
+  const refreshMs = (PREVIEW_URL_TTL_SECONDS - 120) * 1000;
+
+  return queryOptions({
+    queryKey: queryKeys.previewUrl(connection.id, bucket, key),
+    queryFn: async () => {
+      if (connection.proxyMode) {
+        const qs = new URLSearchParams({ connectionId: connection.id, bucket, key });
+
+        return { url: `/api/objects/proxy?${qs.toString()}` };
+      }
+
+      return objectsApi.presignGet({
+        connectionId: connection.id,
+        bucket,
+        key,
+        download: false,
+        expiresIn: PREVIEW_URL_TTL_SECONDS,
+      });
+    },
+    staleTime: connection.proxyMode ? Infinity : refreshMs,
+    refetchInterval: connection.proxyMode ? false : refreshMs,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }

@@ -43,6 +43,7 @@ import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useBrowserPermissions } from "@/hooks/use-browser-permissions";
 import { useBrowserSelection } from "@/hooks/use-browser-selection";
 import { useBrowserShortcuts } from "@/hooks/use-browser-shortcuts";
@@ -124,6 +125,8 @@ export function BrowserPage() {
   const [managePinsOpen, setManagePinsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
+  const [inspectorDirty, setInspectorDirty] = useState(false);
+  const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
   const isDesktop = useIsDesktop();
   const inspectorResize = useInspectorResize();
   const selection = useBrowserSelection();
@@ -245,6 +248,29 @@ export function BrowserPage() {
     },
     [selection],
   );
+
+  // Unsaved editor/metadata changes: confirm before switching files or closing.
+  const requestInspect = (next: string | null) => {
+    if (next === inspectedKey) return;
+
+    if (inspectorDirty) {
+      setPendingInspect({ next });
+
+      return;
+    }
+
+    setInspectedKey(next);
+  };
+
+  useEffect(() => {
+    if (!inspectorDirty) return;
+
+    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+
+    window.addEventListener("beforeunload", onBeforeUnload);
+
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [inspectorDirty]);
 
   useBrowserShortcuts({
     onToggleCommandPalette: () => setCmdOpen((open) => !open),
@@ -651,7 +677,7 @@ export function BrowserPage() {
 
   const handleOpenItem = (item: BrowserItemRow) => {
     if (item.kind === "folder") navigateToPrefix(item.key);
-    else setInspectedKey(item.key);
+    else requestInspect(item.key);
   };
 
   const onDragOver = (e: DragEvent) => {
@@ -681,11 +707,13 @@ export function BrowserPage() {
     inspectedKey && activeConnection && activeBucket ? (
       <Suspense fallback={<InspectorLoadingFallback />}>
         <LazyObjectInspector
+          key={`${activeConnection.id}:${activeBucket}:${inspectedKey}`}
           connection={activeConnection}
           bucket={activeBucket}
           objectKey={inspectedKey}
           permissions={permissions}
-          onClose={() => setInspectedKey(null)}
+          onDirtyChange={setInspectorDirty}
+          onClose={() => requestInspect(null)}
           onDownload={(k) => void handleDownloadFile(k)}
           onDeleted={() => {
             const deletedKey = inspectedKey;
@@ -745,7 +773,7 @@ export function BrowserPage() {
             onOpenSearch={() => setCmdOpen(true)}
             inspectorOpen={Boolean(inspectedKey)}
             firstFileKey={firstFileKey}
-            onToggleInspector={() => setInspectedKey(inspectedKey ? null : firstFileKey)}
+            onToggleInspector={() => requestInspect(inspectedKey ? null : firstFileKey)}
             uploadDisabled={!activeBucket || !permissions.can("upload")}
             uploadDisabledReason={permissions.reason("upload")}
             onUpload={(files) => void startUploads(files)}
@@ -915,12 +943,27 @@ export function BrowserPage() {
             resizing={inspectorResize.resizing}
             onStartResize={inspectorResize.startResize}
             onResetWidth={inspectorResize.resetWidth}
-            onClose={() => setInspectedKey(null)}
+            onClose={() => requestInspect(null)}
           >
             {inspector}
           </InspectorPanel>
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingInspect !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingInspect(null);
+        }}
+        title="Discard unsaved changes?"
+        description="You have edits in the inspector that haven't been saved. Leaving this file discards them."
+        confirmLabel="Discard changes"
+        onConfirm={() => {
+          setInspectorDirty(false);
+          setInspectedKey(pendingInspect?.next ?? null);
+          setPendingInspect(null);
+        }}
+      />
 
       <NewFolderDialog
         open={newFolderOpen}
