@@ -468,11 +468,26 @@ export const bucketsApi = {
     apiFetch<BucketIndexStatusDto>(
       `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/index-status`,
     ),
-  reindex: (connectionId: string, bucket: string) =>
-    apiFetch<{ indexedCount: number; durationMs: number }>(
+  startReindex: (connectionId: string, bucket: string) =>
+    apiFetch<{ job: JobDto }>(
       `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/reindex`,
       { method: "POST" },
     ),
+  /** Starts a background reindex job and resolves when it finishes. */
+  reindex: async (connectionId: string, bucket: string) => {
+    const { job } = await bucketsApi.startReindex(connectionId, bucket);
+    const finished = await jobsApi.waitFor(job.id);
+
+    if (finished.status !== "succeeded") {
+      throw new ApiError(409, "JOB_FAILED", finished.error ?? `Reindex ${finished.status}`);
+    }
+
+    return {
+      indexedCount: Number(finished.result?.["indexedCount"] ?? 0),
+      durationMs: Number(finished.result?.["durationMs"] ?? 0),
+      job: finished,
+    };
+  },
 };
 
 export const objectsApi = {
@@ -897,4 +912,65 @@ export const activityApi = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+};
+
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+export type JobStatusDto = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface JobDto {
+  id: string;
+  type: string;
+  status: JobStatusDto;
+  lockKey: string | null;
+  progressCurrent: number;
+  progressTotal: number | null;
+  params: Record<string, JsonValue>;
+  result: Record<string, JsonValue> | null;
+  error: string | null;
+  createdBy: string | null;
+  createdByName: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
+  cancelRequested: boolean;
+}
+
+export function isJobFinished(job: Pick<JobDto, "status">): boolean {
+  return job.status === "succeeded" || job.status === "failed" || job.status === "cancelled";
+}
+
+export const jobsApi = {
+  list: (params?: { status?: string; type?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+
+    if (params?.status) qs.set("status", params.status);
+
+    if (params?.type) qs.set("type", params.type);
+
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+    return apiFetch<{ jobs: JobDto[]; active: number; queued: number }>(`/api/jobs${suffix}`);
+  },
+  get: (id: string) => apiFetch<{ job: JobDto }>(`/api/jobs/${encodeURIComponent(id)}`),
+  cancel: (id: string) =>
+    apiFetch<{ job: JobDto }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  /** Polls a job until it succeeds, fails or is cancelled. */
+  waitFor: async (id: string, intervalMs = 750): Promise<JobDto> => {
+    for (;;) {
+      const { job } = await jobsApi.get(id);
+
+      if (isJobFinished(job)) return job;
+
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  },
 };

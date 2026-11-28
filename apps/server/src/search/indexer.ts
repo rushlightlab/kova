@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, max, sql } from "drizzle-orm";
+import { and, count, eq, inArray, lt, max, sql } from "drizzle-orm";
 import { ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 import type { DatabaseHandle, KovaDb } from "../db/client";
 import { objectIndex } from "../db/schema";
@@ -175,97 +175,142 @@ export async function getBucketIndexStatus(
   };
 }
 
+export interface ReindexOptions {
+  dbHandle?: DatabaseHandle;
+  signal?: AbortSignal;
+  /** Called after each listed page is written, with the running object count. */
+  onProgress?: (indexedCount: number) => void;
+}
+
+export interface ReindexResult {
+  indexedCount: number;
+  removedCount: number;
+  durationMs: number;
+}
+
+type ObjectIndexInsert = typeof objectIndex.$inferInsert;
+
+const INDEX_UPSERT_CHUNK = 250;
+
+const indexUpsertSet = {
+  size: sql`excluded.size`,
+  etag: sql`excluded.etag`,
+  lastModified: sql`excluded.last_modified`,
+  indexedAt: sql`excluded.indexed_at`,
+};
+
+async function upsertIndexPage(
+  db: KovaDb,
+  rows: ObjectIndexInsert[],
+  dbHandle?: DatabaseHandle,
+): Promise<void> {
+  if (rows.length === 0) return;
+
+  const target = [objectIndex.connectionId, objectIndex.bucket, objectIndex.key];
+
+  if (dbHandle) {
+    await dbHandle.runInTransaction({
+      bunSqlite: (tx) => {
+        for (let i = 0; i < rows.length; i += INDEX_UPSERT_CHUNK) {
+          tx.insert(objectIndex)
+            .values(rows.slice(i, i + INDEX_UPSERT_CHUNK))
+            .onConflictDoUpdate({ target, set: indexUpsertSet })
+            .run();
+        }
+      },
+      libsql: async (tx) => {
+        for (let i = 0; i < rows.length; i += INDEX_UPSERT_CHUNK) {
+          await tx
+            .insert(objectIndex)
+            .values(rows.slice(i, i + INDEX_UPSERT_CHUNK))
+            .onConflictDoUpdate({ target, set: indexUpsertSet });
+        }
+      },
+    });
+
+    return;
+  }
+
+  for (let i = 0; i < rows.length; i += INDEX_UPSERT_CHUNK) {
+    await db
+      .insert(objectIndex)
+      .values(rows.slice(i, i + INDEX_UPSERT_CHUNK))
+      .onConflictDoUpdate({ target, set: indexUpsertSet });
+  }
+}
+
 /**
- * Full bucket FTS5 reindex: paginates ListObjectsV2, replaces the bucket's
- * rows in `object_index` (triggers update `object_index_fts` automatically).
+ * Full bucket FTS5 reindex that streams `ListObjectsV2` pages straight into
+ * SQLite (one transaction per page) instead of buffering every key.
+ *
+ * Rows seen in this run are stamped with the run's start time; once the last
+ * page is written, rows older than that stamp (objects deleted from storage)
+ * are removed. A cancelled or failed run leaves the previous rows in place,
+ * so search keeps working on a partially refreshed index.
  */
 export async function reindexBucketObjects(
   db: KovaDb,
   client: S3Client,
   connectionId: string,
   bucket: string,
-  dbHandle?: DatabaseHandle,
-): Promise<{ indexedCount: number; durationMs: number }> {
+  options: ReindexOptions = {},
+): Promise<ReindexResult> {
   const started = Date.now();
-
-  const seenKeys: Array<{
-    key: string;
-    size: number;
-    etag: string | null;
-    lastModified: number;
-  }> = [];
-
+  const runStamp = started;
+  let indexedCount = 0;
   let token: string | undefined;
 
   do {
+    options.signal?.throwIfAborted();
+
     const res = await client.send(
       new ListObjectsV2Command({
         Bucket: bucket,
         MaxKeys: 1000,
         ContinuationToken: token,
       }),
+      { abortSignal: options.signal },
     );
+
+    const rows: ObjectIndexInsert[] = [];
 
     for (const obj of res.Contents ?? []) {
       if (!obj.Key) continue;
-      seenKeys.push({
+
+      rows.push({
+        connectionId,
+        bucket,
         key: obj.Key,
         size: obj.Size ?? 0,
         etag: obj.ETag ?? null,
         lastModified: obj.LastModified?.getTime() ?? started,
+        indexedAt: runStamp,
       });
     }
+
+    await upsertIndexPage(db, rows, options.dbHandle);
+    indexedCount += rows.length;
+    options.onProgress?.(indexedCount);
 
     token = res.IsTruncated ? res.NextContinuationToken : undefined;
   } while (token);
 
-  const now = Date.now();
+  options.signal?.throwIfAborted();
 
-  const buildChunkRows = (start: number) =>
-    seenKeys.slice(start, start + 250).map((item) => ({
-      connectionId,
-      bucket,
-      key: item.key,
-      size: item.size,
-      etag: item.etag,
-      lastModified: item.lastModified,
-      indexedAt: now,
-    }));
-
-  // Clear stale rows for this bucket and batch-insert fresh snapshot atomically when possible
-  if (dbHandle) {
-    await dbHandle.runInTransaction({
-      bunSqlite: (tx) => {
-        tx.delete(objectIndex)
-          .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)))
-          .run();
-
-        for (let i = 0; i < seenKeys.length; i += 250) {
-          tx.insert(objectIndex).values(buildChunkRows(i)).run();
-        }
-      },
-      libsql: async (tx) => {
-        await tx
-          .delete(objectIndex)
-          .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
-
-        for (let i = 0; i < seenKeys.length; i += 250) {
-          await tx.insert(objectIndex).values(buildChunkRows(i));
-        }
-      },
-    });
-  } else {
-    await db
-      .delete(objectIndex)
-      .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)));
-
-    for (let i = 0; i < seenKeys.length; i += 250) {
-      await db.insert(objectIndex).values(buildChunkRows(i));
-    }
-  }
+  const removed = await db
+    .delete(objectIndex)
+    .where(
+      and(
+        eq(objectIndex.connectionId, connectionId),
+        eq(objectIndex.bucket, bucket),
+        lt(objectIndex.indexedAt, runStamp),
+      ),
+    )
+    .returning({ id: objectIndex.id });
 
   return {
-    indexedCount: seenKeys.length,
+    indexedCount,
+    removedCount: removed.length,
     durationMs: Date.now() - started,
   };
 }

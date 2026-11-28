@@ -13,7 +13,9 @@ import type { StorageCache } from "../cache/storage-cache";
 import type { DatabaseHandle, KovaDb } from "../db/client";
 import { connectionPermissions, connections } from "../db/schema";
 import type { KovaEnv } from "../env";
-import { clearBucketIndex, getBucketIndexStatus, reindexBucketObjects } from "../search/indexer";
+import { REINDEX_JOB_TYPE } from "../jobs/reindex-job";
+import { JobConflictError, type JobRecord, type JobRunner } from "../jobs/runner";
+import { clearBucketIndex, getBucketIndexStatus } from "../search/indexer";
 import {
   applyBucketCorsRules,
   cleanupIncompleteMultipartUploads,
@@ -90,8 +92,9 @@ export function createBucketsRoutes(deps: {
   env: KovaEnv;
   clientPool: S3ClientPool;
   cache: StorageCache;
+  jobRunner?: JobRunner;
 }) {
-  const { db, dbHandle, env, clientPool, cache } = deps;
+  const { db, env, clientPool, cache, jobRunner } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
 
   // List buckets for a connection (cached 5m; ?refresh=1 bypasses cache)
@@ -528,7 +531,8 @@ export function createBucketsRoutes(deps: {
     return c.json(status);
   });
 
-  // Trigger opt-in FTS5 trigram bucket reindex
+  // Start a background FTS5 trigram reindex job (Admin or bucket-wide objects:edit).
+  // `?wait=1` keeps the legacy synchronous response for scripts (up to ~100s).
   app.post("/:connectionId/:bucket/reindex", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const connectionId = c.req.param("connectionId");
@@ -538,16 +542,26 @@ export function createBucketsRoutes(deps: {
       db,
       currentUser,
       connectionId,
-      "objects:read",
+      "objects:edit",
       bucket,
     );
 
     if (!allowed) {
-      return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
+      return c.json(
+        {
+          error: "Reindexing needs edit access to the whole bucket",
+          code: "FORBIDDEN",
+        },
+        403,
+      );
+    }
+
+    if (!jobRunner) {
+      return c.json({ error: "Background jobs are unavailable", code: "JOBS_DISABLED" }, 503);
     }
 
     const [conn] = await db
-      .select()
+      .select({ id: connections.id, name: connections.name })
       .from(connections)
       .where(eq(connections.id, connectionId))
       .limit(1);
@@ -556,37 +570,53 @@ export function createBucketsRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
+    let job: JobRecord;
+
     try {
-      const client = clientPool.getClient(conn);
-      const result = await reindexBucketObjects(db, client, connectionId, bucket, dbHandle);
-      cache.invalidateBucketObjects(connectionId, bucket);
-
-      await recordActivity(db, {
-        category: "connection",
-        action: "bucket.reindex",
-        actorType: "user",
-        actorId: currentUser.id,
-        actorName: currentUser.name,
-        actorEmail: currentUser.email,
-        connectionId,
-        connectionName: conn.name,
-        bucket,
-        ipAddress: c.get("clientIp"),
-        metadata: {
-          indexed_count: result.indexedCount,
-          duration_ms: result.durationMs,
-        },
+      job = await jobRunner.enqueue({
+        type: REINDEX_JOB_TYPE,
+        params: { connectionId, bucket, connectionName: conn.name },
+        actor: { ...currentUser, ipAddress: c.get("clientIp") },
       });
-
-      return c.json(result);
     } catch (err) {
-      const normalized = normalizeS3Error(err);
+      if (err instanceof JobConflictError) {
+        const existing = await jobRunner.get(err.existingJobId);
 
+        return c.json(
+          {
+            error: "This bucket is already being reindexed",
+            code: err.code,
+            job: existing,
+          },
+          409,
+        );
+      }
+
+      throw err;
+    }
+
+    if (c.req.query("wait") !== "1") {
+      return c.json({ job }, 202);
+    }
+
+    const finished = (await jobRunner.waitFor(job.id, 100_000)) ?? job;
+
+    if (finished.status === "succeeded") {
+      return c.json({
+        indexedCount: Number(finished.result?.["indexedCount"] ?? 0),
+        durationMs: Number(finished.result?.["durationMs"] ?? 0),
+        job: finished,
+      });
+    }
+
+    if (finished.status === "failed") {
       return c.json(
-        { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status,
+        { error: finished.error ?? "Reindex failed", code: "JOB_FAILED", job: finished },
+        502,
       );
     }
+
+    return c.json({ job: finished }, 202);
   });
 
   return app;

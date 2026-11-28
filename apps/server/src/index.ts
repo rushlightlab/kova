@@ -7,6 +7,7 @@ import { createSecretCrypto } from "./crypto/aes";
 import { createDatabase } from "./db/client";
 import { runAutoMigrations } from "./db/migrate";
 import { getEnv } from "./env";
+import { JobRunner } from "./jobs/runner";
 import { S3ClientPool } from "./storage/client-pool";
 
 async function main() {
@@ -27,6 +28,13 @@ async function main() {
     console.log(`[kova] Bootstrapped initial Admin account (${env.KOVA_ADMIN_EMAIL})`);
   }
 
+  const jobRunner = new JobRunner(dbHandle.db);
+  const interruptedJobs = await jobRunner.recoverInterrupted();
+
+  if (interruptedJobs > 0) {
+    console.warn(`[kova] Marked ${interruptedJobs} interrupted background job(s) as failed`);
+  }
+
   const app = createApp({
     env,
     dbHandle,
@@ -35,6 +43,7 @@ async function main() {
     clientPool,
     storageCache,
     startedAtMs,
+    jobRunner,
   });
 
   // Prune expired audit log rows on startup and every 6 hours
@@ -83,6 +92,7 @@ async function main() {
 
     try {
       server.stop(false);
+      await jobRunner.stop();
       clientPool.destroyAll();
       storageCache.clear();
       await dbHandle.close();

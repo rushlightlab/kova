@@ -9,6 +9,7 @@ import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
 import { activityLogs } from "../src/db/schema";
 import { getEnv, type KovaEnv } from "../src/env";
+import { JobRunner } from "../src/jobs/runner";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, readJson, type MockS3Record } from "./test-helpers";
 
@@ -95,6 +96,9 @@ export async function createOpsHarness(options: OpsHarnessOptions = {}) {
     makeMockS3Factory(async (name, input) => (s3Handler ? s3Handler(name, input) : {})),
   );
 
+  const jobRunner = options.app?.jobRunner ?? new JobRunner(dbHandle.db, { progressIntervalMs: 0 });
+  onTeardown(() => jobRunner.stop(2000));
+
   const app = createApp({
     env,
     dbHandle,
@@ -103,6 +107,7 @@ export async function createOpsHarness(options: OpsHarnessOptions = {}) {
     clientPool,
     storageCache: new StorageCache(),
     ...options.app,
+    jobRunner,
   });
 
   const setupRes = await app.request("/api/auth/setup", {
@@ -170,6 +175,7 @@ export async function createOpsHarness(options: OpsHarnessOptions = {}) {
     dbHandle,
     auth,
     clientPool,
+    jobRunner,
     adminCookie,
     adminId: admin.id,
     jsonRequest,

@@ -264,3 +264,31 @@ export const objectIndex = sqliteTable(
     index("object_index_bucket_idx").on(table.connectionId, table.bucket),
   ],
 );
+
+export const jobs = sqliteTable(
+  "jobs",
+  {
+    id: text("id").primaryKey(), // ULID
+    type: text("type").notNull(),
+    status: text("status", {
+      enum: ["queued", "running", "succeeded", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    lockKey: text("lock_key"),
+    progressCurrent: integer("progress_current").notNull().default(0),
+    progressTotal: integer("progress_total"),
+    paramsJson: text("params_json").notNull().default("{}"),
+    resultJson: text("result_json"),
+    error: text("error"),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: integer("created_at").notNull(),
+    startedAt: integer("started_at"),
+    finishedAt: integer("finished_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    index("jobs_status_created_idx").on(table.status, table.createdAt),
+    index("jobs_creator_created_idx").on(table.createdBy, table.createdAt),
+  ],
+);

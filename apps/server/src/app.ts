@@ -22,6 +22,9 @@ import { createBookmarksRoutes } from "./routes/bookmarks";
 import { createBucketsRoutes } from "./routes/buckets";
 import { createConnectionsRoutes } from "./routes/connections";
 import { createHealthRoute } from "./routes/health";
+import { createJobsRoutes } from "./routes/jobs";
+import { createReindexJobHandler } from "./jobs/reindex-job";
+import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
 import { createSearchRoutes } from "./routes/search";
@@ -42,6 +45,7 @@ export interface CreateAppOptions {
   startedAtMs?: number;
   staticDir?: string;
   activityWebhook?: ActivityWebhookDispatcher;
+  jobRunner?: JobRunner;
 }
 
 const CSRF_MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -88,6 +92,9 @@ export function createApp(options: CreateAppOptions) {
     });
 
   setActivityListener(dbHandle.db, (row) => activityWebhook.handleActivity(row));
+
+  const jobRunner = options.jobRunner ?? new JobRunner(dbHandle.db);
+  jobRunner.register(createReindexJobHandler({ dbHandle, clientPool, cache: storageCache }));
 
   const app = new Hono<{ Variables: AppVariables }>();
 
@@ -287,6 +294,7 @@ export function createApp(options: CreateAppOptions) {
       env,
       clientPool,
       cache: storageCache,
+      jobRunner,
     }),
   );
   app.route(
@@ -311,6 +319,7 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
+  app.route("/api/jobs", createJobsRoutes(jobRunner));
   app.route(
     "/api/settings/activity",
     createActivitySettingsRoutes(dbHandle.db, {

@@ -226,6 +226,30 @@ export interface SchemaMigration {
 
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   { version: 1, name: "baseline", sql: "" },
+  {
+    version: 2,
+    name: "jobs",
+    sql: `
+CREATE TABLE IF NOT EXISTS "jobs" (
+  "id" text PRIMARY KEY NOT NULL,
+  "type" text NOT NULL,
+  "status" text DEFAULT 'queued' NOT NULL,
+  "lock_key" text,
+  "progress_current" integer DEFAULT 0 NOT NULL,
+  "progress_total" integer,
+  "params_json" text DEFAULT '{}' NOT NULL,
+  "result_json" text,
+  "error" text,
+  "created_by" text REFERENCES "user"("id") ON DELETE SET NULL,
+  "created_at" integer NOT NULL,
+  "started_at" integer,
+  "finished_at" integer,
+  "updated_at" integer NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "jobs_status_created_idx" ON "jobs" ("status", "created_at" DESC);
+CREATE INDEX IF NOT EXISTS "jobs_creator_created_idx" ON "jobs" ("created_by", "created_at" DESC);
+`,
+  },
 ];
 
 const SCHEMA_MIGRATIONS_TABLE_SQL = `
