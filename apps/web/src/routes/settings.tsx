@@ -43,13 +43,31 @@ function SettingsPanelSkeleton() {
   );
 }
 
+const SETTINGS_SECTIONS = [
+  { id: "account", label: "Account" },
+  { id: "workspace", label: "Workspace" },
+  { id: "admin", label: "Administration" },
+] as const;
+
 const SETTINGS_TABS = [
-  { id: "connections", label: "Connections", icon: HardDrive, adminOnly: true },
-  { id: "users", label: "Users & access", icon: Users, adminOnly: true },
-  { id: "shares", label: "Shared links", icon: Link2, adminOnly: false },
-  { id: "profile", label: "Profile & security", icon: Shield, adminOnly: false },
-  { id: "search", label: "Search & previews", icon: Search, adminOnly: false },
-  { id: "activity", label: "Activity log", icon: Activity, adminOnly: false },
+  {
+    id: "profile",
+    label: "Profile & security",
+    icon: Shield,
+    section: "account",
+    adminOnly: false,
+  },
+  { id: "shares", label: "Shared links", icon: Link2, section: "workspace", adminOnly: false },
+  {
+    id: "search",
+    label: "Search & previews",
+    icon: Search,
+    section: "workspace",
+    adminOnly: false,
+  },
+  { id: "activity", label: "Activity log", icon: Activity, section: "workspace", adminOnly: false },
+  { id: "connections", label: "Connections", icon: HardDrive, section: "admin", adminOnly: true },
+  { id: "users", label: "Users & access", icon: Users, section: "admin", adminOnly: true },
 ] as const;
 
 export function SettingsPage() {
@@ -92,26 +110,36 @@ export function SettingsPage() {
       user={user}
       mode="settings"
       sidebarContent={
-        <nav className="space-y-1 pt-2">
-          <div className="px-2 pb-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            Settings
-          </div>
-          {visibleTabs.map(({ id, label, icon: Icon }) => (
-            <Link
-              key={id}
-              to="/settings/$tab"
-              params={{ tab: id }}
-              className={cn(
-                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
-                tab === id
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
-              )}
-            >
-              <Icon strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>{label}</span>
-            </Link>
-          ))}
+        <nav aria-label="Settings" className="space-y-4 pt-2">
+          {SETTINGS_SECTIONS.map((section) => {
+            const sectionTabs = visibleTabs.filter((t) => t.section === section.id);
+
+            if (sectionTabs.length === 0) return null;
+
+            return (
+              <div key={section.id} className="space-y-1">
+                <div className="px-2 pb-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {section.label}
+                </div>
+                {sectionTabs.map(({ id, label, icon: Icon }) => (
+                  <Link
+                    key={id}
+                    to="/settings/$tab"
+                    params={{ tab: id }}
+                    className={cn(
+                      "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      tab === id
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
+                    )}
+                  >
+                    <Icon strokeWidth={1.5} className="h-3.5 w-3.5" />
+                    <span>{label}</span>
+                  </Link>
+                ))}
+              </div>
+            );
+          })}
         </nav>
       }
       headerContent={
