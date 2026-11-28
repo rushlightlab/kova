@@ -304,7 +304,7 @@ describe("Performance Optimization Suite", () => {
       lastModified: new Date("2026-07-04T00:00:00Z"),
     });
 
-    const reindexRes = await app.request(`/api/buckets/${connectionId}/assets/reindex`, {
+    const reindexRes = await app.request(`/api/buckets/${connectionId}/assets/reindex?wait=1`, {
       method: "POST",
       headers: { cookie: adminCookie },
     });

@@ -14,6 +14,7 @@ export const user = sqliteTable("user", {
     .notNull()
     .default("member"),
   mustChangePassword: integer("must_change_password", { mode: "boolean" }).notNull().default(false),
+  disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -113,6 +114,7 @@ export const connections = sqliteTable("connections", {
   allowedBuckets: text("allowed_buckets"), // JSON string[] | null
   capabilitiesJson: text("capabilities_json"), // JSON ConnectionCapabilities | null
   lastTestedAt: integer("last_tested_at"),
+  lastTestJson: text("last_test_json"), // JSON ConnectionHealth | null
   accessKeyEnc: text("access_key_enc").notNull(),
   secretKeyEnc: text("secret_key_enc").notNull(),
   createdBy: text("created_by").references(() => user.id, {
@@ -265,5 +267,33 @@ export const objectIndex = sqliteTable(
   (table) => [
     uniqueIndex("object_index_unique_key_idx").on(table.connectionId, table.bucket, table.key),
     index("object_index_bucket_idx").on(table.connectionId, table.bucket),
+  ],
+);
+
+export const jobs = sqliteTable(
+  "jobs",
+  {
+    id: text("id").primaryKey(), // ULID
+    type: text("type").notNull(),
+    status: text("status", {
+      enum: ["queued", "running", "succeeded", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    lockKey: text("lock_key"),
+    progressCurrent: integer("progress_current").notNull().default(0),
+    progressTotal: integer("progress_total"),
+    paramsJson: text("params_json").notNull().default("{}"),
+    resultJson: text("result_json"),
+    error: text("error"),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: integer("created_at").notNull(),
+    startedAt: integer("started_at"),
+    finishedAt: integer("finished_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    index("jobs_status_created_idx").on(table.status, table.createdAt),
+    index("jobs_creator_created_idx").on(table.createdBy, table.createdAt),
   ],
 );

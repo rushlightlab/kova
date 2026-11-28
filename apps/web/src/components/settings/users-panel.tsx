@@ -1,14 +1,18 @@
 import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Ban,
   Copy,
   Eye,
   EyeOff,
   KeyRound,
+  Laptop,
+  MonitorSmartphone,
   Plus,
   RefreshCw,
   Shield,
   Trash2,
+  UserCheck,
   UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -42,6 +46,7 @@ import { useBucketOptions } from "@/hooks/use-bucket-options";
 import {
   ApiError,
   connectionsApi,
+  userAccessApi,
   usersApi,
   type ConnectionDto,
   type UserWithScopesDto,
@@ -62,6 +67,7 @@ const USER_FILTERS: FacetedFilterConfig[] = [
     options: [
       { label: "Active", value: "active" },
       { label: "Reset required", value: "reset_required" },
+      { label: "Disabled", value: "disabled" },
     ],
   },
 ];
@@ -91,10 +97,12 @@ function generateStrongPassword(): string {
   return base.sort(() => Math.random() - 0.5).join("");
 }
 
-export function UsersPanel() {
+export function UsersPanel({ currentUserId }: { currentUserId?: string }) {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [resetTarget, setResetTarget] = useState<UserWithScopesDto | null>(null);
+  const [sessionsTarget, setSessionsTarget] = useState<UserWithScopesDto | null>(null);
+  const [disableTarget, setDisableTarget] = useState<UserWithScopesDto | null>(null);
 
   const serverState = useServerTable({
     defaultPageSize: 10,
@@ -142,6 +150,36 @@ export function UsersPanel() {
     [queryClient],
   );
 
+  const handleDisable = useCallback(
+    async (u: UserWithScopesDto) => {
+      try {
+        const res = await userAccessApi.disable(u.id);
+        await queryClient.invalidateQueries({ queryKey: ["users"] });
+
+        const signedOut =
+          res.revokedSessions > 0 ? ` and signed out ${res.revokedSessions} session(s)` : "";
+
+        toast.success(`Disabled ${u.email}${signedOut}`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Could not disable user");
+      }
+    },
+    [queryClient],
+  );
+
+  const handleEnable = useCallback(
+    async (u: UserWithScopesDto) => {
+      try {
+        await userAccessApi.enable(u.id);
+        await queryClient.invalidateQueries({ queryKey: ["users"] });
+        toast.success(`Enabled ${u.email}`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Could not enable user");
+      }
+    },
+    [queryClient],
+  );
+
   const columns = useMemo<DataTableColumnDef<UserWithScopesDto>[]>(
     () => [
       {
@@ -172,7 +210,9 @@ export function UsersPanel() {
         enableSorting: false,
         header: ({ column }) => <DataTableColumnHeader column={column} title="Status" />,
         cell: ({ row }) =>
-          row.original.mustChangePassword ? (
+          row.original.disabled ? (
+            <Badge variant="destructive">Disabled</Badge>
+          ) : row.original.mustChangePassword ? (
             <Badge variant="amber">Reset required</Badge>
           ) : (
             <Badge variant="concrete">Active</Badge>
@@ -228,6 +268,7 @@ export function UsersPanel() {
         cell: ({ row }) => {
           const u = row.original;
           const isSoleAdmin = u.role === "admin" && adminCount <= 1;
+          const isSelf = u.id === currentUserId;
 
           return (
             <div className="flex items-center justify-end gap-1">
@@ -240,6 +281,46 @@ export function UsersPanel() {
                 <KeyRound strokeWidth={1.5} className="h-3 w-3" />
                 <span>Reset</span>
               </Button>
+              <HintTooltip content="Signed-in devices">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Sessions for ${u.email}`}
+                  className="h-7 w-7 text-muted-foreground"
+                  onClick={() => setSessionsTarget(u)}
+                >
+                  <MonitorSmartphone strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
+              {u.disabled ? (
+                <HintTooltip content="Enable sign-in">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`Enable ${u.email}`}
+                    className="h-7 w-7 text-muted-foreground"
+                    onClick={() => void handleEnable(u)}
+                  >
+                    <UserCheck strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
+              ) : (
+                <HintTooltip
+                  content={isSelf ? "You cannot disable your own account" : "Disable sign-in"}
+                  wrapDisabled={isSelf}
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={isSelf}
+                    aria-label={`Disable ${u.email}`}
+                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => setDisableTarget(u)}
+                  >
+                    <Ban strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
+              )}
               <HintTooltip
                 content={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
                 wrapDisabled={isSoleAdmin}
@@ -260,7 +341,7 @@ export function UsersPanel() {
         },
       },
     ],
-    [adminCount],
+    [adminCount, currentUserId, handleEnable],
   );
 
   return (
@@ -351,6 +432,29 @@ export function UsersPanel() {
           if (deleteTarget) await handleDelete(deleteTarget);
         }}
       />
+
+      <ConfirmDialog
+        open={disableTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDisableTarget(null);
+        }}
+        title="Disable this account?"
+        description={
+          <>
+            <span className="font-mono text-foreground">{disableTarget?.email}</span> will be signed
+            out everywhere and can&apos;t sign in with a password, passkey or SSO until you enable
+            the account again. Their shares and access rules are kept.
+          </>
+        }
+        confirmLabel="Disable account"
+        onConfirm={async () => {
+          if (disableTarget) await handleDisable(disableTarget);
+        }}
+      />
+
+      {sessionsTarget && (
+        <UserSessionsDialog user={sessionsTarget} onClose={() => setSessionsTarget(null)} />
+      )}
 
       <CreateUserDialog
         open={createOpen}
@@ -838,6 +942,109 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function UserSessionsDialog({
+  user,
+  onClose,
+}: {
+  user: UserWithScopesDto;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [pendingId, setPendingId] = useState<string | null>(null);
+
+  const sessionsQuery = useQuery({
+    queryKey: ["users", "sessions", user.id],
+    queryFn: () => userAccessApi.sessions(user.id),
+  });
+
+  const sessions = sessionsQuery.data?.sessions ?? [];
+
+  const revoke = async (sessionId: string) => {
+    setPendingId(sessionId);
+
+    try {
+      const res = await userAccessApi.revokeSession(user.id, sessionId);
+      await queryClient.invalidateQueries({ queryKey: ["users", "sessions", user.id] });
+      toast.success(
+        sessionId === "all" ? `Signed out ${res.revoked} session(s)` : "Session signed out",
+      );
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not sign out session");
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Signed-in devices</DialogTitle>
+          <p className="font-mono text-[11px] text-muted-foreground">{user.email}</p>
+        </DialogHeader>
+
+        {sessionsQuery.isError ? (
+          <InlineError
+            error={sessionsQuery.error}
+            fallback="Could not load sessions."
+            onRetry={() => void sessionsQuery.refetch()}
+          />
+        ) : sessionsQuery.isLoading ? (
+          <div className="py-6 text-center font-mono text-xs text-muted-foreground">Loading…</div>
+        ) : sessions.length === 0 ? (
+          <div className="py-6 text-center font-mono text-xs text-muted-foreground">
+            No active sessions.
+          </div>
+        ) : (
+          <div className="max-h-[320px] divide-y divide-border overflow-y-auto">
+            {sessions.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 font-mono text-xs">
+                      <span className="truncate">{s.ipAddress || "Unknown address"}</span>
+                      {s.isCurrent && <Badge variant="emerald">This session</Badge>}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-muted-foreground">
+                      {s.userAgent || "Unknown browser"} · active{" "}
+                      {new Date(s.updatedAt).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0"
+                  aria-label="Sign out session"
+                  disabled={pendingId !== null}
+                  onClick={() => void revoke(s.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={sessions.length === 0 || pendingId !== null}
+            onClick={() => void revoke("all")}
+          >
+            Sign out everywhere
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

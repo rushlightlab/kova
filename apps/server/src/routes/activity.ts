@@ -1,19 +1,20 @@
-import { and, desc, eq, gte, inArray, lt } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { auditPolicySchema, ruleMatchesScope, type ScopePermission } from "@kova/shared";
+import {
+  auditPolicySchema,
+  normalizeScopePrefix,
+  ruleMatchesScope,
+  type ScopePermission,
+} from "@kova/shared";
 import { getAuditPolicy, invalidateAuditPolicyCache } from "../audit/policy";
+import type { ActivityWebhookDispatcher } from "../audit/webhook";
 import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAdmin, requireAuth, type AppVariables } from "../auth/middleware";
 import type { KovaDb } from "../db/client";
 import { activityLogs, appSettings, connectionPermissions } from "../db/schema";
-import {
-  compareNullableNumbers,
-  compareNullableStrings,
-  paginateRows,
-  parseCsvFilter,
-  parseTableQuery,
-} from "../http/table-query";
+import { parseCsvFilter, parseTableQuery } from "../http/table-query";
+import { validateEndpointUrl } from "../security/ssrf";
 
 export { getAuditPolicy };
 
@@ -58,18 +59,235 @@ export function csvEscape(v: string | number | null | undefined): string {
   return s;
 }
 
+type ActivityRowValue = typeof activityLogs.$inferSelect;
+
+interface MemberActivityRule {
+  connectionId: string;
+  bucket: string | null;
+  prefix: string | null;
+  permissions: ScopePermission[];
+}
+
+interface ActivityFilterParams {
+  action?: string;
+  category?: string;
+  status?: string;
+  window?: string;
+  q?: string;
+}
+
+interface ActivityQueryPlan {
+  /** False when a filter can never match (e.g. unknown category). */
+  satisfiable: boolean;
+  scope: SQL | undefined;
+  filters: SQL[];
+  /** Filters except `action` and `q`, used to list the selectable actions. */
+  facetFilters: SQL[];
+  memberRules: MemberActivityRule[] | null;
+}
+
+const EXPORT_BATCH_SIZE = 500;
+
+const ACTIVITY_SORT_COLUMNS = {
+  action: activityLogs.action,
+  category: activityLogs.category,
+  status: activityLogs.status,
+  actorName: activityLogs.actorName,
+  createdAt: activityLogs.createdAt,
+} as const;
+
+function isActivitySortKey(key: string): key is keyof typeof ACTIVITY_SORT_COLUMNS {
+  return Object.hasOwn(ACTIVITY_SORT_COLUMNS, key);
+}
+
+/**
+ * Members see their own auth/share events plus rows inside scopes that grant
+ * `activity:read`; the same rule `ruleMatchesScope` applies, expressed in SQL.
+ */
+function memberScopeCondition(userId: string, rules: MemberActivityRule[]): SQL | undefined {
+  const own = and(
+    inArray(activityLogs.category, ["auth", "share"]),
+    eq(activityLogs.actorId, userId),
+  );
+
+  const scoped: SQL[] = [];
+
+  for (const rule of rules) {
+    if (!rule.permissions.includes("activity:read")) continue;
+
+    const parts: SQL[] = [eq(activityLogs.connectionId, rule.connectionId)];
+
+    if (rule.bucket !== null) {
+      parts.push(eq(activityLogs.bucket, rule.bucket));
+    }
+
+    const prefix = normalizeScopePrefix(rule.prefix);
+
+    if (prefix) {
+      parts.push(sql`substr(${activityLogs.key}, 1, ${prefix.length}) = ${prefix}`);
+    }
+
+    const clause = and(...parts);
+
+    if (clause) scoped.push(clause);
+  }
+
+  return or(own, ...scoped);
+}
+
+function buildFilterConditions(params: ActivityFilterParams) {
+  const facetFilters: SQL[] = [];
+  const categorySet = parseCsvFilter(params.category);
+  const statusSet = parseCsvFilter(params.status);
+  const validCategories: ActivityCategoryValue[] = [];
+  const validStatuses: ActivityStatusValue[] = [];
+
+  for (const entry of categorySet) {
+    const cat = toValidActivityCategory(entry);
+
+    if (cat) validCategories.push(cat);
+  }
+
+  for (const entry of statusSet) {
+    const st = toValidActivityStatus(entry);
+
+    if (st) validStatuses.push(st);
+  }
+
+  const satisfiable =
+    !(categorySet.size > 0 && validCategories.length === 0) &&
+    !(statusSet.size > 0 && validStatuses.length === 0);
+
+  if (validCategories.length > 0) {
+    facetFilters.push(inArray(activityLogs.category, validCategories));
+  }
+
+  if (validStatuses.length > 0) {
+    facetFilters.push(inArray(activityLogs.status, validStatuses));
+  }
+
+  if (params.window === "24h") {
+    facetFilters.push(gte(activityLogs.createdAt, Date.now() - 24 * 3600_000));
+  } else if (params.window === "7d") {
+    facetFilters.push(gte(activityLogs.createdAt, Date.now() - 7 * 24 * 3600_000));
+  }
+
+  const filters = [...facetFilters];
+  const actionSet = parseCsvFilter(params.action);
+
+  if (actionSet.size > 0) {
+    filters.push(inArray(sql`lower(${activityLogs.action})`, [...actionSet]));
+  }
+
+  const q = params.q?.trim().toLowerCase() ?? "";
+
+  if (q) {
+    filters.push(
+      sql`instr(lower(${activityLogs.action} || ' ' || ${activityLogs.actorName} || ' ' || coalesce(${activityLogs.actorEmail}, '') || ' ' || coalesce(${activityLogs.connectionName}, '') || ' ' || coalesce(${activityLogs.bucket}, '') || ' ' || coalesce(${activityLogs.key}, '')), ${q}) > 0`,
+    );
+  }
+
+  return { satisfiable, filters, facetFilters };
+}
+
+function parseMetadata(raw: string): AuditMetadata {
+  // SAFETY: activity_logs.metadata is written via recordActivity as AuditMetadata JSON.
+  return JSON.parse(raw) as AuditMetadata;
+}
+
+const moveMetadataSchema = z.object({ dest_key: z.string().optional() }).passthrough();
+
+/** Hides move/rename destinations that fall outside the member's readable scopes. */
+function maskOutOfScopeDestination(
+  row: ActivityRowValue,
+  memberRules: MemberActivityRule[] | null,
+): ActivityRowValue {
+  if (!memberRules || !row.connectionId) return row;
+
+  const mdParsed = moveMetadataSchema.safeParse(JSON.parse(row.metadata));
+  const destKey = mdParsed.success ? (mdParsed.data.dest_key ?? null) : null;
+
+  if (!mdParsed.success || !destKey) return row;
+
+  const visible = memberRules.some((r) =>
+    ruleMatchesScope(r, {
+      connectionId: row.connectionId!,
+      bucket: row.bucket,
+      key: destKey,
+      permission: "activity:read",
+    }),
+  );
+
+  if (visible) return row;
+
+  return {
+    ...row,
+    metadata: JSON.stringify({ ...mdParsed.data, dest_key: "[outside your scope]" }),
+  };
+}
+
+function toActivityJson(row: ActivityRowValue) {
+  return { ...row, metadata: parseMetadata(row.metadata) };
+}
+
+function toActivityCsvLine(row: ActivityRowValue): string {
+  return [
+    csvEscape(row.id),
+    csvEscape(new Date(row.createdAt).toISOString()),
+    csvEscape(row.category),
+    csvEscape(row.action),
+    csvEscape(row.status),
+    csvEscape(row.actorName),
+    csvEscape(row.actorEmail),
+    csvEscape(row.connectionName),
+    csvEscape(row.bucket),
+    csvEscape(row.key),
+    csvEscape(row.ipAddress),
+  ].join(",");
+}
+
+const ACTIVITY_CSV_HEADER =
+  "id,created_at,category,action,status,actor_name,actor_email,connection_name,bucket,key,ip_address";
+
 export function createActivityRoutes(db: KovaDb) {
   const app = new Hono<{ Variables: AppVariables }>();
 
+  async function planQuery(
+    currentUser: { id: string; role: string },
+    params: ActivityFilterParams,
+  ): Promise<ActivityQueryPlan> {
+    const { satisfiable, filters, facetFilters } = buildFilterConditions(params);
+
+    if (currentUser.role === "admin") {
+      return { satisfiable, scope: undefined, filters, facetFilters, memberRules: null };
+    }
+
+    const perms = await db
+      .select()
+      .from(connectionPermissions)
+      .where(eq(connectionPermissions.userId, currentUser.id));
+
+    const memberRules = perms.map((p) => ({
+      connectionId: p.connectionId,
+      bucket: p.bucket,
+      prefix: p.prefix,
+      // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
+      permissions: JSON.parse(p.permissions) as ScopePermission[],
+    }));
+
+    return {
+      satisfiable,
+      scope: memberScopeCondition(currentUser.id, memberRules),
+      filters,
+      facetFilters,
+      memberRules,
+    };
+  }
+
   async function queryScopedLogs(
     currentUser: { id: string; role: string },
-    params: {
+    params: ActivityFilterParams & {
       cursor?: string;
-      action?: string;
-      category?: string;
-      status?: string;
-      window?: string;
-      q?: string;
       sortBy?: string;
       sortDir?: "asc" | "desc";
       page?: number;
@@ -77,224 +295,86 @@ export function createActivityRoutes(db: KovaDb) {
       limit: number;
     },
   ) {
-    const conditions = [];
+    const plan = await planQuery(currentUser, params);
+    const pageSize = params.pageSize ?? params.limit;
 
-    if (params.cursor) {
-      conditions.push(lt(activityLogs.id, params.cursor));
-    }
-
-    const actionSet = parseCsvFilter(params.action);
-    const categorySet = parseCsvFilter(params.category);
-    const statusSet = parseCsvFilter(params.status);
-
-    const validCategories: ActivityCategoryValue[] = [];
-
-    for (const entry of categorySet) {
-      const cat = toValidActivityCategory(entry);
-
-      if (cat) validCategories.push(cat);
-    }
-
-    const validStatuses: ActivityStatusValue[] = [];
-
-    for (const entry of statusSet) {
-      const st = toValidActivityStatus(entry);
-
-      if (st) validStatuses.push(st);
-    }
-
-    if (
-      (categorySet.size > 0 && validCategories.length === 0) ||
-      (statusSet.size > 0 && validStatuses.length === 0)
-    ) {
+    if (!plan.satisfiable) {
       return {
         items: [],
         nextCursor: null,
         availableActions: [],
-        pagination: {
-          page: params.page ?? 1,
-          pageSize: params.pageSize ?? params.limit,
-          total: 0,
-          pageCount: 1,
-        },
+        pagination: { page: params.page ?? 1, pageSize, total: 0, pageCount: 1 },
       };
     }
 
-    if (validCategories.length > 0) {
-      conditions.push(inArray(activityLogs.category, validCategories));
-    }
+    const where = and(plan.scope, ...plan.filters);
 
-    if (validStatuses.length > 0) {
-      conditions.push(inArray(activityLogs.status, validStatuses));
-    }
-
-    if (params.window === "24h") {
-      conditions.push(gte(activityLogs.createdAt, Date.now() - 24 * 3600_000));
-    } else if (params.window === "7d") {
-      conditions.push(gte(activityLogs.createdAt, Date.now() - 7 * 24 * 3600_000));
-    }
-
-    const rawRows = await db
-      .select()
+    const facetRows = await db
+      .selectDistinct({ action: activityLogs.action })
       .from(activityLogs)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(activityLogs.id))
-      .limit(2000);
+      .where(and(plan.scope, ...plan.facetFilters))
+      .orderBy(asc(activityLogs.action))
+      .limit(500);
 
-    let memberRules: Array<{
-      connectionId: string;
-      bucket: string | null;
-      prefix: string | null;
-      permissions: ScopePermission[];
-    }> = [];
-
-    if (currentUser.role !== "admin") {
-      const perms = await db
-        .select()
-        .from(connectionPermissions)
-        .where(eq(connectionPermissions.userId, currentUser.id));
-
-      memberRules = perms.map((p) => {
-        // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
-        const permissions = JSON.parse(p.permissions) as ScopePermission[];
-
-        return {
-          connectionId: p.connectionId,
-          bucket: p.bucket,
-          prefix: p.prefix,
-          permissions,
-        };
-      });
-    }
-
-    const qLower = params.q?.trim().toLowerCase() ?? "";
-    const availableActionSet = new Set<string>();
-
-    const filtered = rawRows.filter((row) => {
-      if (currentUser.role !== "admin") {
-        // Members see own auth/share events or scoped activity:read events
-        const isOwnAuthOrShare =
-          (row.category === "auth" || row.category === "share") && row.actorId === currentUser.id;
-
-        const matchesScope =
-          Boolean(row.connectionId) &&
-          memberRules.some((r) =>
-            ruleMatchesScope(r, {
-              connectionId: row.connectionId!,
-              bucket: row.bucket,
-              key: row.key,
-              permission: "activity:read",
-            }),
-          );
-
-        if (!isOwnAuthOrShare && !matchesScope) return false;
-      }
-
-      if (categorySet.size > 0 && !categorySet.has(row.category.toLowerCase())) {
-        return false;
-      }
-
-      if (statusSet.size > 0 && !statusSet.has(row.status.toLowerCase())) {
-        return false;
-      }
-
-      availableActionSet.add(row.action);
-
-      if (actionSet.size > 0 && !actionSet.has(row.action.toLowerCase())) {
-        return false;
-      }
-
-      if (qLower) {
-        const haystack = [
-          row.action,
-          row.actorName,
-          row.actorEmail,
-          row.connectionName,
-          row.bucket,
-          row.key,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-
-        if (!haystack.includes(qLower)) return false;
-      }
-
-      return true;
-    });
-
-    const availableActions = Array.from(availableActionSet).sort();
-
-    const moveMetadataSchema = z.object({ dest_key: z.string().optional() }).passthrough();
-
-    const visible = filtered.map((row) => {
-      if (currentUser.role === "admin" || !row.connectionId) return row;
-
-      const mdParsed = moveMetadataSchema.safeParse(JSON.parse(row.metadata));
-      const destKey = mdParsed.success ? (mdParsed.data.dest_key ?? null) : null;
-
-      if (
-        mdParsed.success &&
-        destKey &&
-        !memberRules.some((r) =>
-          ruleMatchesScope(r, {
-            connectionId: row.connectionId!,
-            bucket: row.bucket,
-            key: destKey,
-            permission: "activity:read",
-          }),
-        )
-      ) {
-        return {
-          ...row,
-          metadata: JSON.stringify({ ...mdParsed.data, dest_key: "[outside your scope]" }),
-        };
-      }
-
-      return row;
-    });
-
-    const dir = params.sortDir === "asc" ? 1 : -1;
-
-    if (params.sortBy) {
-      visible.sort((a, b) => {
-        if (params.sortBy === "action") return compareNullableStrings(a.action, b.action) * dir;
-
-        if (params.sortBy === "category") {
-          return compareNullableStrings(a.category, b.category) * dir;
-        }
-
-        if (params.sortBy === "status") return compareNullableStrings(a.status, b.status) * dir;
-
-        if (params.sortBy === "actorName") {
-          return compareNullableStrings(a.actorName, b.actorName) * dir;
-        }
-
-        return compareNullableNumbers(a.createdAt, b.createdAt) * dir;
-      });
-    }
+    const availableActions = facetRows.map((r) => r.action);
+    const [countRow] = await db.select({ total: count() }).from(activityLogs).where(where);
+    const total = countRow?.total ?? 0;
 
     if (params.page !== undefined && params.pageSize !== undefined) {
-      const { items, pagination } = paginateRows(visible, params.page, params.pageSize);
+      const pageCount = Math.max(1, Math.ceil(total / params.pageSize));
+      const page = Math.min(params.page, pageCount);
+      const direction = params.sortDir === "asc" ? asc : desc;
 
-      const nextCursor =
-        pagination.page < pagination.pageCount ? (items[items.length - 1]?.id ?? null) : null;
+      const sortColumn =
+        params.sortBy && isActivitySortKey(params.sortBy)
+          ? ACTIVITY_SORT_COLUMNS[params.sortBy]
+          : null;
 
-      return { items, nextCursor, pagination, availableActions };
+      const rows = await db
+        .select()
+        .from(activityLogs)
+        .where(where)
+        .orderBy(
+          ...(sortColumn
+            ? [direction(sortColumn), direction(activityLogs.id)]
+            : [desc(activityLogs.id)]),
+        )
+        .limit(params.pageSize)
+        .offset((page - 1) * params.pageSize);
+
+      const items = rows.map((row) => maskOutOfScopeDestination(row, plan.memberRules));
+      const nextCursor = page < pageCount ? (items[items.length - 1]?.id ?? null) : null;
+
+      return {
+        items,
+        nextCursor,
+        availableActions,
+        pagination: { page, pageSize: params.pageSize, total, pageCount },
+      };
     }
 
-    const page = visible.slice(0, params.limit);
-    const nextCursor = visible.length > params.limit ? (page[page.length - 1]?.id ?? null) : null;
+    const rows = await db
+      .select()
+      .from(activityLogs)
+      .where(and(where, params.cursor ? lt(activityLogs.id, params.cursor) : undefined))
+      .orderBy(desc(activityLogs.id))
+      .limit(params.limit + 1);
+
+    const hasMore = rows.length > params.limit;
+
+    const items = rows
+      .slice(0, params.limit)
+      .map((row) => maskOutOfScopeDestination(row, plan.memberRules));
 
     return {
-      items: page,
-      nextCursor,
+      items,
+      nextCursor: hasMore ? (items[items.length - 1]?.id ?? null) : null,
       availableActions,
       pagination: {
         page: 1,
         pageSize: params.limit,
-        total: visible.length,
-        pageCount: Math.max(1, Math.ceil(visible.length / params.limit)),
+        total,
+        pageCount: Math.max(1, Math.ceil(total / params.limit)),
       },
     };
   }
@@ -321,93 +401,133 @@ export function createActivityRoutes(db: KovaDb) {
     });
 
     return c.json({
-      items: items.map((r) => {
-        // SAFETY: activity_logs.metadata is written via recordActivity as AuditMetadata JSON.
-        const metadata = JSON.parse(r.metadata) as AuditMetadata;
-
-        return {
-          ...r,
-          metadata,
-        };
-      }),
+      items: items.map(toActivityJson),
       nextCursor,
       pagination,
       availableActions,
     });
   });
 
-  // Export filtered activity log as CSV or JSON
+  // Export every matching row as streamed CSV or JSON (cursor-batched through SQLite)
   app.get("/export", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const format = c.req.query("format") === "csv" ? "csv" : "json";
 
-    const { items } = await queryScopedLogs(currentUser, {
+    const plan = await planQuery(currentUser, {
       action: c.req.query("action") || undefined,
       category: c.req.query("category") || undefined,
       status: c.req.query("status") || undefined,
       window: c.req.query("window") || undefined,
       q: c.req.query("q") || undefined,
-      limit: 500,
     });
 
-    if (format === "csv") {
-      const header =
-        "id,created_at,category,action,status,actor_name,actor_email,connection_name,bucket,key,ip_address";
+    const where = and(plan.scope, ...plan.filters);
+    const encoder = new TextEncoder();
+    let cursor: string | null = null;
+    let written = 0;
+    let finished = !plan.satisfiable;
 
-      const lines = items.map((r) =>
-        [
-          csvEscape(r.id),
-          csvEscape(new Date(r.createdAt).toISOString()),
-          csvEscape(r.category),
-          csvEscape(r.action),
-          csvEscape(r.status),
-          csvEscape(r.actorName),
-          csvEscape(r.actorEmail),
-          csvEscape(r.connectionName),
-          csvEscape(r.bucket),
-          csvEscape(r.key),
-          csvEscape(r.ipAddress),
-        ].join(","),
-      );
+    const encodeRow = (row: ActivityRowValue) =>
+      format === "csv"
+        ? `\n${toActivityCsvLine(row)}`
+        : `${written === 0 ? "\n" : ",\n"}${JSON.stringify(toActivityJson(row))}`;
 
-      return new Response([header, ...lines].join("\n"), {
-        status: 200,
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="kova-activity.csv"',
-        },
-      });
-    }
-
-    return new Response(
-      JSON.stringify(
-        items.map((r) => {
-          // SAFETY: activity_logs.metadata is written via recordActivity as AuditMetadata JSON.
-          const metadata = JSON.parse(r.metadata) as AuditMetadata;
-
-          return {
-            ...r,
-            metadata,
-          };
-        }),
-        null,
-        2,
-      ),
-      {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="kova-activity.json"',
-        },
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(format === "csv" ? ACTIVITY_CSV_HEADER : "["));
       },
-    );
+      async pull(controller) {
+        if (finished) {
+          if (format === "json") controller.enqueue(encoder.encode(written > 0 ? "\n]\n" : "]\n"));
+          controller.close();
+
+          return;
+        }
+
+        const batch = await db
+          .select()
+          .from(activityLogs)
+          .where(and(where, cursor ? lt(activityLogs.id, cursor) : undefined))
+          .orderBy(desc(activityLogs.id))
+          .limit(EXPORT_BATCH_SIZE);
+
+        let chunk = "";
+
+        for (const row of batch) {
+          chunk += encodeRow(maskOutOfScopeDestination(row, plan.memberRules));
+          written++;
+        }
+
+        if (chunk) controller.enqueue(encoder.encode(chunk));
+
+        cursor = batch[batch.length - 1]?.id ?? cursor;
+        finished = batch.length < EXPORT_BATCH_SIZE;
+      },
+    });
+
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type":
+          format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="kova-activity.${format}"`,
+        "Cache-Control": "no-store",
+      },
+    });
   });
 
   return app;
 }
 
-export function createActivitySettingsRoutes(db: KovaDb) {
+export interface ActivitySettingsRouteOptions {
+  webhook?: ActivityWebhookDispatcher;
+  allowPrivateEndpoints?: boolean;
+}
+
+const webhookTestBodySchema = z.object({ url: z.string().trim().url().optional() });
+
+export function createActivitySettingsRoutes(
+  db: KovaDb,
+  options: ActivitySettingsRouteOptions = {},
+) {
   const app = new Hono<{ Variables: AppVariables }>();
+  const allowPrivateEndpoints = options.allowPrivateEndpoints ?? false;
+
+  // Webhook delivery stats since server start (Admin only)
+  app.get("/webhook", requireAdmin(), async (c) => {
+    const policy = await getAuditPolicy(db);
+
+    return c.json({
+      configured: Boolean(policy.webhookUrl),
+      url: policy.webhookUrl,
+      stats: options.webhook?.stats() ?? null,
+    });
+  });
+
+  // Send one synthetic event to the configured (or a candidate) webhook URL (Admin only)
+  app.post("/webhook/test", requireAdmin(), async (c) => {
+    const actor = c.get("user")!;
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = webhookTestBodySchema.safeParse(body ?? {});
+
+    if (!parsed.success) {
+      return c.json({ error: "Invalid webhook URL", code: "VALIDATION_ERROR" }, 400);
+    }
+
+    const url = parsed.data.url ?? (await getAuditPolicy(db)).webhookUrl;
+
+    if (!url) {
+      return c.json({ error: "No webhook URL is configured", code: "WEBHOOK_NOT_CONFIGURED" }, 400);
+    }
+
+    if (!options.webhook) {
+      return c.json({ error: "Webhook delivery is unavailable", code: "WEBHOOK_DISABLED" }, 503);
+    }
+
+    const result = await options.webhook.sendTest(url, actor);
+
+    return c.json(result);
+  });
 
   // Read-only policy summary for all authenticated users (admins receive webhookUrl)
   app.get("/", requireAuth(), async (c) => {
@@ -452,6 +572,19 @@ export function createActivitySettingsRoutes(db: KovaDb) {
 
     const previous = await getAuditPolicy(db);
     const next = parsed.data;
+
+    if (next.webhookUrl) {
+      // Static check here (no DNS); delivery re-validates with DNS before every POST.
+      const ssrf = await validateEndpointUrl(next.webhookUrl, {
+        allowPrivateEndpoints,
+        skipDnsLookup: true,
+      });
+
+      if (!ssrf.allowed) {
+        return c.json({ error: ssrf.reason, code: "WEBHOOK_BLOCKED" }, 400);
+      }
+    }
+
     const now = Date.now();
 
     const entries: Array<[string, unknown]> = [

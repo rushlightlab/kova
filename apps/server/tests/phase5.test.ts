@@ -176,7 +176,7 @@ describe("Phase 5 Head, ETag Conflict Edit, Metadata & FTS5 Bucket Reindex", () 
     expect(copyInputs.at(-1)?.["MetadataDirective"]).toBe("REPLACE");
 
     // 5. Full bucket FTS5 reindex + status + search
-    const reindexRes = await app.request(`/api/buckets/${connection.id}/assets/reindex`, {
+    const reindexRes = await app.request(`/api/buckets/${connection.id}/assets/reindex?wait=1`, {
       method: "POST",
       headers: { cookie },
     });

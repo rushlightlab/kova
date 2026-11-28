@@ -1,7 +1,16 @@
 import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams, useSearch } from "@tanstack/react-router";
-import { Activity, ChevronRight, HardDrive, Link2, Search, Shield, Users } from "lucide-react";
+import {
+  Activity,
+  ChevronRight,
+  HardDrive,
+  Link2,
+  Search,
+  Server,
+  Shield,
+  Users,
+} from "lucide-react";
 import { KovaShell } from "@/components/kova-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { authApi } from "@/lib/api";
@@ -25,6 +34,10 @@ const LazySearchPanel = lazy(() =>
 
 const LazySharesPanel = lazy(() =>
   import("@/components/settings/shares-panel").then((m) => ({ default: m.SharesPanel })),
+);
+
+const LazySystemPanel = lazy(() =>
+  import("@/components/settings/system-panel").then((m) => ({ default: m.SystemPanel })),
 );
 
 const LazyUsersPanel = lazy(() =>
@@ -68,6 +81,7 @@ const SETTINGS_TABS = [
   { id: "activity", label: "Activity log", icon: Activity, section: "workspace", adminOnly: false },
   { id: "connections", label: "Connections", icon: HardDrive, section: "admin", adminOnly: true },
   { id: "users", label: "Users & access", icon: Users, section: "admin", adminOnly: true },
+  { id: "system", label: "System", icon: Server, section: "admin", adminOnly: true },
 ] as const;
 
 export function SettingsPage() {
@@ -161,13 +175,15 @@ export function SettingsPage() {
                 initialProvider={search.provider}
               />
             ) : tab === "users" ? (
-              <LazyUsersPanel />
+              <LazyUsersPanel currentUserId={user.id} />
             ) : tab === "shares" ? (
               <LazySharesPanel />
             ) : tab === "profile" ? (
               <LazyProfilePanel user={user} />
             ) : tab === "activity" ? (
               <LazyActivityPanel user={user} />
+            ) : tab === "system" ? (
+              <LazySystemPanel />
             ) : (
               <LazySearchPanel />
             )}

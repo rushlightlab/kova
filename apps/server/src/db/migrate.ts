@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import type { DatabaseHandle } from "./client";
 
 /**
@@ -208,7 +209,175 @@ CREATE TRIGGER IF NOT EXISTS "object_index_au" AFTER UPDATE ON "object_index" BE
 END;
 `;
 
+/**
+ * Numbered, append-only schema migrations applied after the idempotent baseline.
+ *
+ * Version 1 is the baseline: the pre-versioning schema plus the legacy ad-hoc
+ * ALTERs in `applyBaselineSchema`, which stay idempotent so databases created
+ * before `schema_migrations` existed upgrade in place. Every later schema change
+ * gets the next version number here; each one runs exactly once inside a
+ * transaction and is recorded in `schema_migrations`.
+ */
+export interface SchemaMigration {
+  version: number;
+  name: string;
+  sql: string;
+  /**
+   * For `ALTER TABLE ... ADD COLUMN` migrations: when the column already exists
+   * (e.g. added earlier by a legacy ad-hoc ALTER), record the version without
+   * running `sql`, so moving an old ALTER into a numbered migration is safe.
+   */
+  skipIfColumnExists?: { table: string; column: string };
+}
+
+/** Builds an idempotent numbered `ADD COLUMN` migration. */
+export function addColumnMigration(
+  version: number,
+  name: string,
+  table: string,
+  column: string,
+  definition: string,
+): SchemaMigration {
+  return {
+    version,
+    name,
+    sql: `ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition};`,
+    skipIfColumnExists: { table, column },
+  };
+}
+
+export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
+  { version: 1, name: "baseline", sql: "" },
+  {
+    version: 2,
+    name: "jobs",
+    sql: `
+CREATE TABLE IF NOT EXISTS "jobs" (
+  "id" text PRIMARY KEY NOT NULL,
+  "type" text NOT NULL,
+  "status" text DEFAULT 'queued' NOT NULL,
+  "lock_key" text,
+  "progress_current" integer DEFAULT 0 NOT NULL,
+  "progress_total" integer,
+  "params_json" text DEFAULT '{}' NOT NULL,
+  "result_json" text,
+  "error" text,
+  "created_by" text REFERENCES "user"("id") ON DELETE SET NULL,
+  "created_at" integer NOT NULL,
+  "started_at" integer,
+  "finished_at" integer,
+  "updated_at" integer NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "jobs_status_created_idx" ON "jobs" ("status", "created_at" DESC);
+CREATE INDEX IF NOT EXISTS "jobs_creator_created_idx" ON "jobs" ("created_by", "created_at" DESC);
+`,
+  },
+  addColumnMigration(3, "user_disabled", "user", "disabled", "integer DEFAULT 0 NOT NULL"),
+  addColumnMigration(4, "connection_last_test", "connections", "last_test_json", "text"),
+  // Per-share upload limits
+  addColumnMigration(5, "share_max_file_size", "share_links", "max_file_size", "integer"),
+  addColumnMigration(6, "share_allowed_extensions", "share_links", "allowed_extensions", "text"),
+  // Hashed share tokens at rest (existing rows are converted by hashLegacyShareTokens)
+  addColumnMigration(7, "share_token_enc", "share_links", "token_enc", "text"),
+  // Next: 8+. Append only; never renumber or edit a migration that has shipped.
+];
+
+const SCHEMA_MIGRATIONS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS "schema_migrations" (
+  "version" integer PRIMARY KEY NOT NULL,
+  "name" text NOT NULL,
+  "applied_at" integer NOT NULL
+);
+`;
+
+const MIGRATION_NAME_PATTERN = /^[a-z0-9_]+$/;
+
+async function columnExists(
+  handle: DatabaseHandle,
+  table: string,
+  column: string,
+): Promise<boolean> {
+  const rows = await handle.db.all<{ name: string }>(
+    sql`SELECT "name" FROM pragma_table_info(${table})`,
+  );
+
+  return rows.some((row) => row.name === column);
+}
+
 export async function runAutoMigrations(handle: DatabaseHandle): Promise<void> {
+  await applyBaselineSchema(handle);
+  await applyNumberedMigrations(handle, SCHEMA_MIGRATIONS);
+
+  if (!(await readForeignKeysEnabled(handle))) {
+    console.warn(
+      "[kova] SQLite foreign_keys is OFF for this connection; ON DELETE CASCADE rules will not run. " +
+        "Remote libSQL/Turso endpoints may ignore PRAGMA foreign_keys over HTTP.",
+    );
+  }
+}
+
+/**
+ * Applies every migration whose version is not yet recorded, in ascending order.
+ * Returns the versions applied by this call.
+ */
+export async function applyNumberedMigrations(
+  handle: DatabaseHandle,
+  migrations: readonly SchemaMigration[],
+): Promise<number[]> {
+  await handle.execRaw(SCHEMA_MIGRATIONS_TABLE_SQL);
+
+  const rows = await handle.db.all<{ version: number }>(
+    sql`SELECT "version" FROM "schema_migrations"`,
+  );
+
+  const applied = new Set(rows.map((row) => Number(row.version)));
+  const ordered = [...migrations].sort((a, b) => a.version - b.version);
+  const newlyApplied: number[] = [];
+
+  for (const migration of ordered) {
+    if (applied.has(migration.version)) continue;
+
+    if (!Number.isInteger(migration.version) || !MIGRATION_NAME_PATTERN.test(migration.name)) {
+      throw new Error(`Invalid schema migration definition: ${migration.version}`);
+    }
+
+    const record = `INSERT INTO "schema_migrations" ("version", "name", "applied_at") VALUES (${migration.version}, '${migration.name}', ${Date.now()});`;
+    const guard = migration.skipIfColumnExists;
+    const alreadyApplied = guard ? await columnExists(handle, guard.table, guard.column) : false;
+    const body = alreadyApplied ? "" : migration.sql;
+
+    try {
+      await handle.execRaw(["BEGIN;", body, record, "COMMIT;"].join("\n"));
+    } catch (err) {
+      await handle.execRaw("ROLLBACK;").catch(() => undefined);
+      const message = err instanceof Error ? err.message : String(err);
+
+      throw new Error(
+        `Schema migration ${migration.version} (${migration.name}) failed: ${message}`,
+      );
+    }
+
+    newlyApplied.push(migration.version);
+  }
+
+  return newlyApplied;
+}
+
+export async function readForeignKeysEnabled(handle: DatabaseHandle): Promise<boolean> {
+  try {
+    const rows = await handle.db.all<{ foreign_keys: number }>(sql`PRAGMA foreign_keys`);
+
+    return Number(rows[0]?.foreign_keys ?? 0) === 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotent pre-versioning schema (migration version 1). Safe to run on every
+ * startup; legacy ad-hoc ALTERs below should move into `SCHEMA_MIGRATIONS`.
+ */
+export async function applyBaselineSchema(handle: DatabaseHandle): Promise<void> {
   if (handle.driver === "libsql") {
     try {
       await handle.execRaw("PRAGMA foreign_keys = ON;");
@@ -239,27 +408,4 @@ export async function runAutoMigrations(handle: DatabaseHandle): Promise<void> {
   await handle.execRaw(
     'UPDATE "connection_permissions" SET "prefix" = "prefix" || \'/\' WHERE "prefix" IS NOT NULL AND "prefix" != \'\' AND substr("prefix", -1) != \'/\';',
   );
-
-  // Phase 8 SEC: per-share upload limits
-  await addColumnIfMissing(handle, "share_links", '"max_file_size" integer');
-  await addColumnIfMissing(handle, "share_links", '"allowed_extensions" text');
-
-  // Phase 8 SEC: hashed share tokens at rest (rows are converted by hashLegacyShareTokens)
-  await addColumnIfMissing(handle, "share_links", '"token_enc" text');
-}
-
-async function addColumnIfMissing(
-  handle: DatabaseHandle,
-  table: string,
-  columnDefinition: string,
-): Promise<void> {
-  try {
-    await handle.execRaw(`ALTER TABLE "${table}" ADD COLUMN ${columnDefinition};`);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-
-    if (!/duplicate column name/i.test(msg)) {
-      throw err;
-    }
-  }
 }

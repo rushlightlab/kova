@@ -16,14 +16,28 @@ import { handleGlobalError, normalizeBetterAuthResponse } from "./http/errors";
 import { etagMatches } from "./http/etag";
 import { createActivityRoutes, createActivitySettingsRoutes } from "./routes/activity";
 import { createAuthExtraRoutes } from "./routes/auth-extra";
+import { ActivityWebhookDispatcher } from "./audit/webhook";
+import { setActivityListener } from "./audit/writer";
 import { createBookmarksRoutes } from "./routes/bookmarks";
 import { createBucketsRoutes } from "./routes/buckets";
 import { createConnectionsRoutes } from "./routes/connections";
 import { createHealthRoute } from "./routes/health";
+import { createJobsRoutes } from "./routes/jobs";
+import { createBackupJobHandler } from "./jobs/backup-job";
+import { createReindexJobHandler } from "./jobs/reindex-job";
+import { createSystemRoutes } from "./routes/system";
+import {
+  createMetricsRoute,
+  createRequestObservability,
+  type AccessLogSink,
+} from "./observability/http";
+import { metrics } from "./observability/metrics";
+import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
+import { createUserAccessRoutes } from "./routes/user-access";
 import { createUsersRoutes } from "./routes/users";
 import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
@@ -41,6 +55,11 @@ export interface CreateAppOptions {
   storageCache?: StorageCache;
   startedAtMs?: number;
   staticDir?: string;
+  activityWebhook?: ActivityWebhookDispatcher;
+  jobRunner?: JobRunner;
+  /** Reports `draining` from /api/health once graceful shutdown starts. */
+  isDraining?: () => boolean;
+  accessLogSink?: AccessLogSink;
 }
 
 const CSRF_MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -86,6 +105,19 @@ export function createApp(options: CreateAppOptions) {
 
   const storageCache = options.storageCache ?? new StorageCache();
 
+  const activityWebhook =
+    options.activityWebhook ??
+    new ActivityWebhookDispatcher({
+      db: dbHandle.db,
+      allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+    });
+
+  setActivityListener(dbHandle.db, (row) => activityWebhook.handleActivity(row));
+
+  const jobRunner = options.jobRunner ?? new JobRunner(dbHandle.db);
+  jobRunner.register(createReindexJobHandler({ dbHandle, clientPool, cache: storageCache }));
+  jobRunner.register(createBackupJobHandler({ dbHandle, env, clientPool }));
+
   const app = new Hono<{ Variables: AppVariables }>();
   const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
   const servedIndexPath = join(staticDir, "index.html");
@@ -98,6 +130,42 @@ export function createApp(options: CreateAppOptions) {
   // Global error handler — consistent JSON errors, zero stack-trace leaks
   app.onError(handleGlobalError);
 
+  // Request id, Prometheus request metrics & structured JSON access log
+  metrics.setGauge("kova_jobs_active", "Background jobs currently running.", () =>
+    jobRunner.activeCount(),
+  );
+  metrics.setGauge("kova_jobs_queued", "Background jobs waiting to run.", () =>
+    jobRunner.queuedCount(),
+  );
+  metrics.setGauge(
+    "kova_webhook_queue_depth",
+    "Activity webhook events waiting to send.",
+    () => activityWebhook.stats().queueDepth,
+  );
+  metrics.setGauge(
+    "kova_webhook_events_sent_total",
+    "Activity webhook events delivered.",
+    () => activityWebhook.stats().sent,
+    "counter",
+  );
+  metrics.setGauge(
+    "kova_webhook_events_dropped_total",
+    "Activity webhook events dropped after retries or queue overflow.",
+    () => activityWebhook.stats().dropped,
+    "counter",
+  );
+  metrics.setGauge("kova_uptime_seconds", "Seconds since the server started.", () =>
+    Math.floor((Date.now() - startedAtMs) / 1000),
+  );
+  app.use(
+    "*",
+    createRequestObservability({
+      metrics,
+      accessLog: env.KOVA_ACCESS_LOG ?? env.NODE_ENV !== "test",
+      sink: options.accessLogSink,
+    }),
+  );
+
   // Global security headers, response compression & resolved client IP
   const responseCompressor = compress();
   app.use("*", securityHeadersMiddleware(isProd, isHttps, scriptHashes));
@@ -105,6 +173,7 @@ export function createApp(options: CreateAppOptions) {
     const reqPath = c.req.path;
 
     const skipCompression =
+      reqPath.startsWith("/api/system/backups/") ||
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/objects/zip" ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
@@ -125,7 +194,7 @@ export function createApp(options: CreateAppOptions) {
   });
 
   // Unauthenticated readiness probe for Docker HEALTHCHECK & reverse proxies
-  app.route("/api/health", createHealthRoute(dbHandle, startedAtMs));
+  app.route("/api/health", createHealthRoute(dbHandle, startedAtMs, options.isDraining));
 
   // Route-level body size caps on unauthenticated & small JSON endpoints
   app.use("/api/auth/*", sizeLimitMiddleware(64 * 1024));
@@ -340,6 +409,7 @@ export function createApp(options: CreateAppOptions) {
       env,
       clientPool,
       cache: storageCache,
+      jobRunner,
     }),
   );
   app.route(
@@ -361,13 +431,26 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
   app.route("/api/users", createUsersRoutes(dbHandle.db, auth, dbHandle));
+  app.route("/api/users", createUserAccessRoutes(dbHandle.db));
   app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }));
   app.route(
     "/api/public/shares",
     createPublicSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }),
   );
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
-  app.route("/api/settings/activity", createActivitySettingsRoutes(dbHandle.db));
+  app.route("/api/jobs", createJobsRoutes(jobRunner));
+  app.route("/api/metrics", createMetricsRoute({ metrics, token: env.KOVA_METRICS_TOKEN }));
+  app.route(
+    "/api/system",
+    createSystemRoutes({ dbHandle, env, jobRunner, clientPool, cache: storageCache }),
+  );
+  app.route(
+    "/api/settings/activity",
+    createActivitySettingsRoutes(dbHandle.db, {
+      webhook: activityWebhook,
+      allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+    }),
+  );
 
   // Fallback 404 for unknown API routes
   app.all("/api/*", (c) => {

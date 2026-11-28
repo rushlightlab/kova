@@ -1,6 +1,6 @@
 import type { IconColor, IconKind, ProviderKind } from "@kova/shared/providers";
 import type { AccountRole } from "@kova/shared/rbac";
-import type { ConnectionCapabilities } from "@kova/shared/schemas";
+import type { BackupSettings, ConnectionCapabilities } from "@kova/shared/schemas";
 
 export class ApiError extends Error {
   constructor(
@@ -37,6 +37,7 @@ export interface ConnectionDto {
   allowedBuckets: string[] | null;
   capabilities: ConnectionCapabilities | null;
   lastTestedAt: number | null;
+  health?: ConnectionHealthDto | null;
   accessKeyPreview: string;
   createdAt: number;
   updatedAt: number;
@@ -101,6 +102,7 @@ export interface UserWithScopesDto {
   email: string;
   role: AccountRole;
   mustChangePassword: boolean;
+  disabled?: boolean;
   createdAt: string;
   scopes: Array<{
     id: string;
@@ -185,6 +187,22 @@ export interface SearchHitDto {
   lastModified: number;
 }
 
+export interface ConnectionHealthDto {
+  ok: boolean;
+  corsConfigured: boolean | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  latencyMs: number;
+}
+
+export interface CorsRuleDto {
+  AllowedHeaders?: string[];
+  AllowedMethods?: string[];
+  AllowedOrigins?: string[];
+  ExposeHeaders?: string[];
+  MaxAgeSeconds?: number;
+}
+
 export interface ProbeResultDto {
   ok: boolean;
   latencyMs: number;
@@ -192,6 +210,9 @@ export interface ProbeResultDto {
   discoveredBuckets: string[];
   corsConfigured: boolean | null;
   error?: { code: string; message: string; hint?: string };
+  /** Origin (KOVA_BASE_URL) the recommended CORS rule allows. */
+  corsOrigin?: string;
+  recommendedCors?: CorsRuleDto[];
 }
 
 interface ApiErrorPayload {
@@ -436,6 +457,11 @@ export const connectionsApi = {
 
     return apiFetch<ProbeResultDto>(`/api/connections/${id}/test`, reqInit);
   },
+  applyCors: (connectionId: string, bucket: string) =>
+    apiFetch<{ ok: boolean; rules: CorsRuleDto[] }>(
+      `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/cors`,
+      { method: "PUT", body: JSON.stringify({}) },
+    ),
   testDraft: (body: {
     name?: string;
     provider: ProviderKind;
@@ -476,11 +502,26 @@ export const bucketsApi = {
     apiFetch<BucketIndexStatusDto>(
       `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/index-status`,
     ),
-  reindex: (connectionId: string, bucket: string) =>
-    apiFetch<{ indexedCount: number; durationMs: number }>(
+  startReindex: (connectionId: string, bucket: string) =>
+    apiFetch<{ job: JobDto }>(
       `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/reindex`,
       { method: "POST" },
     ),
+  /** Starts a background reindex job and resolves when it finishes. */
+  reindex: async (connectionId: string, bucket: string) => {
+    const { job } = await bucketsApi.startReindex(connectionId, bucket);
+    const finished = await jobsApi.waitFor(job.id);
+
+    if (finished.status !== "succeeded") {
+      throw new ApiError(409, "JOB_FAILED", finished.error ?? `Reindex ${finished.status}`);
+    }
+
+    return {
+      indexedCount: Number(finished.result?.["indexedCount"] ?? 0),
+      durationMs: Number(finished.result?.["durationMs"] ?? 0),
+      job: finished,
+    };
+  },
 };
 
 export const objectsApi = {
@@ -937,4 +978,156 @@ export const activityApi = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+};
+
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+export type JobStatusDto = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface JobDto {
+  id: string;
+  type: string;
+  status: JobStatusDto;
+  lockKey: string | null;
+  progressCurrent: number;
+  progressTotal: number | null;
+  params: Record<string, JsonValue>;
+  result: Record<string, JsonValue> | null;
+  error: string | null;
+  createdBy: string | null;
+  createdByName: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
+  cancelRequested: boolean;
+}
+
+export function isJobFinished(job: Pick<JobDto, "status">): boolean {
+  return job.status === "succeeded" || job.status === "failed" || job.status === "cancelled";
+}
+
+export const jobsApi = {
+  list: (params?: { status?: string; type?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+
+    if (params?.status) qs.set("status", params.status);
+
+    if (params?.type) qs.set("type", params.type);
+
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+    return apiFetch<{ jobs: JobDto[]; active: number; queued: number }>(`/api/jobs${suffix}`);
+  },
+  get: (id: string) => apiFetch<{ job: JobDto }>(`/api/jobs/${encodeURIComponent(id)}`),
+  cancel: (id: string) =>
+    apiFetch<{ job: JobDto }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  /** Polls a job until it succeeds, fails or is cancelled. */
+  waitFor: async (id: string, intervalMs = 750): Promise<JobDto> => {
+    for (;;) {
+      const { job } = await jobsApi.get(id);
+
+      if (isJobFinished(job)) return job;
+
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  },
+};
+
+export const userAccessApi = {
+  disable: (id: string) =>
+    apiFetch<{ ok: boolean; revokedSessions: number }>(
+      `/api/users/${encodeURIComponent(id)}/disable`,
+      { method: "POST" },
+    ),
+  enable: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/users/${encodeURIComponent(id)}/enable`, { method: "POST" }),
+  sessions: (id: string) =>
+    apiFetch<{ sessions: SessionDto[] }>(`/api/users/${encodeURIComponent(id)}/sessions`),
+  /** Pass `"all"` as sessionId to sign the user out everywhere. */
+  revokeSession: (id: string, sessionId: string) =>
+    apiFetch<{ ok: boolean; revoked: number }>(
+      `/api/users/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    ),
+};
+
+export interface BackupFileDto {
+  name: string;
+  size: number;
+  createdAt: number;
+}
+
+export interface BackupOverviewDto {
+  supported: boolean;
+  reason: string | null;
+  directory: string | null;
+  settings: BackupSettings;
+  backups: BackupFileDto[];
+  latest: BackupFileDto | null;
+  lastJob: JobDto | null;
+  nextScheduledAt: number | null;
+}
+
+export interface WebhookStatsDto {
+  queueDepth: number;
+  sent: number;
+  retried: number;
+  dropped: number;
+  lastAttemptAt: number | null;
+  lastSuccessAt: number | null;
+  lastError: { message: string; status: number | null; at: number } | null;
+  since: number;
+}
+
+export interface MultipartBucketSummaryDto {
+  connectionId: string;
+  connectionName: string;
+  bucket: string;
+  count: number;
+  olderCount: number;
+  totalSize: number;
+  sizeComplete: boolean;
+  error: string | null;
+}
+
+export const LATEST_BACKUP_DOWNLOAD_URL = "/api/system/backups/latest/download";
+
+export const systemApi = {
+  backups: () => apiFetch<BackupOverviewDto>("/api/system/backups"),
+  saveBackupSettings: (body: BackupSettings) =>
+    apiFetch<{ settings: BackupSettings }>("/api/system/backups/settings", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  backupNow: () => apiFetch<{ job: JobDto }>("/api/system/backups", { method: "POST" }),
+  storage: () =>
+    apiFetch<{ expiredShares: number; multipartDefaultHours: number }>("/api/system/storage"),
+  purgeExpiredShares: () =>
+    apiFetch<{ purged: number }>("/api/system/storage/shares/purge", { method: "POST" }),
+  scanMultipart: (olderThanHours: number) =>
+    apiFetch<{ olderThanHours: number; buckets: MultipartBucketSummaryDto[]; truncated: boolean }>(
+      `/api/system/storage/multipart?olderThanHours=${encodeURIComponent(String(olderThanHours))}`,
+    ),
+  cleanupMultipart: (connectionId: string, bucket: string, olderThanHours: number) =>
+    apiFetch<{ aborted: number; failed: number }>(
+      `/api/buckets/${encodeURIComponent(connectionId)}/${encodeURIComponent(bucket)}/cleanup-multipart`,
+      { method: "POST", body: JSON.stringify({ olderThanHours }) },
+    ),
+  webhook: () =>
+    apiFetch<{ configured: boolean; url: string | null; stats: WebhookStatsDto | null }>(
+      "/api/settings/activity/webhook",
+    ),
+  testWebhook: (url?: string) =>
+    apiFetch<{ ok: boolean; status: number | null; error: string | null; durationMs: number }>(
+      "/api/settings/activity/webhook/test",
+      { method: "POST", body: JSON.stringify(url ? { url } : {}) },
+    ),
 };
