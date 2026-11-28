@@ -38,6 +38,7 @@ export function CopyLinkMenu({
   isAdmin,
   triggerClassName,
   label = "Copy link",
+  compact = false,
 }: {
   connectionId: string;
   bucket: string;
@@ -46,6 +47,8 @@ export function CopyLinkMenu({
   isAdmin: boolean;
   triggerClassName?: string;
   label?: string;
+  /** Tall icon-over-label button for the phone action grid. */
+  compact?: boolean;
 }) {
   const durations = PRESIGN_DURATIONS.filter((d) => isAdmin || !d.adminOnly);
   const publicLinks = publicBaseUrl ? publicLinkFormats(publicBaseUrl, objectKey) : null;
@@ -68,11 +71,21 @@ export function CopyLinkMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="toolbar" className={cn(triggerClassName)}>
-          <Copy strokeWidth={1.5} className="h-3.5 w-3.5" />
-          <span>{label}</span>
-          <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-70" />
-        </Button>
+        {compact ? (
+          <Button
+            variant="outline"
+            className={cn("h-14 flex-col gap-1 px-1 font-mono text-[10px]", triggerClassName)}
+          >
+            <Copy strokeWidth={1.5} className="h-4 w-4" />
+            <span>{label}</span>
+          </Button>
+        ) : (
+          <Button variant="outline" size="toolbar" className={cn(triggerClassName)}>
+            <Copy strokeWidth={1.5} className="h-3.5 w-3.5" />
+            <span>{label}</span>
+            <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-70" />
+          </Button>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
         <DropdownMenuLabel className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">

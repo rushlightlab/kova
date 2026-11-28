@@ -1,7 +1,25 @@
-import { Download, FolderPlus, Link2, RefreshCw, Trash2, X } from "lucide-react";
+import {
+  Download,
+  FolderPlus,
+  LayoutGrid,
+  Link2,
+  List,
+  MoreHorizontal,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import type { BrowserPermissions } from "@/hooks/use-browser-permissions";
@@ -29,6 +47,10 @@ export interface BrowserToolbarProps {
   onShareFolder: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  /** Phone layout: secondary actions move into an overflow menu. */
+  mobile?: boolean;
+  viewMode?: "list" | "grid";
+  onViewModeChange?: (mode: "list" | "grid") => void;
 }
 
 export function BrowserToolbar({
@@ -51,6 +73,9 @@ export function BrowserToolbar({
   onShareFolder,
   refreshing,
   onRefresh,
+  mobile = false,
+  viewMode = "list",
+  onViewModeChange,
 }: BrowserToolbarProps) {
   return (
     <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-3.5">
@@ -122,78 +147,131 @@ export function BrowserToolbar({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <HintTooltip content="Index this bucket for instant ⌘ + K search" wrapDisabled={reindexing}>
-          <button
-            type="button"
-            disabled={reindexing}
-            onClick={onReindex}
-            className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground md:flex"
+      {mobile ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="icon-xs" className="h-7 w-7" aria-label="More actions">
+              <MoreHorizontal strokeWidth={1.5} className="h-3.5 w-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuItem disabled={!permissions.can("createFolder")} onSelect={onNewFolder}>
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>New folder</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!permissions.can("share")} onSelect={onShareFolder}>
+              <Link2 className="h-3.5 w-3.5" />
+              <span>{folderShared ? "Manage folder share" : "Share folder"}</span>
+            </DropdownMenuItem>
+            {onViewModeChange && (
+              <DropdownMenuItem
+                onSelect={() => onViewModeChange(viewMode === "list" ? "grid" : "list")}
+              >
+                {viewMode === "list" ? (
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                ) : (
+                  <List className="h-3.5 w-3.5" />
+                )}
+                <span>{viewMode === "list" ? "Grid view" : "List view"}</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={refreshing} onSelect={onRefresh}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Refresh</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={reindexing} onSelect={onReindex}>
+              <Search className="h-3.5 w-3.5" />
+              <span>
+                {reindexing
+                  ? "Indexing..."
+                  : indexedCount > 0
+                    ? `Re-index (${indexedCount} indexed)`
+                    : "Index for search"}
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1.5">
+          <HintTooltip
+            content="Index this bucket for instant ⌘ + K search"
+            wrapDisabled={reindexing}
           >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                indexedCount > 0 ? "bg-emerald-500" : "bg-muted-foreground/40",
-              )}
-            />
-            <span>
-              {reindexing
-                ? "Indexing..."
-                : indexedCount > 0
-                  ? `${indexedCount} indexed`
-                  : "Index search"}
-            </span>
-            <RefreshCw
-              strokeWidth={1.5}
-              className={cn("h-2.5 w-2.5", reindexing && "animate-spin")}
-            />
-          </button>
-        </HintTooltip>
-        <HintTooltip
-          content={permissions.reason("createFolder")}
-          wrapDisabled={!permissions.can("createFolder")}
-        >
-          <Button
-            variant="outline"
-            size="xs"
-            className="h-7 px-2.5"
-            aria-label="New folder"
-            disabled={!permissions.can("createFolder")}
-            onClick={onNewFolder}
+            <button
+              type="button"
+              disabled={reindexing}
+              onClick={onReindex}
+              className="hidden h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground md:flex"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  indexedCount > 0 ? "bg-emerald-500" : "bg-muted-foreground/40",
+                )}
+              />
+              <span>
+                {reindexing
+                  ? "Indexing..."
+                  : indexedCount > 0
+                    ? `${indexedCount} indexed`
+                    : "Index search"}
+              </span>
+              <RefreshCw
+                strokeWidth={1.5}
+                className={cn("h-2.5 w-2.5", reindexing && "animate-spin")}
+              />
+            </button>
+          </HintTooltip>
+          <HintTooltip
+            content={permissions.reason("createFolder")}
+            wrapDisabled={!permissions.can("createFolder")}
           >
-            <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Folder</span>
-          </Button>
-        </HintTooltip>
-        <HintTooltip content={permissions.reason("share")} wrapDisabled={!permissions.can("share")}>
-          <Button
-            variant={folderShared ? "signal" : "outline"}
-            size="xs"
-            className="h-7 px-2.5"
-            aria-label={folderShared ? "Manage folder share" : "Share folder"}
-            disabled={!permissions.can("share")}
-            onClick={onShareFolder}
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-7 px-2.5"
+              aria-label="New folder"
+              disabled={!permissions.can("createFolder")}
+              onClick={onNewFolder}
+            >
+              <FolderPlus strokeWidth={1.5} className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Folder</span>
+            </Button>
+          </HintTooltip>
+          <HintTooltip
+            content={permissions.reason("share")}
+            wrapDisabled={!permissions.can("share")}
           >
-            <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{folderShared ? "Shared" : "Share"}</span>
-          </Button>
-        </HintTooltip>
-        <HintTooltip content={refreshing ? "Refreshing..." : "Refresh"} wrapDisabled={refreshing}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="h-7 w-7"
-            aria-label="Refresh"
-            disabled={refreshing}
-            onClick={onRefresh}
-          >
-            <RefreshCw
-              strokeWidth={1.5}
-              className={cn("h-3.5 w-3.5", refreshing && "animate-spin")}
-            />
-          </Button>
-        </HintTooltip>
-      </div>
+            <Button
+              variant={folderShared ? "signal" : "outline"}
+              size="xs"
+              className="h-7 px-2.5"
+              aria-label={folderShared ? "Manage folder share" : "Share folder"}
+              disabled={!permissions.can("share")}
+              onClick={onShareFolder}
+            >
+              <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{folderShared ? "Shared" : "Share"}</span>
+            </Button>
+          </HintTooltip>
+          <HintTooltip content={refreshing ? "Refreshing..." : "Refresh"} wrapDisabled={refreshing}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="h-7 w-7"
+              aria-label="Refresh"
+              disabled={refreshing}
+              onClick={onRefresh}
+            >
+              <RefreshCw
+                strokeWidth={1.5}
+                className={cn("h-3.5 w-3.5", refreshing && "animate-spin")}
+              />
+            </Button>
+          </HintTooltip>
+        </div>
+      )}
     </div>
   );
 }

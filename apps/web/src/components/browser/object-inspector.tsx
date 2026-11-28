@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Link2, Lock, Pencil, Trash2, X } from "lucide-react";
+import {
+  Copy,
+  Download,
+  FolderInput,
+  Link2,
+  Lock,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { CopyLinkMenu } from "@/components/browser/inspector/copy-link-menu";
 import { MetadataForm } from "@/components/browser/inspector/metadata-form";
@@ -12,6 +22,13 @@ import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HintTooltip } from "@/components/ui/tooltip";
@@ -40,6 +57,8 @@ export interface ObjectInspectorProps {
   onRenamed: (newKey: string) => void;
   /** Reports unsaved edits (editor or metadata) so the browser can guard navigation. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Phone bottom sheet: a 4-button action grid (Download, Copy link, Share, More). */
+  mobile?: boolean;
 }
 
 /**
@@ -57,6 +76,7 @@ export function ObjectInspector({
   onDeleted,
   onRenamed,
   onDirtyChange,
+  mobile = false,
 }: ObjectInspectorProps) {
   const queryClient = useQueryClient();
   const [mountedAt] = useState(() => Date.now());
@@ -165,62 +185,129 @@ export function ObjectInspector({
 
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <div className="w-full min-w-0 space-y-4 overflow-hidden p-4">
-          <div className="flex flex-wrap gap-1.5">
-            <Button variant="outline" size="toolbar" onClick={() => onDownload(objectKey)}>
-              <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>Download</span>
-            </Button>
-            <CopyLinkMenu
-              connectionId={connection.id}
-              bucket={bucket}
-              objectKey={objectKey}
-              publicBaseUrl={connection.publicBaseUrl}
-              isAdmin={isAdmin}
-            />
-            <HintTooltip
-              content={permissions.reason("share")}
-              wrapDisabled={!permissions.can("share")}
-            >
+          {mobile ? (
+            <div className="grid grid-cols-4 gap-1.5" aria-label="File actions">
+              <Button
+                variant="outline"
+                className="h-14 flex-col gap-1 px-1 font-mono text-[10px]"
+                onClick={() => onDownload(objectKey)}
+              >
+                <Download strokeWidth={1.5} className="h-4 w-4" />
+                <span>Download</span>
+              </Button>
+              <CopyLinkMenu
+                connectionId={connection.id}
+                bucket={bucket}
+                objectKey={objectKey}
+                publicBaseUrl={connection.publicBaseUrl}
+                isAdmin={isAdmin}
+                compact
+              />
               <Button
                 variant={activeShare ? "signal" : "outline"}
-                size="toolbar"
+                className="h-14 flex-col gap-1 px-1 font-mono text-[10px]"
                 disabled={!permissions.can("share")}
                 onClick={() => setShareDialogOpen(true)}
               >
-                <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <Link2 strokeWidth={1.5} className="h-4 w-4" />
                 <span>{activeShare ? "Shared" : "Share"}</span>
               </Button>
-            </HintTooltip>
-            <HintTooltip
-              content={permissions.reason("rename")}
-              wrapDisabled={!permissions.can("rename")}
-            >
-              <Button
-                variant="outline"
-                size="toolbar"
-                disabled={!permissions.can("rename")}
-                onClick={() => setRenameOpen(true)}
-              >
-                <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
-                <span>Rename</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    className="h-14 flex-col gap-1 px-1 font-mono text-[10px]"
+                    aria-label="More file actions"
+                  >
+                    <MoreHorizontal strokeWidth={1.5} className="h-4 w-4" />
+                    <span>More</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem
+                    disabled={!permissions.can("rename")}
+                    onSelect={() => setRenameOpen(true)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Rename</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!permissions.can("rename")}
+                    onSelect={() => setRenameOpen(true)}
+                  >
+                    <FolderInput className="h-3.5 w-3.5" />
+                    <span>Move…</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={!permissions.can("delete")}
+                    onSelect={() => setConfirmDeleteOpen(true)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              <Button variant="outline" size="toolbar" onClick={() => onDownload(objectKey)}>
+                <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                <span>Download</span>
               </Button>
-            </HintTooltip>
-            <HintTooltip
-              content={permissions.reason("delete") ?? "Delete object"}
-              wrapDisabled={!permissions.can("delete")}
-            >
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="ml-auto text-muted-foreground hover:text-destructive"
-                disabled={!permissions.can("delete")}
-                onClick={() => setConfirmDeleteOpen(true)}
-                aria-label="Delete object"
+              <CopyLinkMenu
+                connectionId={connection.id}
+                bucket={bucket}
+                objectKey={objectKey}
+                publicBaseUrl={connection.publicBaseUrl}
+                isAdmin={isAdmin}
+              />
+              <HintTooltip
+                content={permissions.reason("share")}
+                wrapDisabled={!permissions.can("share")}
               >
-                <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              </Button>
-            </HintTooltip>
-          </div>
+                <Button
+                  variant={activeShare ? "signal" : "outline"}
+                  size="toolbar"
+                  disabled={!permissions.can("share")}
+                  onClick={() => setShareDialogOpen(true)}
+                >
+                  <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  <span>{activeShare ? "Shared" : "Share"}</span>
+                </Button>
+              </HintTooltip>
+              <HintTooltip
+                content={permissions.reason("rename")}
+                wrapDisabled={!permissions.can("rename")}
+              >
+                <Button
+                  variant="outline"
+                  size="toolbar"
+                  disabled={!permissions.can("rename")}
+                  onClick={() => setRenameOpen(true)}
+                >
+                  <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  <span>Rename</span>
+                </Button>
+              </HintTooltip>
+              <HintTooltip
+                content={permissions.reason("delete") ?? "Delete object"}
+                wrapDisabled={!permissions.can("delete")}
+              >
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="ml-auto text-muted-foreground hover:text-destructive"
+                  disabled={!permissions.can("delete")}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  aria-label="Delete object"
+                >
+                  <Trash2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
+            </div>
+          )}
 
           {/* Both panes stay mounted so switching tabs never drops an unsaved draft. */}
           <div hidden={tab !== "preview"} className="space-y-4">

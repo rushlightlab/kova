@@ -153,7 +153,7 @@ export function TransferTray({
       onMouseLeave={() => setHovered(false)}
       role="region"
       aria-label="Uploads"
-      className="fixed right-4 bottom-4 z-40 w-80 overflow-hidden rounded-xl border border-border bg-card shadow-xl sm:w-96"
+      className="fixed right-4 bottom-20 left-4 z-40 overflow-hidden rounded-xl border border-border bg-card shadow-xl sm:left-auto sm:w-96 md:bottom-4"
     >
       <div className="flex items-center justify-between gap-2 px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">

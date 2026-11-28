@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -73,6 +74,7 @@ export function BrowserBreadcrumbs({
   onNavigate,
   onTogglePin,
   onMoveDrop,
+  collapsed = false,
 }: {
   bucket: string | null;
   prefix: string;
@@ -81,8 +83,34 @@ export function BrowserBreadcrumbs({
   onTogglePin: () => void;
   /** Rows dropped on a segment are moved into that folder. */
   onMoveDrop?: MoveDropHandler;
+  /** Phone layout: `←  …/current` instead of the full path. */
+  collapsed?: boolean;
 }) {
   const segments = prefix.split("/").filter(Boolean);
+
+  if (collapsed && bucket && segments.length > 0) {
+    const parent = segments.length > 1 ? `${segments.slice(0, -1).join("/")}/` : "";
+
+    return (
+      <nav aria-label="Folder path" className="flex min-w-0 items-center gap-1 font-mono text-xs">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="h-7 w-7 shrink-0"
+          aria-label={`Back to ${parent ? (segments.at(-2) ?? bucket) : bucket}`}
+          onClick={() => onNavigate(parent)}
+        >
+          <ArrowLeft strokeWidth={1.5} className="h-3.5 w-3.5" />
+        </Button>
+        <span className="shrink-0 text-muted-foreground" aria-hidden>
+          …/
+        </span>
+        <span className="min-w-0 truncate font-medium text-foreground" aria-current="page">
+          {segments.at(-1)}
+        </span>
+      </nav>
+    );
+  }
 
   return (
     <nav aria-label="Folder path" className="flex min-w-0 items-center gap-0.5 font-mono text-xs">
@@ -147,6 +175,8 @@ export interface BrowserHeaderActionsProps {
   uploadDisabledReason: string | null;
   onUpload: (files: UploadSource) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
+  /** Phone layout: icon-only search; view toggle, inspector and upload move elsewhere. */
+  compact?: boolean;
 }
 
 export function BrowserHeaderActions({
@@ -160,6 +190,7 @@ export function BrowserHeaderActions({
   uploadDisabledReason,
   onUpload,
   fileInputRef,
+  compact = false,
 }: BrowserHeaderActionsProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const canInspect = Boolean(inspectorOpen || firstFileKey);
@@ -179,7 +210,13 @@ export function BrowserHeaderActions({
 
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <Button variant="outline" size="toolbar" type="button" onClick={onOpenSearch}>
+      <Button
+        variant="outline"
+        size="toolbar"
+        type="button"
+        aria-label="Search"
+        onClick={onOpenSearch}
+      >
         <Search strokeWidth={1.5} className="h-3.5 w-3.5" />
         <span className="hidden sm:inline">Search</span>
         <ShortcutKbd keys={["⌘", "K"]} className="hidden sm:inline-flex" />
@@ -187,6 +224,7 @@ export function BrowserHeaderActions({
 
       <ToggleGroup
         type="single"
+        hidden={compact}
         value={viewMode}
         onValueChange={(v) => {
           if (v === "list" || v === "grid") onViewModeChange(v);
@@ -211,6 +249,7 @@ export function BrowserHeaderActions({
 
       <HintTooltip content={inspectLabel} wrapDisabled={!canInspect}>
         <Button
+          hidden={compact}
           variant={inspectorOpen ? "ink" : "outline"}
           size="icon-sm"
           type="button"
@@ -223,13 +262,14 @@ export function BrowserHeaderActions({
       </HintTooltip>
 
       <DropdownMenu>
-        <HintTooltip content={uploadDisabledReason} wrapDisabled={uploadDisabled}>
+        <HintTooltip content={compact ? null : uploadDisabledReason} wrapDisabled={uploadDisabled}>
           <DropdownMenuTrigger asChild>
             <Button
               variant="signal"
               size="sm"
               type="button"
               aria-label="Upload"
+              hidden={compact}
               disabled={uploadDisabled}
             >
               <Upload strokeWidth={1.5} className="h-3.5 w-3.5" />

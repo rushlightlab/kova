@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
+import { Upload } from "lucide-react";
 import { toast } from "sonner";
 import { DeleteSelectionDialog, NewFolderDialog } from "@/components/browser/browser-dialogs";
 import { VirtualizedBrowserGrid, type BrowserItemRow } from "@/components/browser/browser-grid";
@@ -48,13 +49,14 @@ import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useBrowserPermissions } from "@/hooks/use-browser-permissions";
 import { useBrowserLocation } from "@/hooks/use-browser-location";
 import { useBrowserSelection } from "@/hooks/use-browser-selection";
 import { useBrowserShortcuts } from "@/hooks/use-browser-shortcuts";
 import { useInspectorResize } from "@/hooks/use-inspector-resize";
-import { useIsDesktop } from "@/hooks/use-mobile";
+import { useIsDesktop, useIsMobile } from "@/hooks/use-mobile";
 import { useUploads } from "@/hooks/use-uploads";
 import {
   ApiError,
@@ -143,6 +145,7 @@ export function BrowserPage() {
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
   const isDesktop = useIsDesktop();
+  const isMobile = useIsMobile();
   const inspectorResize = useInspectorResize();
   const selection = useBrowserSelection(`${selectedConnId}\n${selectedBucket}\n${prefix}`);
   const { selectedKeys } = selection;
@@ -923,6 +926,7 @@ export function BrowserPage() {
           objectKey={inspectedKey}
           permissions={permissions}
           isAdmin={user.role === "admin"}
+          mobile={isMobile}
           onDirtyChange={setInspectorDirty}
           onClose={() => requestInspect(null)}
           onDownload={(k) => void handleDownloadFile(k)}
@@ -975,6 +979,7 @@ export function BrowserPage() {
             onNavigate={navigateToPrefix}
             onTogglePin={() => void togglePinCurrent()}
             onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
+            collapsed={isMobile}
           />
           <BrowserHeaderActions
             viewMode={viewMode}
@@ -987,6 +992,7 @@ export function BrowserPage() {
             uploadDisabledReason={permissions.reason("upload")}
             onUpload={(files) => void startUploads(files)}
             fileInputRef={fileInputRef}
+            compact={isMobile}
           />
         </>
       }
@@ -1061,6 +1067,9 @@ export function BrowserPage() {
                 onShareFolder={() => setShareDialogPrefix(prefix)}
                 refreshing={objectsRefreshing}
                 onRefresh={handleRefreshObjects}
+                mobile={isMobile}
+                viewMode={viewMode}
+                onViewModeChange={setViewMode}
               />
 
               {!objectsQuery.isError && objectPages.length > 0 && (
@@ -1162,6 +1171,18 @@ export function BrowserPage() {
                 )}
               </div>
 
+              {isMobile && permissions.can("upload") && (
+                <Button
+                  variant="signal"
+                  size="icon"
+                  aria-label="Upload files"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="fixed right-4 bottom-4 z-30 h-12 w-12 rounded-full shadow-lg"
+                >
+                  <Upload strokeWidth={1.75} className="h-5 w-5" />
+                </Button>
+              )}
+
               <TransferTray
                 uploads={uploadsState.uploads}
                 isPaused={uploadsState.isPaused}
@@ -1183,6 +1204,7 @@ export function BrowserPage() {
         {inspector && inspectedKey && (
           <InspectorPanel
             docked={isDesktop}
+            mobile={isMobile}
             objectKey={inspectedKey}
             width={inspectorResize.width}
             resizing={inspectorResize.resizing}

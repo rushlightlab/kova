@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils";
 export interface InspectorPanelProps {
   /** Docked beside the list (desktop) or in a drawer (tablet and phone). */
   docked: boolean;
+  /** Phone: the drawer becomes a bottom sheet. */
+  mobile?: boolean;
   objectKey: string;
   width: number;
   resizing: boolean;
@@ -27,6 +29,7 @@ export interface InspectorPanelProps {
  */
 export function InspectorPanel({
   docked,
+  mobile = false,
   objectKey,
   width,
   resizing,
@@ -43,7 +46,18 @@ export function InspectorPanel({
           if (!open) onClose();
         }}
       >
-        <SheetContent side="right" showCloseButton={false} className="w-full p-0 sm:max-w-md">
+        <SheetContent
+          side={mobile ? "bottom" : "right"}
+          showCloseButton={false}
+          className={
+            mobile ? "h-[88dvh] gap-0 overflow-hidden rounded-t-2xl p-0" : "w-full p-0 sm:max-w-md"
+          }
+        >
+          {mobile && (
+            <div className="flex shrink-0 justify-center pt-2" aria-hidden>
+              <div className="h-1 w-10 rounded-full bg-border" />
+            </div>
+          )}
           <SheetHeader className="sr-only">
             <SheetTitle>Object inspector</SheetTitle>
             <SheetDescription>Preview and edit metadata for {objectKey}</SheetDescription>
