@@ -1,18 +1,22 @@
 import { useEffect, useState } from "react";
-import { unzipSync, strFromU8 } from "fflate";
-import { File, Folder, Maximize2, Archive, ArrowLeft } from "lucide-react";
+import { inflateSync, strFromU8 } from "fflate";
+import { Archive, ArrowLeft, File, Folder, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/uploader";
+import {
+  httpRangeReader,
+  readZipDirectory,
+  readZipEntryData,
+  type ZipByteReader,
+  type ZipCentralEntry,
+} from "@/lib/zip-directory";
 
-interface ZipEntry {
-  path: string;
-  size: number;
-  isDir: boolean;
-  data: Uint8Array;
-}
+/** Archives above this size are listed with HTTP Range reads instead of downloaded. */
+export const RANGE_PEEK_THRESHOLD = 8 * 1024 * 1024;
 
-const MAX_ZIP_BYTES = 25 * 1024 * 1024; // 25 MB safety cap
+const MAX_TEXT_ENTRY_BYTES = 512 * 1024;
+const MAX_LISTED_ENTRIES = 2000;
 
 const TEXT_PREVIEW_EXTS = new Set([
   "txt",
@@ -39,6 +43,43 @@ const TEXT_PREVIEW_EXTS = new Set([
   "sql",
 ]);
 
+const modifiedFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+interface LoadedArchive {
+  key: string;
+  /** "range": listed from the central directory only; "full": the whole file was downloaded. */
+  mode: "range" | "full";
+  entries: ZipCentralEntry[];
+  read: ZipByteReader | null;
+  error: string | null;
+}
+
+interface OpenEntry {
+  key: string;
+  entry: ZipCentralEntry;
+  text: string | null;
+  error: string | null;
+}
+
+function canPreviewText(entry: ZipCentralEntry): boolean {
+  const ext = entry.name.split(".").pop()?.toLowerCase() ?? "";
+
+  return (
+    !entry.isDir &&
+    !entry.encrypted &&
+    (entry.method === 0 || entry.method === 8) &&
+    TEXT_PREVIEW_EXTS.has(ext) &&
+    entry.size <= MAX_TEXT_ENTRY_BYTES
+  );
+}
+
+function memoryReader(bytes: Uint8Array): ZipByteReader {
+  return async (start, end) => bytes.subarray(start, end);
+}
+
 export default function ArchiveViewer({
   url,
   size,
@@ -50,65 +91,83 @@ export default function ArchiveViewer({
   fullscreen?: boolean;
   onExpand?: () => void;
 }) {
-  const tooLarge = size > MAX_ZIP_BYTES;
+  const loadKey = `${url}::${size}`;
 
-  const [state, setState] = useState<{
-    url: string | null;
-    entries: ZipEntry[];
-    error: string | null;
-  }>({ url: null, entries: [], error: null });
+  const [archive, setArchive] = useState<LoadedArchive>({
+    key: "",
+    mode: "full",
+    entries: [],
+    read: null,
+    error: null,
+  });
 
-  const [selected, setSelected] = useState<{ url: string; entry: ZipEntry } | null>(null);
+  const [open, setOpen] = useState<OpenEntry | null>(null);
 
   useEffect(() => {
-    if (tooLarge) return;
     let cancelled = false;
+    const controller = new AbortController();
 
-    fetch(url)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    async function load(): Promise<LoadedArchive> {
+      if (size > RANGE_PEEK_THRESHOLD) {
+        const read = httpRangeReader(url, controller.signal);
+        const listing = await readZipDirectory(read, size);
 
-        return res.arrayBuffer();
-      })
-      .then((buf) => {
-        if (cancelled) return;
-        const unzipped = unzipSync(new Uint8Array(buf));
+        return { key: loadKey, mode: "range", entries: listing.entries, read, error: null };
+      }
 
-        const list: ZipEntry[] = Object.entries(unzipped)
-          .map(([path, data]) => ({
-            path,
-            size: data.byteLength,
-            isDir: path.endsWith("/"),
-            data,
-          }))
-          .sort((a, b) => a.path.localeCompare(b.path));
+      const res = await fetch(url, { signal: controller.signal });
 
-        setState({ url, entries: list, error: null });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const read = memoryReader(bytes);
+      const listing = await readZipDirectory(read, bytes.length);
+
+      return { key: loadKey, mode: "full", entries: listing.entries, read, error: null };
+    }
+
+    load()
+      .then((loaded) => {
+        if (!cancelled) setArchive(loaded);
       })
       .catch((err) => {
-        if (!cancelled) {
-          setState({
-            url,
-            entries: [],
-            error: err instanceof Error ? err.message : "Failed to inspect archive",
-          });
-        }
+        if (cancelled) return;
+
+        setArchive({
+          key: loadKey,
+          mode: "full",
+          entries: [],
+          read: null,
+          error: err instanceof Error ? err.message : "Failed to inspect archive",
+        });
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [url, tooLarge]);
+  }, [url, size, loadKey]);
 
-  if (tooLarge) {
-    return (
-      <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        Archive is {formatBytes(size)} (inline inspection is capped at 25 MB).
-      </div>
-    );
-  }
+  const openEntry = async (entry: ZipCentralEntry) => {
+    const read = archive.read;
 
-  if (state.url !== url) {
+    if (!read) return;
+
+    setOpen({ key: loadKey, entry, text: null, error: null });
+
+    try {
+      const raw = await readZipEntryData(read, entry);
+      const text = strFromU8(entry.method === 8 ? inflateSync(raw) : raw);
+
+      setOpen((current) => (current?.entry === entry ? { ...current, text } : current));
+    } catch (err) {
+      const error = err instanceof Error ? err.message : "Could not read this entry";
+
+      setOpen((current) => (current?.entry === entry ? { ...current, error } : current));
+    }
+  };
+
+  if (archive.key !== loadKey) {
     return (
       <div className="flex h-48 items-center justify-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
         Inspecting archive...
@@ -116,71 +175,67 @@ export default function ArchiveViewer({
     );
   }
 
-  if (state.error) {
+  if (archive.error) {
     return (
       <div className="rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs text-muted-foreground">
-        {state.error}
+        {archive.error}
       </div>
     );
   }
 
-  const entries = state.entries;
-  const activeEntry = selected?.url === url ? selected.entry : null;
-  const fileEntries = entries.filter((e) => !e.isDir);
-  const totalUncompressed = fileEntries.reduce((sum, e) => sum + e.size, 0);
+  const shell = `flex flex-col overflow-hidden rounded-lg border border-border bg-card ${fullscreen ? "h-full" : "max-h-80"}`;
+  const activeEntry = open?.key === loadKey ? open : null;
 
   if (activeEntry) {
-    const ext = activeEntry.path.split(".").pop()?.toLowerCase() ?? "";
-    const canText = TEXT_PREVIEW_EXTS.has(ext) && activeEntry.size <= 512 * 1024;
-
     return (
-      <div
-        className={`flex flex-col overflow-hidden rounded-lg border border-border bg-card ${fullscreen ? "h-full" : "max-h-80"}`}
-      >
+      <div className={shell}>
         <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
             <HintTooltip content="Back to archive">
               <Button
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => setSelected(null)}
+                onClick={() => setOpen(null)}
                 aria-label="Back to archive"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
               </Button>
             </HintTooltip>
-            <span className="truncate font-mono text-[11px]">{activeEntry.path}</span>
+            <span className="truncate font-mono text-[11px]">{activeEntry.entry.name}</span>
           </div>
           <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-            {formatBytes(activeEntry.size)}
+            {formatBytes(activeEntry.entry.size)}
           </span>
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-3">
-          {canText ? (
-            <pre className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
-              {strFromU8(activeEntry.data)}
-            </pre>
+          {activeEntry.error ? (
+            <div className="font-mono text-xs text-muted-foreground">{activeEntry.error}</div>
+          ) : activeEntry.text === null ? (
+            <div className="font-mono text-xs text-muted-foreground">Reading entry...</div>
           ) : (
-            <div className="font-mono text-xs text-muted-foreground">
-              Binary entry ({formatBytes(activeEntry.size)}). Download the archive to extract this
-              file.
-            </div>
+            <pre className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+              {activeEntry.text}
+            </pre>
           )}
         </div>
       </div>
     );
   }
 
+  const entries = [...archive.entries].sort((a, b) => a.name.localeCompare(b.name));
+  const listed = entries.slice(0, MAX_LISTED_ENTRIES);
+  const fileEntries = entries.filter((e) => !e.isDir);
+  const totalUncompressed = fileEntries.reduce((sum, e) => sum + e.size, 0);
+
   return (
-    <div
-      className={`flex flex-col overflow-hidden rounded-lg border border-border bg-card ${fullscreen ? "h-full" : "max-h-80"}`}
-    >
+    <div className={shell}>
       <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
-        <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-          <Archive className="h-3.5 w-3.5 text-foreground" />
-          <span>
+        <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+          <Archive className="h-3.5 w-3.5 shrink-0 text-foreground" />
+          <span className="truncate">
             {fileEntries.length} {fileEntries.length === 1 ? "file" : "files"} ·{" "}
             {formatBytes(totalUncompressed)} uncompressed
+            {archive.mode === "range" ? " · listed without downloading" : ""}
           </span>
         </div>
         {!fullscreen && onExpand && (
@@ -196,44 +251,79 @@ export default function ArchiveViewer({
           </HintTooltip>
         )}
       </div>
-      <div className="min-h-0 flex-1 divide-y divide-border/50 overflow-auto">
+      <div className="min-h-0 flex-1 overflow-auto">
         {entries.length === 0 ? (
           <div className="p-4 text-center font-mono text-xs text-muted-foreground">
             Empty archive
           </div>
         ) : (
-          entries.map((entry) => {
-            const ext = entry.path.split(".").pop()?.toLowerCase() ?? "";
-
-            const clickable =
-              !entry.isDir && TEXT_PREVIEW_EXTS.has(ext) && entry.size <= 512 * 1024;
-
-            return (
-              <div
-                key={entry.path}
-                onClick={() => clickable && setSelected({ url, entry })}
-                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] ${
-                  clickable ? "cursor-pointer hover:bg-muted/60" : ""
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  {entry.isDir ? (
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                  ) : (
-                    <File className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="truncate">{entry.path}</span>
-                </div>
-                {!entry.isDir && (
-                  <span className="shrink-0 text-[10px] text-muted-foreground">
-                    {formatBytes(entry.size)}
-                  </span>
-                )}
-              </div>
-            );
-          })
+          <ul className="divide-y divide-border/50" aria-label="Archive contents">
+            {listed.map((entry) => (
+              <EntryRow
+                key={`${entry.localHeaderOffset}:${entry.name}`}
+                entry={entry}
+                detailed={fullscreen}
+                onOpen={canPreviewText(entry) ? () => void openEntry(entry) : undefined}
+              />
+            ))}
+          </ul>
+        )}
+        {entries.length > listed.length && (
+          <div className="border-t border-border p-2 text-center font-mono text-[10px] text-muted-foreground">
+            Showing {listed.length.toLocaleString()} of {entries.length.toLocaleString()} entries
+          </div>
         )}
       </div>
     </div>
+  );
+}
+
+function EntryRow({
+  entry,
+  detailed,
+  onOpen,
+}: {
+  entry: ZipCentralEntry;
+  detailed: boolean;
+  onOpen?: () => void;
+}) {
+  const modified = entry.modified ? modifiedFormatter.format(entry.modified) : null;
+
+  const details = entry.isDir
+    ? null
+    : `${formatBytes(entry.compressedSize)} compressed${modified ? ` · ${modified}` : ""}`;
+
+  const content = (
+    <>
+      <span className="flex min-w-0 items-center gap-1.5">
+        {entry.isDir ? (
+          <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+        ) : (
+          <File className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <span className="truncate">{entry.name}</span>
+      </span>
+      {!entry.isDir && (
+        <span className="flex shrink-0 items-center gap-3 text-[10px] text-muted-foreground">
+          {detailed && details && <span>{details}</span>}
+          <span>{formatBytes(entry.size)}</span>
+        </span>
+      )}
+    </>
+  );
+
+  const rowClass =
+    "flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[11px]";
+
+  return (
+    <li title={details ?? undefined}>
+      {onOpen ? (
+        <button type="button" className={`${rowClass} hover:bg-muted/60`} onClick={onOpen}>
+          {content}
+        </button>
+      ) : (
+        <div className={rowClass}>{content}</div>
+      )}
+    </li>
   );
 }

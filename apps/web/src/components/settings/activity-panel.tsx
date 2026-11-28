@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ChevronDown, Download, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +16,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -43,6 +45,8 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "object.move",
   "object.delete",
   "object.metadata",
+  "object.version_restore",
+  "object.version_delete",
   "object.folder_create",
   "bucket.reindex",
   "share.create",
@@ -91,6 +95,8 @@ const ACTIVITY_ACTION_LABELS = new Map<string, string>([
   ["object.move", "File moved"],
   ["object.delete", "File deleted"],
   ["object.metadata", "Details updated"],
+  ["object.version_restore", "Version restored"],
+  ["object.version_delete", "Version deleted"],
   ["object.folder_create", "Folder created"],
   ["bucket.reindex", "Bucket indexed"],
   ["user.create", "User created"],
@@ -551,6 +557,8 @@ function AuditPolicyDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const [retentionDays, setRetentionDays] = useState(current.retentionDays);
   const [trackDownloads, setTrackDownloads] = useState(current.trackDirectDownloads);
   const [webhookUrl, setWebhookUrl] = useState(current.webhookUrl ?? "");
@@ -589,10 +597,9 @@ function AuditPolicyDialog({
         <form onSubmit={handleSubmit}>
           <div className="space-y-4 p-5">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Keep history for (days)
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-retention`}>Keep history for (days)</FieldLabel>
               <Input
+                id={`${fieldId}-retention`}
                 mono
                 type="number"
                 min={7}
@@ -613,15 +620,20 @@ function AuditPolicyDialog({
             )}
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs">Log file downloads</span>
-              <Switch checked={trackDownloads} onCheckedChange={setTrackDownloads} />
+              <Label htmlFor={`${fieldId}-downloads`} className="text-xs font-normal">
+                Log file downloads
+              </Label>
+              <Switch
+                id={`${fieldId}-downloads`}
+                checked={trackDownloads}
+                onCheckedChange={setTrackDownloads}
+              />
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Webhook URL (optional)
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-webhook`}>Webhook URL (optional)</FieldLabel>
               <Input
+                id={`${fieldId}-webhook`}
                 mono
                 type="url"
                 value={webhookUrl}

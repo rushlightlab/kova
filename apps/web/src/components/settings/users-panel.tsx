@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Ban,
@@ -40,6 +40,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { useBucketOptions } from "@/hooks/use-bucket-options";
@@ -664,6 +665,8 @@ function CreateUserDialog({
   connections: ConnectionDto[];
   onCreated: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AccountRole>("member");
@@ -728,10 +731,9 @@ function CreateUserDialog({
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Name
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-name`}>Name</FieldLabel>
                 <Input
+                  id={`${fieldId}-name`}
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -739,10 +741,9 @@ function CreateUserDialog({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Email
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-email`}>Email</FieldLabel>
                 <Input
+                  id={`${fieldId}-email`}
                   required
                   mono
                   type="email"
@@ -754,14 +755,19 @@ function CreateUserDialog({
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Account type
-              </label>
-              <div className="grid grid-cols-2 gap-2">
+              <FieldLabel id={`${fieldId}-role`} asChild>
+                <span>Account type</span>
+              </FieldLabel>
+              <div
+                role="group"
+                aria-labelledby={`${fieldId}-role`}
+                className="grid grid-cols-2 gap-2"
+              >
                 {(["member", "admin"] as const).map((r) => (
                   <button
                     key={r}
                     type="button"
+                    aria-pressed={role === r}
                     onClick={() => setRole(r)}
                     className={`rounded-md border px-3 py-2 text-left font-mono text-xs capitalize ${
                       role === r
@@ -776,11 +782,10 @@ function CreateUserDialog({
             </div>
 
             <div className="space-y-1.5">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Temporary password
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-password`}>Temporary password</FieldLabel>
               <div className="flex gap-1.5">
                 <Input
+                  id={`${fieldId}-password`}
                   required
                   mono
                   type={showPw ? "text" : "password"}
@@ -907,11 +912,17 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
         <form onSubmit={handleSubmit}>
           <div className="space-y-3 p-5">
             <div className="flex gap-1.5">
-              <Input mono value={password} onChange={(e) => setPassword(e.target.value)} />
+              <Input
+                mono
+                aria-label="New temporary password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
               <Button
                 type="button"
                 variant="outline"
                 size="icon-sm"
+                aria-label="Generate a new password"
                 onClick={() => setPassword(generateStrongPassword())}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -920,6 +931,7 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
                 type="button"
                 variant="outline"
                 size="icon-sm"
+                aria-label="Copy password"
                 onClick={() => {
                   void navigator.clipboard.writeText(password);
                   toast.success("Copied password");

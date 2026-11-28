@@ -94,65 +94,53 @@ describe("apiFetch error mapping", () => {
 });
 
 describe("ZIP download", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+
+    for (const frame of document.querySelectorAll("iframe")) frame.remove();
+  });
 
   const request = { connectionId: "c1", bucket: "b1", keys: ["a.txt"], filename: "b1.zip" };
 
-  it("streams the archive to the chosen file when the browser can save directly", async () => {
-    const chunks: Uint8Array[] = [];
-    vi.stubGlobal(
-      "fetch",
-      async () => new Response(new Uint8Array([80, 75, 3, 4]), { status: 200 }),
-    );
+  it("asks for a one-time link and lets the browser download it natively", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
 
-    // SAFETY: a window stand-in that inherits jsdom's window and adds the save picker.
-    const win = Object.assign(Object.create(window) as Window, {
-      showSaveFilePicker: async () => ({
-        createWritable: async () =>
-          new WritableStream<Uint8Array>({
-            write: (chunk) => {
-              chunks.push(chunk);
-            },
-          }),
-      }),
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+
+      return new Response(JSON.stringify({ url: "/api/objects/zip-link/tok_123", expiresIn: 60 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     });
 
-    expect(await downloadZip(request, win)).toBe(true);
-    expect(chunks.flatMap((c) => Array.from(c))).toEqual([80, 75, 3, 4]);
+    await downloadZip(request);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("/api/objects/zip-link");
+    expect(calls[0]!.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual(request);
+
+    const frame = document.querySelector<HTMLIFrameElement>("iframe[data-kova-download]");
+
+    expect(frame?.getAttribute("src")).toBe("/api/objects/zip-link/tok_123");
+    expect(frame?.hidden).toBe(true);
   });
 
-  it("does nothing when the save dialog is cancelled", async () => {
-    const fetchSpy = vi.fn();
-    vi.stubGlobal("fetch", fetchSpy);
-
-    // SAFETY: a window stand-in that inherits jsdom's window and adds the save picker.
-    const win = Object.assign(Object.create(window) as Window, {
-      showSaveFilePicker: async () => {
-        throw new DOMException("cancelled", "AbortError");
-      },
-    });
-
-    expect(await downloadZip(request, win)).toBe(false);
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it("surfaces the server error message", async () => {
+  it("surfaces the server error message and starts no download", async () => {
     vi.stubGlobal(
       "fetch",
       async () =>
         new Response(
-          JSON.stringify({ error: "Selected files exceed the 512 MiB ZIP archive limit." }),
-          {
-            status: 413,
-          },
+          JSON.stringify({
+            error: "Selected files exceed the 512 MiB ZIP archive limit.",
+            code: "PAYLOAD_TOO_LARGE",
+          }),
+          { status: 413, headers: { "Content-Type": "application/json" } },
         ),
     );
 
-    // SAFETY: a window stand-in that inherits jsdom's window and adds the save picker.
-    const win = Object.assign(Object.create(window) as Window, {
-      showSaveFilePicker: async () => ({ createWritable: async () => new WritableStream() }),
-    });
-
-    await expect(downloadZip(request, win)).rejects.toThrow("512 MiB");
+    await expect(downloadZip(request)).rejects.toThrow("512 MiB");
+    expect(document.querySelector("iframe")).toBeNull();
   });
 });

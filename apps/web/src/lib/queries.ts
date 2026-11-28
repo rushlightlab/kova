@@ -17,6 +17,7 @@ import {
   type ObjectPageDto,
   type PrefixStatDto,
 } from "@/lib/api";
+import { versionsApi, type ObjectVersionPageDto } from "@/lib/versions-api";
 
 /**
  * Query keys shared across the app. Keep every key here so invalidations in one
@@ -41,6 +42,12 @@ export const queryKeys = {
     ["object-preview-url", connectionId, bucket, key] as const,
   permissions: (connectionId: string | null, bucket: string | null, prefix: string) =>
     ["permissions", connectionId, bucket, prefix] as const,
+  versioningStatus: (connectionId: string, bucket: string) =>
+    ["versioning-status", connectionId, bucket] as const,
+  objectVersions: (connectionId: string, bucket: string, key: string) =>
+    ["object-versions", connectionId, bucket, key] as const,
+  versionUrl: (connectionId: string, bucket: string, key: string, versionId: string) =>
+    ["object-version-url", connectionId, bucket, key, versionId] as const,
 };
 
 /** Upload limits from KOVA_MAX_UPLOAD_CONCURRENCY etc.; older servers omit them. */
@@ -205,6 +212,58 @@ export function previewUrlQueryOptions(connection: ConnectionDto, bucket: string
     staleTime: connection.proxyMode ? Infinity : refreshMs,
     refetchInterval: connection.proxyMode ? false : refreshMs,
     refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** Bucket versioning status; `key` only scopes the server's permission check. */
+export function versioningStatusQueryOptions(connectionId: string, bucket: string, key: string) {
+  return queryOptions({
+    queryKey: queryKeys.versioningStatus(connectionId, bucket),
+    queryFn: () => versionsApi.status({ connectionId, bucket, key }),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/** Versions and delete markers of one key, newest first, one page at a time. */
+export function objectVersionsInfiniteQueryOptions(
+  connectionId: string,
+  bucket: string,
+  key: string,
+) {
+  return infiniteQueryOptions({
+    queryKey: queryKeys.objectVersions(connectionId, bucket, key),
+    queryFn: ({ pageParam }) =>
+      versionsApi.list({ connectionId, bucket, key }, pageParam || undefined),
+    initialPageParam: "",
+    getNextPageParam: (lastPage: ObjectVersionPageDto) => lastPage.nextVersionIdMarker ?? undefined,
+  });
+}
+
+/** Inline preview URL for one version, refreshed like `previewUrlQueryOptions`. */
+export function versionUrlQueryOptions(
+  connectionId: string,
+  bucket: string,
+  key: string,
+  versionId: string,
+) {
+  const refreshMs = (PREVIEW_URL_TTL_SECONDS - 120) * 1000;
+
+  return queryOptions({
+    queryKey: queryKeys.versionUrl(connectionId, bucket, key, versionId),
+    queryFn: () =>
+      versionsApi.presign({
+        connectionId,
+        bucket,
+        key,
+        versionId,
+        download: false,
+        expiresIn: PREVIEW_URL_TTL_SECONDS,
+      }),
+    staleTime: refreshMs,
+    refetchInterval: refreshMs,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });

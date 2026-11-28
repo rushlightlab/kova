@@ -198,6 +198,9 @@ export function createUsersRoutes(db: KovaDb, auth: KovaAuth, dbHandle: Database
       return c.json({ error: "User creation returned no ID" }, 500);
     }
 
+    // signUpEmail signs the new account in; that session was never handed to anyone
+    await db.delete(sessionTable).where(eq(sessionTable.userId, createdUserId));
+
     await db
       .update(userTable)
       .set({

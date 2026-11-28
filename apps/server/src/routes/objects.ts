@@ -34,7 +34,12 @@ import {
   isPreconditionFailedError,
   normalizeS3Error,
 } from "../storage/errors";
-import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
+import {
+  checkZipKeys,
+  checkZipSize,
+  zipAttachmentResponse,
+  zipDownloadSchema,
+} from "../storage/zip-download";
 
 export { sanitizeZipEntryName } from "../storage/zip-stream";
 
@@ -82,13 +87,6 @@ const deleteObjectsSchema = z.object({
   bucket: z.string().min(1),
   keys: z.array(z.string().min(1)).default([]),
   prefixes: z.array(z.string().min(1)).default([]),
-});
-
-const zipDownloadSchema = z.object({
-  connectionId: z.string().min(1),
-  bucket: z.string().min(1),
-  keys: z.array(z.string().min(1)).min(1).max(500),
-  filename: z.string().default("kova-download.zip"),
 });
 
 const saveContentSchema = z.object({
@@ -920,17 +918,10 @@ export function createObjectsRoutes(deps: {
     const { connectionId, bucket, keys, filename } = parsed.data;
     const uniqueKeys = [...new Set(keys)];
     const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+    const keyDenial = checkZipKeys(scope, parsed.data, uniqueKeys);
 
-    for (const key of uniqueKeys) {
-      if (!isSafeObjectKey(key)) {
-        return c.json({ error: `Invalid key: ${key}`, code: "INVALID_KEY" }, 400);
-      }
-
-      const allowed = scope.can({ connectionId, bucket, key, permission: "objects:read" });
-
-      if (!allowed) {
-        return c.json({ error: `Access denied for ${key}`, code: "FORBIDDEN" }, 403);
-      }
+    if (keyDenial) {
+      return c.json({ error: keyDenial.error, code: keyDenial.code }, keyDenial.status);
     }
 
     const conn = await loadConnection(connectionId);
@@ -942,32 +933,10 @@ export function createObjectsRoutes(deps: {
     const client = clientPool.getClient(conn);
 
     // Pre-flight aggregate size check (concurrency 8) to bound bandwidth & memory
-    let totalBytes = 0;
+    const sizeDenial = await checkZipSize(client, bucket, uniqueKeys);
 
-    for (let i = 0; i < uniqueKeys.length; i += 8) {
-      const batch = uniqueKeys.slice(i, i + 8);
-
-      const heads = await Promise.all(
-        batch.map((key) =>
-          client
-            .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
-            .catch(() => ({ ContentLength: 0 })),
-        ),
-      );
-
-      for (const h of heads) {
-        totalBytes += h.ContentLength ?? 0;
-      }
-
-      if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
-        return c.json(
-          {
-            error: "Selected files exceed the 512 MiB ZIP archive limit.",
-            code: "PAYLOAD_TOO_LARGE",
-          },
-          413,
-        );
-      }
+    if (sizeDenial) {
+      return c.json({ error: sizeDenial.error, code: sizeDenial.code }, sizeDenial.status);
     }
 
     const policy = await getAuditPolicy(db);
@@ -992,22 +961,7 @@ export function createObjectsRoutes(deps: {
       });
     }
 
-    const safeFilename = sanitizeDispositionFilename(filename.replace(/[^A-Za-z0-9._-]/g, "_"));
-
-    const stream = createZipStream({
-      client,
-      bucket,
-      entries: uniqueKeys.map((key) => ({ key, name: key })),
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${safeFilename}"`,
-        "Cache-Control": "no-store",
-      },
-    });
+    return zipAttachmentResponse(client, bucket, uniqueKeys, filename);
   });
 
   // Streaming Proxy Fallback Upload (for buckets where users cannot set CORS)
@@ -1135,6 +1089,7 @@ export function createObjectsRoutes(deps: {
     const bucket = c.req.query("bucket");
     const key = c.req.query("key");
     const download = c.req.query("download") === "1";
+    const versionId = c.req.query("versionId") || undefined;
 
     if (!connectionId || !bucket || !key) {
       return c.json(
@@ -1173,6 +1128,7 @@ export function createObjectsRoutes(deps: {
       const getInput: ConstructorParameters<typeof GetObjectCommand>[0] = {
         Bucket: bucket,
         Key: key,
+        VersionId: versionId,
       };
 
       if (range) {
@@ -1220,6 +1176,7 @@ export function createObjectsRoutes(deps: {
             metadata: {
               mode: "proxy",
               download,
+              version_id: versionId,
             },
           });
         }

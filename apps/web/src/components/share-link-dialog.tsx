@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import {
   Check,
   Copy,
@@ -24,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -176,6 +177,8 @@ function ShareTargetPicker({
   onBucketChange,
   onPrefixChange,
 }: ShareTargetPickerProps) {
+  const fieldId = useId();
+
   const selectedConn = connections.find((c) => c.id === connectionId);
 
   const buckets = useBucketOptions(connectionId, selectedConn?.allowedBuckets);
@@ -188,10 +191,9 @@ function ShareTargetPicker({
   return (
     <>
       <div className="space-y-1">
-        <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-          Connection
-        </label>
+        <FieldLabel htmlFor={`${fieldId}-connection`}>Connection</FieldLabel>
         <Combobox
+          id={`${fieldId}-connection`}
           aria-label="Connection"
           options={connectionOptions}
           value={connectionId}
@@ -203,10 +205,9 @@ function ShareTargetPicker({
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1">
-          <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-            Bucket
-          </label>
+          <FieldLabel htmlFor={`${fieldId}-bucket`}>Bucket</FieldLabel>
           <Combobox
+            id={`${fieldId}-bucket`}
             aria-label="Bucket"
             options={buckets.options}
             value={bucket}
@@ -219,10 +220,9 @@ function ShareTargetPicker({
           />
         </div>
         <div className="space-y-1">
-          <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-            Folder path (optional)
-          </label>
+          <FieldLabel htmlFor={`${fieldId}-prefix`}>Folder path (optional)</FieldLabel>
           <Input
+            id={`${fieldId}-prefix`}
             mono
             value={prefix}
             onChange={(e) => onPrefixChange(e.target.value)}
@@ -247,6 +247,8 @@ function ShareLinkDialogInner({
   onChanged: () => Promise<void> | void;
   onClose: () => void;
 }) {
+  const fieldId = useId();
+
   const isEdit = existingShare !== null;
 
   const resolvedTargetKind: "object" | "folder" = existingShare
@@ -867,11 +869,12 @@ function ShareLinkDialogInner({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Access mode
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-mode`}>Access mode</FieldLabel>
               {resolvedTargetKind === "object" ? (
-                <div className="flex h-8 items-center rounded-md border border-input bg-muted/40 px-2.5 font-mono text-xs text-muted-foreground">
+                <div
+                  id={`${fieldId}-mode`}
+                  className="flex h-8 items-center rounded-md border border-input bg-muted/40 px-2.5 font-mono text-xs text-muted-foreground"
+                >
                   Download only
                 </div>
               ) : (
@@ -884,6 +887,7 @@ function ShareLinkDialogInner({
                   }}
                 >
                   <SelectTrigger
+                    id={`${fieldId}-mode`}
                     size="sm"
                     aria-label="Access mode"
                     className="h-8 w-full font-mono text-xs"
@@ -974,10 +978,14 @@ function ShareLinkDialogInner({
           )}
 
           <div className="space-y-1.5">
-            <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-              Expires
-            </label>
-            <div className="flex flex-wrap gap-1.5">
+            <FieldLabel id={`${fieldId}-expires`} asChild>
+              <span>Expires</span>
+            </FieldLabel>
+            <div
+              role="group"
+              aria-labelledby={`${fieldId}-expires`}
+              className="flex flex-wrap gap-1.5"
+            >
               {(isEdit ? EDIT_EXPIRY_OPTIONS : CREATE_EXPIRY_OPTIONS).map((opt) => {
                 const active = expiryPreset === opt.id;
 
@@ -987,6 +995,7 @@ function ShareLinkDialogInner({
                     type="button"
                     variant={active ? "ink" : "outline"}
                     size="xs"
+                    aria-pressed={active}
                     onClick={() => setExpiryPreset(opt.id)}
                   >
                     {opt.label}

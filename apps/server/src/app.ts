@@ -40,6 +40,8 @@ import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUserAccessRoutes } from "./routes/user-access";
 import { createUsersRoutes } from "./routes/users";
+import { createVersionsRoutes } from "./routes/versions";
+import { createZipLinkRoutes } from "./routes/zip-links";
 import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
 import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
@@ -177,6 +179,7 @@ export function createApp(options: CreateAppOptions) {
       reqPath.startsWith("/api/system/backups/") ||
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/objects/zip" ||
+      reqPath.startsWith("/api/objects/zip-link/") ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/zip")) ||
       (reqPath.startsWith("/api/connections/") && reqPath.endsWith("/icon"));
@@ -201,6 +204,7 @@ export function createApp(options: CreateAppOptions) {
   app.use("/api/auth/*", sizeLimitMiddleware(64 * 1024));
   app.use("/api/public/*", sizeLimitMiddleware(64 * 1024));
   app.use("/api/objects/zip", sizeLimitMiddleware(256 * 1024));
+  app.use("/api/objects/zip-link", sizeLimitMiddleware(256 * 1024));
   app.use("/api/multipart/abort", sizeLimitMiddleware(256 * 1024));
   app.use("/api/objects/content", sizeLimitMiddleware(10 * 1024 * 1024));
   app.use("/api/connections/*/icon", sizeLimitMiddleware(128 * 1024));
@@ -305,6 +309,7 @@ export function createApp(options: CreateAppOptions) {
 
     app.use("/api/buckets/:connectionId/:bucket/reindex", heavyLimiter("reindex", 5, 10 * 60_000));
     app.use("/api/objects/zip", heavyLimiter("zip", 20));
+    app.use("/api/objects/zip-link", heavyLimiter("zip-link", 20));
     app.use("/api/search", heavyLimiter("search", 120));
     app.use("/api/activity/export", heavyLimiter("activity-export", 10));
   }
@@ -420,6 +425,11 @@ export function createApp(options: CreateAppOptions) {
       clientPool,
       cache: storageCache,
     }),
+  );
+  app.route("/api/objects/zip-link", createZipLinkRoutes({ db: dbHandle.db, clientPool }));
+  app.route(
+    "/api/versions",
+    createVersionsRoutes({ db: dbHandle.db, clientPool, cache: storageCache }),
   );
   app.route(
     "/api/multipart",

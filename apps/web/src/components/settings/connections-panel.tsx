@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -33,6 +33,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, type ConnectionDto, type ProbeResultDto } from "@/lib/api";
@@ -455,6 +456,8 @@ function ConnectionFormDialog({
   initialProvider?: ProviderKind;
   onSaved: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const isEdit = editing !== null;
   const startingProvider: ProviderKind = editing?.provider ?? initialProvider ?? "cloudflare-r2";
 
@@ -643,10 +646,9 @@ function ConnectionFormDialog({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Connection name
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-name`}>Connection name</FieldLabel>
                 <Input
+                  id={`${fieldId}-name`}
                   required
                   mono
                   value={name}
@@ -655,18 +657,23 @@ function ConnectionFormDialog({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Region
-                </label>
-                <Input required mono value={region} onChange={(e) => setRegion(e.target.value)} />
+                <FieldLabel htmlFor={`${fieldId}-region`}>Region</FieldLabel>
+                <Input
+                  id={`${fieldId}-region`}
+                  required
+                  mono
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                />
               </div>
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+              <FieldLabel htmlFor={`${fieldId}-endpoint`}>
                 Endpoint URL {provider === "aws-s3" ? "(optional)" : ""}
-              </label>
+              </FieldLabel>
               <Input
+                id={`${fieldId}-endpoint`}
                 mono
                 value={endpoint}
                 onChange={(e) => setEndpoint(e.target.value)}
@@ -676,10 +683,9 @@ function ConnectionFormDialog({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Access Key ID
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-access-key`}>Access Key ID</FieldLabel>
                 <Input
+                  id={`${fieldId}-access-key`}
                   required={!isEdit}
                   mono
                   value={accessKeyId}
@@ -690,11 +696,10 @@ function ConnectionFormDialog({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Secret Access Key
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-secret-key`}>Secret Access Key</FieldLabel>
                 <div className="relative">
                   <Input
+                    id={`${fieldId}-secret-key`}
                     required={!isEdit}
                     type={showSecret ? "text" : "password"}
                     mono
@@ -721,9 +726,7 @@ function ConnectionFormDialog({
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Specific buckets
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-buckets`}>Specific buckets</FieldLabel>
                 <span className="font-mono text-[10px] text-muted-foreground">
                   Optional — required for bucket-limited keys
                 </span>
@@ -731,6 +734,7 @@ function ConnectionFormDialog({
 
               <div className="flex gap-1.5">
                 <Input
+                  id={`${fieldId}-buckets`}
                   mono
                   value={bucketDraft}
                   onChange={(e) => {
