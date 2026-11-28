@@ -827,3 +827,127 @@ describe("Phase 8 SEC: overwrite protection and server-verified uploads", () => 
     expect(indexed?.size).toBe(10);
   });
 });
+
+describe("Phase 8 SEC: conditional edits and partial bulk deletes", () => {
+  const save = (h: Harness, cookie: string, connectionId: string, ifMatch: string | null) =>
+    h.app.request(
+      "/api/objects/content",
+      jsonRequest(cookie, "PUT", {
+        connectionId,
+        bucket: "assets",
+        key: "notes/todo.md",
+        content: "# updated",
+        ifMatch,
+      }),
+    );
+
+  it("sends If-Match on save and maps conflicts and deletions to 412 ETAG_CONFLICT", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("notes/todo.md", {
+      body: new Uint8Array([1]),
+      contentType: "text/markdown",
+      etag: '"v1"',
+    });
+
+    const stale = await save(h, adminCookie, connectionId, '"v0"');
+    expect(stale.status).toBe(412);
+    expect(await readJson<{ code: string; currentEtag: string }>(stale)).toMatchObject({
+      code: "ETAG_CONFLICT",
+      currentEtag: '"v1"',
+    });
+
+    const ok = await save(h, adminCookie, connectionId, "v1");
+    expect(ok.status).toBe(200);
+
+    const put = h.calls.filter((call) => call.name === "PutObjectCommand").at(-1);
+    expect(put?.input["IfMatch"]).toBe('"v1"');
+
+    h.store.delete("notes/todo.md");
+    expect((await save(h, adminCookie, connectionId, '"etag-1"')).status).toBe(412);
+  });
+
+  it("treats a provider-side precondition failure as a conflict", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("notes/todo.md", {
+      body: new Uint8Array([1]),
+      contentType: "text/markdown",
+      etag: '"v1"',
+    });
+
+    h.state.hook = (name) =>
+      name === "PutObjectCommand"
+        ? Promise.reject(
+            makeS3Error("At least one of the pre-conditions failed", "PreconditionFailed", 412),
+          )
+        : null;
+
+    expect((await save(h, adminCookie, connectionId, '"v1"')).status).toBe(412);
+  });
+
+  it("falls back to a plain PUT when the provider rejects conditional writes", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("notes/todo.md", {
+      body: new Uint8Array([1]),
+      contentType: "text/markdown",
+      etag: '"v1"',
+    });
+
+    h.state.hook = (name, input) =>
+      name === "PutObjectCommand" && input["IfMatch"]
+        ? Promise.reject(makeS3Error("Not implemented", "NotImplemented", 501))
+        : null;
+
+    const res = await save(h, adminCookie, connectionId, '"v1"');
+
+    expect(res.status).toBe(200);
+    expect(h.store.get("notes/todo.md")?.body).toEqual(new TextEncoder().encode("# updated"));
+  });
+
+  it("returns partial results and still audits when a delete batch or listing fails", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    const obj = { body: new Uint8Array([1]), contentType: "text/plain", etag: '"x"' };
+    h.store.set("keep/a.txt", obj);
+    h.store.set("broken/b.txt", obj);
+
+    h.state.hook = (name, input) => {
+      if (name === "ListObjectsV2Command" && input["Prefix"] === "broken/") {
+        return Promise.reject(makeS3Error("Internal error", "InternalError", 500));
+      }
+
+      if (name === "DeleteObjectsCommand") {
+        return Promise.reject(makeS3Error("Service unavailable", "SlowDown", 503));
+      }
+
+      return null;
+    };
+
+    const res = await h.app.request(
+      "/api/objects/delete",
+      jsonRequest(adminCookie, "POST", {
+        connectionId,
+        bucket: "assets",
+        keys: ["keep/a.txt"],
+        prefixes: ["broken/"],
+      }),
+    );
+
+    expect(res.status).toBe(200);
+
+    const body = await readJson<{ deleted: number; failed: number; failedKeys: string[] }>(res);
+
+    expect(body.deleted).toBe(0);
+    expect(body.failedKeys.sort()).toEqual(["broken/", "keep/a.txt"]);
+
+    const [audit] = await h.dbHandle.db
+      .select()
+      .from(activityLogs)
+      .where(eq(activityLogs.action, "object.delete"));
+
+    expect(audit?.status).toBe("failed");
+    expect(JSON.parse(audit!.metadata)).toMatchObject({ deleted_count: 0, failed_count: 2 });
+  });
+});

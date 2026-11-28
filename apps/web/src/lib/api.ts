@@ -538,6 +538,7 @@ export const objectsApi = {
       deleted: number;
       failed: number;
       errors: Array<{ key: string; message: string }>;
+      failedKeys?: string[];
     }>("/api/objects/delete", {
       method: "POST",
       body: JSON.stringify(body),

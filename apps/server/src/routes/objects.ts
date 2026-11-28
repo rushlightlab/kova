@@ -6,7 +6,10 @@ import {
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
+  type DeleteObjectsCommandOutput,
   type HeadObjectCommandOutput,
+  type PutObjectCommandInput,
+  type PutObjectCommandOutput,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
@@ -24,7 +27,13 @@ import { connections, objectIndex } from "../db/schema";
 import { deleteObjectIndexEntries, upsertObjectIndexEntry } from "../search/indexer";
 import { etagMatches } from "../http/etag";
 import type { S3ClientPool } from "../storage/client-pool";
-import { extractS3ErrorInfo, isNotFoundError, normalizeS3Error } from "../storage/errors";
+import {
+  extractS3ErrorInfo,
+  isNotFoundError,
+  isNotImplementedError,
+  isPreconditionFailedError,
+  normalizeS3Error,
+} from "../storage/errors";
 import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
 
 export { sanitizeZipEntryName } from "../storage/zip-stream";
@@ -768,27 +777,33 @@ export function createObjectsRoutes(deps: {
 
     const client = clientPool.getClient(conn);
     const expandedKeys = new Set<string>(keys);
+    const errors: Array<{ key: string; message: string }> = [];
 
-    // Paginate ListObjectsV2 for each selected normalized folder prefix
+    // Paginate ListObjectsV2 for each selected folder; a failed listing is reported for that
+    // prefix (keys already listed are still deleted) instead of failing the whole request
     for (const prefix of normalizedPrefixes) {
       let token: string | undefined;
 
-      do {
-        const listRes = await client.send(
-          new ListObjectsV2Command({
-            Bucket: bucket,
-            Prefix: prefix,
-            MaxKeys: 1000,
-            ContinuationToken: token,
-          }),
-        );
+      try {
+        do {
+          const listRes = await client.send(
+            new ListObjectsV2Command({
+              Bucket: bucket,
+              Prefix: prefix,
+              MaxKeys: 1000,
+              ContinuationToken: token,
+            }),
+          );
 
-        for (const obj of listRes.Contents ?? []) {
-          if (obj.Key) expandedKeys.add(obj.Key);
-        }
+          for (const obj of listRes.Contents ?? []) {
+            if (obj.Key) expandedKeys.add(obj.Key);
+          }
 
-        token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
-      } while (token);
+          token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+        } while (token);
+      } catch (err) {
+        errors.push({ key: prefix, message: `Listing failed: ${normalizeS3Error(err).message}` });
+      }
     }
 
     const targetList = [...expandedKeys];
@@ -811,22 +826,31 @@ export function createObjectsRoutes(deps: {
     }
 
     let deleted = 0;
-    const errors: Array<{ key: string; message: string }> = [];
     const deletedKeys: string[] = [];
 
-    // Execute in sequential 1,000-key S3 DeleteObjects batches
+    // Execute in sequential 1,000-key S3 DeleteObjects batches; a failed batch marks its keys
+    // as failed and the remaining batches still run
     for (let i = 0; i < targetList.length; i += 1000) {
       const batch = targetList.slice(i, i + 1000);
+      let res: DeleteObjectsCommandOutput;
 
-      const res = await client.send(
-        new DeleteObjectsCommand({
-          Bucket: bucket,
-          Delete: {
-            Objects: batch.map((Key) => ({ Key })),
-            Quiet: false,
-          },
-        }),
-      );
+      try {
+        res = await client.send(
+          new DeleteObjectsCommand({
+            Bucket: bucket,
+            Delete: {
+              Objects: batch.map((Key) => ({ Key })),
+              Quiet: false,
+            },
+          }),
+        );
+      } catch (err) {
+        const message = normalizeS3Error(err).message;
+
+        for (const key of batch) errors.push({ key, message });
+
+        continue;
+      }
 
       for (const d of res.Deleted ?? []) {
         if (d.Key) {
@@ -863,10 +887,16 @@ export function createObjectsRoutes(deps: {
         deleted_count: deleted,
         failed_count: errors.length,
         prefixes_count: prefixes.length,
+        failed_keys: errors.slice(0, 20).map((e) => e.key),
       },
     });
 
-    return c.json({ deleted, failed: errors.length, errors });
+    return c.json({
+      deleted,
+      failed: errors.length,
+      errors,
+      failedKeys: errors.map((e) => e.key),
+    });
   });
 
   // Pull-based streamed multi-file ZIP download (backpressure-aware S3 -> fflate Zip -> HTTP)
@@ -1340,40 +1370,70 @@ export function createObjectsRoutes(deps: {
     }
 
     const client = clientPool.getClient(conn);
+    const encoded = new TextEncoder().encode(content);
+    const stripQuotes = (v: string) => v.replace(/^W\//, "").replace(/^"+|"+$/g, "");
 
-    // Explicit ETag conflict check so providers without native PutObject IfMatch still guard against overwrites
+    const etagConflict = async () => {
+      const current = await client
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+        .catch(() => null);
+
+      return c.json(
+        {
+          error:
+            "This file was modified elsewhere since you opened it. Reload before saving to avoid overwriting changes.",
+          code: "ETAG_CONFLICT",
+          currentEtag: current?.ETag ?? null,
+        },
+        412,
+      );
+    };
+
+    // Pre-check catches conflicts on providers that silently ignore conditional PUT headers;
+    // a deleted file (404) is a conflict too, and other HEAD errors are surfaced, not ignored.
     if (ifMatch) {
       try {
         const current = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-        const stripQuotes = (v: string) => v.replace(/^"+|"+$/g, "");
 
         if (current.ETag && stripQuotes(current.ETag) !== stripQuotes(ifMatch)) {
-          return c.json(
-            {
-              error:
-                "This file was modified elsewhere since you opened it. Reload before saving to avoid overwriting changes.",
-              code: "ETAG_CONFLICT",
-              currentEtag: current.ETag,
-            },
-            412,
-          );
+          return await etagConflict();
         }
-      } catch {
-        // Object may have been deleted; proceed or let PutObject handle
+      } catch (err) {
+        if (isNotFoundError(err)) return await etagConflict();
+
+        const normalized = normalizeS3Error(err);
+
+        return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
       }
     }
 
-    try {
-      const encoded = new TextEncoder().encode(content);
+    const putInput: PutObjectCommandInput = {
+      Bucket: bucket,
+      Key: key,
+      Body: encoded,
+      ContentType: contentType,
+    };
 
-      const res = await client.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          Body: encoded,
-          ContentType: contentType,
-        }),
-      );
+    try {
+      let res: PutObjectCommandOutput;
+
+      try {
+        // If-Match makes the write atomic on providers with conditional writes (S3, R2, MinIO)
+        res = await client.send(
+          new PutObjectCommand(
+            ifMatch ? { ...putInput, IfMatch: `"${stripQuotes(ifMatch)}"` } : putInput,
+          ),
+        );
+      } catch (err) {
+        if (ifMatch && (isPreconditionFailedError(err) || isNotFoundError(err))) {
+          return await etagConflict();
+        }
+
+        // Provider rejects conditional writes: the HEAD pre-check above is the guard
+        if (!ifMatch || !isNotImplementedError(err)) throw err;
+
+        res = await client.send(new PutObjectCommand(putInput));
+      }
 
       await upsertObjectIndexEntry(db, {
         connectionId,
