@@ -60,7 +60,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Sheet, SheetContent } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HintTooltip } from "@/components/ui/tooltip";
@@ -1906,7 +1912,11 @@ export function BrowserPage() {
             if (!o) setInspectedKey(null);
           }}
         >
-          <SheetContent side="right" className="w-full p-0 sm:max-w-md">
+          <SheetContent side="right" showCloseButton={false} className="w-full p-0 sm:max-w-md">
+            <SheetHeader className="sr-only">
+              <SheetTitle>Object inspector</SheetTitle>
+              <SheetDescription>Preview and edit metadata for {inspectedKey}</SheetDescription>
+            </SheetHeader>
             <Suspense fallback={<InspectorLoadingFallback />}>
               <LazyObjectInspector
                 connection={activeConnection}
