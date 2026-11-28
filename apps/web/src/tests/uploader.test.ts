@@ -37,6 +37,15 @@ function createTransport() {
         options.signal?.addEventListener("abort", () => reject(new UploadCancelledError()));
         pending.push({ url, options, resolve: (etag) => resolve(etag) });
       }),
+    putProxyPart: ({ partNumber }, _body, options) =>
+      new Promise((resolve, reject) => {
+        options.signal?.addEventListener("abort", () => reject(new UploadCancelledError()));
+        pending.push({
+          url: `/api/multipart/proxy-part-${partNumber}`,
+          options,
+          resolve: (etag) => resolve(etag),
+        });
+      }),
     presignPut: async ({ key }) => ({ url: `https://s3.test/${key}`, key, proxyMode: false }),
     confirm: async ({ key }) => {
       confirmed.push(key);
@@ -208,6 +217,57 @@ describe("uploadFileToBucket", () => {
 
     expect(net.presignedParts).toEqual([1, 2]);
     expect(net.completed[0]!.map((p) => p.partNumber)).toEqual([1, 2]);
+  });
+});
+
+describe("proxy-mode uploads", () => {
+  it("sends large files as multipart parts through Kova when the server supports it", async () => {
+    const net = createTransport();
+
+    const done = uploadFileToBucket({
+      ...target,
+      proxyMode: true,
+      proxyPartMaxBytes: MULTIPART_CHUNK_BYTES,
+      file: fileOfSize(MULTIPART_CHUNK_BYTES * 2),
+      key: "video.mov",
+      signal: new AbortController().signal,
+      isPaused: () => false,
+      onProgress: () => {},
+      transport: net.transport,
+    });
+
+    await until(() => net.pending.length === 2);
+
+    expect(net.pending.map((p) => p.url)).toEqual([
+      "/api/multipart/proxy-part-1",
+      "/api/multipart/proxy-part-2",
+    ]);
+    expect(net.presignedParts).toEqual([]);
+
+    for (const put of net.pending) put.resolve(`"${put.url.slice(-1)}"`);
+    await done;
+
+    expect(net.completed[0]!.map((p) => p.partNumber)).toEqual([1, 2]);
+  });
+
+  it("falls back to one proxied PUT when the server has no proxy-part route", async () => {
+    const net = createTransport();
+
+    const done = uploadFileToBucket({
+      ...target,
+      proxyMode: true,
+      file: fileOfSize(MULTIPART_CHUNK_BYTES * 2),
+      key: "video.mov",
+      signal: new AbortController().signal,
+      isPaused: () => false,
+      onProgress: () => {},
+      transport: net.transport,
+    });
+
+    await until(() => net.pending.length === 1);
+    expect(net.pending[0]!.url).toContain("/api/objects/proxy?");
+    net.pending[0]!.resolve('"x"');
+    await done;
   });
 });
 

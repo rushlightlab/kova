@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ApiError, objectsApi, type ConnectionDto, type ObjectPageDto } from "@/lib/api";
+import { objectsApi, type ConnectionDto, type ObjectPageDto } from "@/lib/api";
 import { parentPrefixOf } from "@/lib/browser-rows";
 import { queryKeys } from "@/lib/queries";
 import {
   DEFAULT_CONCURRENCY,
+  describeUploadError,
   keepBothKey,
   sendAbortMultipartBeacon,
   UploadCancelledError,
@@ -115,6 +116,8 @@ export function useUploads(target: {
   prefix: string;
   /** Files uploading at once and parts per multipart upload (server-provided). */
   concurrency?: number;
+  /** Server limit for proxied multipart parts; null when the server has no proxy-part route. */
+  proxyPartMaxBytes?: number | null;
   /** Network edges, replaceable in tests. */
   transport?: UploadTransport;
   /** Called once the queue drains after uploads touched a bucket. */
@@ -192,6 +195,7 @@ export function useUploads(target: {
           signal: runtime.controller.signal,
           isPaused: () => runtime.paused,
           partConcurrency: concurrency,
+          proxyPartMaxBytes: optionsRef.current.proxyPartMaxBytes ?? null,
           transport: optionsRef.current.transport,
           onProgress: (loaded, uploadId) => {
             const current = tasksRef.current.get(id);
@@ -211,7 +215,7 @@ export function useUploads(target: {
           return;
         }
 
-        const msg = err instanceof ApiError || err instanceof Error ? err.message : "Upload failed";
+        const msg = err instanceof Error ? describeUploadError(err) : "Upload failed";
 
         toast.error(msg);
         patch(id, { status: "error", error: msg });
@@ -299,7 +303,11 @@ export function useUploads(target: {
           size: file.size,
           loaded: 0,
           status: "queued",
-          mode: uploadModeFor(file.size, connection.proxyMode),
+          mode: uploadModeFor(
+            file.size,
+            connection.proxyMode,
+            optionsRef.current.proxyPartMaxBytes ?? null,
+          ),
           conflict,
         });
         runtimeRef.current.set(id, {

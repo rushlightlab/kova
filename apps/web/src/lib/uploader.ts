@@ -1,4 +1,4 @@
-import { multipartApi, objectsApi } from "@/lib/api";
+import { ApiError, multipartApi, objectsApi } from "@/lib/api";
 
 export const MULTIPART_THRESHOLD_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB parts
@@ -87,10 +87,50 @@ export interface UploadTaskState {
   conflict?: boolean;
 }
 
-export function uploadModeFor(size: number, proxyMode: boolean): UploadMode {
-  if (proxyMode) return "proxy";
+/**
+ * How a file is sent: single PUT up to 10 MB, multipart above. Proxy-mode
+ * connections send multipart through Kova when the server supports it
+ * (`proxyPartMaxBytes`), otherwise one proxied PUT.
+ */
+export function uploadModeFor(
+  size: number,
+  proxyMode: boolean,
+  proxyPartMaxBytes: number | null = null,
+): UploadMode {
+  if (size > MULTIPART_THRESHOLD_BYTES && (!proxyMode || proxyPartMaxBytes)) return "multipart";
 
-  return size > MULTIPART_THRESHOLD_BYTES ? "multipart" : "single";
+  return proxyMode ? "proxy" : "single";
+}
+
+const FRIENDLY_UPLOAD_ERRORS = new Map<string, string>([
+  [
+    "OVERWRITE_FORBIDDEN",
+    "A file with this name already exists and you don't have edit access to replace it.",
+  ],
+]);
+
+/** Turns a failed XHR into an ApiError using Kova's JSON error body when present. */
+function xhrError(xhr: XMLHttpRequest, fallback: string): Error {
+  try {
+    // SAFETY: Kova API errors are JSON objects with optional error/code fields.
+    const body = JSON.parse(xhr.responseText) as { error?: string; code?: string };
+    const code = body.code ?? "UPLOAD_FAILED";
+
+    return new ApiError(
+      xhr.status,
+      code,
+      FRIENDLY_UPLOAD_ERRORS.get(code) ?? body.error ?? fallback,
+    );
+  } catch {
+    return new Error(fallback);
+  }
+}
+
+/** User-facing message for an upload failure. */
+export function describeUploadError(err: Error): string {
+  if (err instanceof ApiError) return FRIENDLY_UPLOAD_ERRORS.get(err.code) ?? err.message;
+
+  return err.message || "Upload failed";
 }
 
 /** Thrown when an upload stops because its AbortSignal fired. */
@@ -99,6 +139,14 @@ export class UploadCancelledError extends Error {
     super("Upload cancelled");
     this.name = "UploadCancelledError";
   }
+}
+
+export interface ProxyPartTarget {
+  connectionId: string;
+  bucket: string;
+  key: string;
+  uploadId: string;
+  partNumber: number;
 }
 
 export interface PutBlobOptions {
@@ -119,6 +167,8 @@ export interface UploadTransport {
   confirm: typeof objectsApi.confirm;
   createMultipart: typeof multipartApi.create;
   presignPart: typeof multipartApi.presignPart;
+  /** Proxy-mode multipart: streams one part through Kova and returns its ETag. */
+  putProxyPart: (target: ProxyPartTarget, body: Blob, options: PutBlobOptions) => Promise<string>;
   completeMultipart: typeof multipartApi.complete;
   abortMultipart: typeof multipartApi.abort;
 }
@@ -152,11 +202,9 @@ function xhrPutBlob(url: string, body: Blob, options: PutBlobOptions): Promise<s
         resolve(xhr.getResponseHeader("ETag"));
       } else {
         reject(
-          new Error(
-            options.withCredentials
-              ? `Proxy upload failed (${xhr.status})`
-              : `S3 upload failed (${xhr.status})`,
-          ),
+          options.withCredentials
+            ? xhrError(xhr, `Proxy upload failed (${xhr.status})`)
+            : new Error(`S3 upload failed (${xhr.status})`),
         );
       }
     };
@@ -182,8 +230,77 @@ function xhrPutBlob(url: string, body: Blob, options: PutBlobOptions): Promise<s
   });
 }
 
+async function xhrPutProxyPart(
+  target: ProxyPartTarget,
+  body: Blob,
+  options: PutBlobOptions,
+): Promise<string> {
+  const qs = new URLSearchParams({
+    connectionId: target.connectionId,
+    bucket: target.bucket,
+    key: target.key,
+    uploadId: target.uploadId,
+    partNumber: String(target.partNumber),
+  });
+
+  // XHR (not fetch) for upload progress; the ETag comes back in the JSON body.
+  const etag = await new Promise<string>((resolve, reject) => {
+    const { signal } = options;
+    const xhr = new XMLHttpRequest();
+    const onAbortSignal = () => xhr.abort();
+
+    if (signal?.aborted) {
+      reject(new UploadCancelledError());
+
+      return;
+    }
+
+    xhr.open("PUT", `/api/multipart/proxy-part?${qs.toString()}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) options.onProgress(e.loaded);
+    };
+
+    xhr.onload = () => {
+      signal?.removeEventListener("abort", onAbortSignal);
+
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(xhrError(xhr, `Proxy part upload failed (${xhr.status})`));
+
+        return;
+      }
+
+      try {
+        // SAFETY: the proxy-part endpoint returns { partNumber, etag }.
+        const parsed = JSON.parse(xhr.responseText) as { etag?: string };
+
+        resolve(parsed.etag ?? `"part-${target.partNumber}"`);
+      } catch {
+        reject(new Error("Proxy part upload returned an invalid response"));
+      }
+    };
+
+    xhr.onerror = () => {
+      signal?.removeEventListener("abort", onAbortSignal);
+      reject(new Error("Proxy upload network error"));
+    };
+
+    xhr.onabort = () => {
+      signal?.removeEventListener("abort", onAbortSignal);
+      reject(new UploadCancelledError());
+    };
+
+    signal?.addEventListener("abort", onAbortSignal, { once: true });
+    xhr.send(body);
+  });
+
+  return etag;
+}
+
 export const defaultUploadTransport: UploadTransport = {
   putBlob: xhrPutBlob,
+  putProxyPart: xhrPutProxyPart,
   presignPut: (body) => objectsApi.presignPut(body),
   confirm: (body) => objectsApi.confirm(body),
   createMultipart: (body) => multipartApi.create(body),
@@ -205,6 +322,8 @@ export interface UploadFileOptions {
   signal: AbortSignal;
   /** Parts uploaded at once for multipart uploads. */
   partConcurrency?: number;
+  /** Server limit for proxied parts; enables multipart for proxy-mode connections. */
+  proxyPartMaxBytes?: number | null;
   transport?: UploadTransport;
   /** Wait between pause checks (ms). */
   pausePollMs?: number;
@@ -243,8 +362,10 @@ export async function uploadFileToBucket(options: UploadFileOptions): Promise<vo
 
   throwIfCancelled(signal);
 
-  // Proxy fallback mode (no CORS required)
-  if (proxyMode) {
+  const mode = uploadModeFor(file.size, proxyMode, options.proxyPartMaxBytes ?? null);
+
+  // Proxy fallback mode (no CORS required), single request
+  if (mode === "proxy") {
     const qs = new URLSearchParams({ connectionId, bucket, key });
 
     await transport.putBlob(`/api/objects/proxy?${qs.toString()}`, file, {
@@ -259,7 +380,7 @@ export async function uploadFileToBucket(options: UploadFileOptions): Promise<vo
   }
 
   // Direct single-PUT for files <= 10 MB
-  if (file.size <= MULTIPART_THRESHOLD_BYTES) {
+  if (mode === "single") {
     const { url } = await transport.presignPut({ connectionId, bucket, key, contentType });
 
     throwIfCancelled(signal);
@@ -286,7 +407,11 @@ export async function uploadFileToBucket(options: UploadFileOptions): Promise<vo
 
   onProgress(0, uploadId);
 
-  const totalParts = Math.ceil(file.size / MULTIPART_CHUNK_BYTES);
+  const chunkBytes = proxyMode
+    ? Math.min(MULTIPART_CHUNK_BYTES, options.proxyPartMaxBytes ?? MULTIPART_CHUNK_BYTES)
+    : MULTIPART_CHUNK_BYTES;
+
+  const totalParts = Math.ceil(file.size / chunkBytes);
   const completedParts: Array<{ partNumber: number; etag: string }> = [];
   const partLoaded = new Map<number, number>();
   let nextPart = 1;
@@ -307,25 +432,29 @@ export async function uploadFileToBucket(options: UploadFileOptions): Promise<vo
       if (nextPart > totalParts) return;
 
       const partNumber = nextPart++;
-      const start = (partNumber - 1) * MULTIPART_CHUNK_BYTES;
-      const end = Math.min(start + MULTIPART_CHUNK_BYTES, file.size);
+      const start = (partNumber - 1) * chunkBytes;
+      const end = Math.min(start + chunkBytes, file.size);
       const blob = file.slice(start, end);
 
-      const { url } = await transport.presignPart({
-        connectionId,
-        bucket,
-        key,
-        uploadId,
-        partNumber,
-      });
-
-      const etag = await transport.putBlob(url, blob, {
+      const partOptions: PutBlobOptions = {
         signal,
         onProgress: (loaded) => {
           partLoaded.set(partNumber, loaded);
           reportTotal();
         },
-      });
+      };
+
+      const etag = proxyMode
+        ? await transport.putProxyPart(
+            { connectionId, bucket, key, uploadId, partNumber },
+            blob,
+            partOptions,
+          )
+        : await transport.putBlob(
+            (await transport.presignPart({ connectionId, bucket, key, uploadId, partNumber })).url,
+            blob,
+            partOptions,
+          );
 
       partLoaded.set(partNumber, blob.size);
       reportTotal();

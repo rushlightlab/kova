@@ -5,13 +5,14 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import {
-  authApi,
+  apiFetch,
   bookmarksApi,
   bucketsApi,
   connectionsApi,
   objectsApi,
   permissionsApi,
   sharesApi,
+  type AuthUserDto,
   type ConnectionDto,
   type ObjectPageDto,
   type PrefixStatDto,
@@ -42,10 +43,22 @@ export const queryKeys = {
     ["permissions", connectionId, bucket, prefix] as const,
 };
 
+/** Upload limits from KOVA_MAX_UPLOAD_CONCURRENCY etc.; older servers omit them. */
+export interface UploadLimitsDto {
+  maxConcurrency?: number;
+  /** Largest part `/api/multipart/proxy-part` accepts; present when proxied multipart exists. */
+  proxyPartMaxBytes?: number;
+}
+
+export interface MeResponseDto {
+  user: AuthUserDto;
+  uploads?: UploadLimitsDto;
+}
+
 export function meQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.me,
-    queryFn: authApi.me,
+    queryFn: () => apiFetch<MeResponseDto>("/api/auth/me"),
     retry: false,
   });
 }

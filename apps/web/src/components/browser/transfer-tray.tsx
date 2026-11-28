@@ -95,6 +95,8 @@ export interface TransferTrayProps {
   onRetry: (taskId: string) => void;
   onResolveConflict: (taskId: string, choice: ConflictChoice, applyToAll: boolean) => void;
   onClearFinished: () => void;
+  /** Replacing an existing file needs edit access; null when allowed. */
+  replaceDeniedReason?: string | null;
 }
 
 export function TransferTray({
@@ -105,6 +107,7 @@ export function TransferTray({
   onRetry,
   onResolveConflict,
   onClearFinished,
+  replaceDeniedReason = null,
 }: TransferTrayProps) {
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const [hovered, setHovered] = useState(false);
@@ -227,6 +230,7 @@ export function TransferTray({
                 key={u.id}
                 upload={u}
                 showApplyToAll={stats.waiting > 1}
+                replaceDeniedReason={replaceDeniedReason}
                 applyToAll={applyToAll}
                 onApplyToAllChange={setApplyToAll}
                 onResolve={(choice) => onResolveConflict(u.id, choice, applyToAll)}
@@ -362,12 +366,14 @@ function TransferRow({
 function ConflictRow({
   upload: u,
   showApplyToAll,
+  replaceDeniedReason,
   applyToAll,
   onApplyToAllChange,
   onResolve,
 }: {
   upload: UploadTaskState;
   showApplyToAll: boolean;
+  replaceDeniedReason: string | null;
   applyToAll: boolean;
   onApplyToAllChange: (value: boolean) => void;
   onResolve: (choice: ConflictChoice) => void;
@@ -388,9 +394,16 @@ function ConflictRow({
         <Button variant="outline" size="xs" onClick={() => onResolve("keep-both")}>
           Keep both
         </Button>
-        <Button variant="outline" size="xs" onClick={() => onResolve("replace")}>
-          Replace
-        </Button>
+        <HintTooltip content={replaceDeniedReason} wrapDisabled={Boolean(replaceDeniedReason)}>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={Boolean(replaceDeniedReason)}
+            onClick={() => onResolve("replace")}
+          >
+            Replace
+          </Button>
+        </HintTooltip>
         <Button variant="ghost" size="xs" onClick={() => onResolve("skip")}>
           Skip
         </Button>

@@ -244,7 +244,8 @@ export function BrowserPage() {
     connection: activeConnection,
     bucket: activeBucket,
     prefix,
-    concurrency: normalizeUploadConcurrency(meQuery.data?.limits?.maxUploadConcurrency),
+    concurrency: normalizeUploadConcurrency(meQuery.data?.uploads?.maxConcurrency),
+    proxyPartMaxBytes: meQuery.data?.uploads?.proxyPartMaxBytes ?? null,
   });
 
   const { startUploads } = uploadsState;
@@ -613,9 +614,28 @@ export function BrowserPage() {
         prefixes,
       });
 
-      toast.success(`Deleted ${res.deleted} item(s)`);
-      selection.clear();
-      await handleAfterDelete(keys, prefixes);
+      const failedKeys = res.errors.map((e) => e.key);
+      const failedSet = new Set(failedKeys);
+
+      if (res.deleted > 0) toast.success(`Deleted ${res.deleted} item(s)`);
+
+      if (res.failed > 0) {
+        // Keep what failed selected so it can be retried.
+        toast.error(`${res.failed} item(s) could not be deleted`, {
+          description: res.errors
+            .slice(0, 3)
+            .map((e) => `${e.key}: ${e.message}`)
+            .join("\n"),
+        });
+        selection.selectOnly(failedKeys);
+      } else {
+        selection.clear();
+      }
+
+      await handleAfterDelete(
+        keys.filter((k) => !failedSet.has(k)),
+        prefixes.filter((p) => !failedSet.has(p)),
+      );
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Delete failed");
     }
@@ -1113,6 +1133,11 @@ export function BrowserPage() {
                 onCancel={uploadsState.cancel}
                 onRetry={uploadsState.retry}
                 onResolveConflict={uploadsState.resolveConflict}
+                replaceDeniedReason={
+                  permissions.can("edit")
+                    ? null
+                    : "Replacing an existing file needs edit access to this folder"
+                }
                 onClearFinished={uploadsState.clearFinished}
               />
             </>
