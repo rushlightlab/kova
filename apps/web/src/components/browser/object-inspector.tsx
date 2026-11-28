@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, Link2, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { ObjectPreview } from "@/components/browser/object-preview";
+import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -142,28 +143,10 @@ export function ObjectInspector({
     }
   };
 
-  const handleRename = async () => {
-    const nextKey = window.prompt("Rename / move object key:", objectKey);
-
-    if (!nextKey || nextKey.trim() === objectKey) return;
-
-    try {
-      await objectsApi.rename({
-        connectionId: connection.id,
-        bucket,
-        sourceKey: objectKey,
-        destKey: nextKey.trim(),
-      });
-      toast.success("Object renamed");
-      onRenamed(nextKey.trim());
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Rename failed");
-    }
-  };
-
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmRevokeShareOpen, setConfirmRevokeShareOpen] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
 
   const handleDelete = async () => {
     try {
@@ -287,7 +270,7 @@ export function ObjectInspector({
               <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span>{activeShare ? "Shared" : "Share"}</span>
             </Button>
-            <Button variant="outline" size="toolbar" onClick={() => void handleRename()}>
+            <Button variant="outline" size="toolbar" onClick={() => setRenameOpen(true)}>
               <Pencil strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span>Rename</span>
             </Button>
@@ -598,6 +581,15 @@ export function ObjectInspector({
         onChanged={async () => {
           await queryClient.invalidateQueries({ queryKey: ["shares"] });
         }}
+      />
+
+      <RenameObjectDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        connectionId={connection.id}
+        bucket={bucket}
+        objectKey={objectKey}
+        onRenamed={onRenamed}
       />
     </div>
   );

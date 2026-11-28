@@ -8,6 +8,7 @@ import {
 } from "@/components/browser/browser-grid";
 import { MarkdownPreview } from "@/components/browser/markdown-preview";
 import { formatBookmarkContext, PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
+import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
 import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
@@ -16,6 +17,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   ApiError,
+  objectsApi,
   sharesApi,
   type BookmarkDto,
   type ConnectionDto,
@@ -640,6 +642,66 @@ Share a read-only or upload+read link without exposing S3 credentials.
       expect(screen.getByRole("button", { name: "Copy link & passcode" })).toBeInTheDocument();
     } finally {
       createSpy.mockRestore();
+    }
+  });
+
+  it("renames and validates object keys in RenameObjectDialog", async () => {
+    const renameSpy = vi.spyOn(objectsApi, "rename");
+    const onOpenChange = vi.fn();
+    const onRenamed = vi.fn();
+
+    try {
+      render(
+        <RenameObjectDialog
+          open
+          onOpenChange={onOpenChange}
+          connectionId="conn_1"
+          bucket="kova"
+          objectKey="examples/code/sample.zig"
+          onRenamed={onRenamed}
+        />,
+      );
+
+      const input = screen.getByLabelText<HTMLInputElement>("Object key");
+
+      expect(input.value).toBe("examples/code/sample.zig");
+      expect(screen.getByRole("button", { name: "Rename" })).toBeDisabled();
+
+      fireEvent.change(input, { target: { value: "examples/code/" } });
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent('Object key cannot end with "/".');
+      expect(renameSpy).not.toHaveBeenCalled();
+
+      fireEvent.change(input, { target: { value: "archive/sample.zig" } });
+
+      const moveBtn = screen.getByRole("button", { name: "Move object" });
+
+      expect(moveBtn).not.toBeDisabled();
+
+      renameSpy.mockRejectedValueOnce(new ApiError(403, "FORBIDDEN", "Permission denied"));
+      fireEvent.click(moveBtn);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied");
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+
+      renameSpy.mockResolvedValueOnce({ ok: true, key: "examples/code/main.zig" });
+      fireEvent.change(input, { target: { value: "examples/code/main.zig" } });
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+      await vi.waitFor(() => {
+        expect(renameSpy).toHaveBeenCalledWith({
+          connectionId: "conn_1",
+          bucket: "kova",
+          sourceKey: "examples/code/sample.zig",
+          destKey: "examples/code/main.zig",
+        });
+      });
+
+      expect(onRenamed).toHaveBeenCalledWith("examples/code/main.zig");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      renameSpy.mockRestore();
     }
   });
 });
