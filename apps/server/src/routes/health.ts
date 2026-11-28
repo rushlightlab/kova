@@ -1,7 +1,6 @@
 import { Hono } from "hono";
+import { version as APP_VERSION } from "../../../../package.json";
 import type { DatabaseHandle } from "../db/client";
-
-const APP_VERSION = "0.1.0";
 
 export function createHealthRoute(dbHandle: DatabaseHandle, startedAtMs: number) {
   const app = new Hono();

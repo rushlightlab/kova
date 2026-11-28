@@ -2,7 +2,7 @@
 # Usage: docker compose -f docker-compose.test.yml up -d
 services:
   rustfs:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:1.0.6
     environment:
       RUSTFS_ACCESS_KEY: kovaadmin
       RUSTFS_SECRET_KEY: kovaadminpassword

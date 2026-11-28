@@ -23,3 +23,63 @@ jobs:
       - run: bun run typecheck
       - run: bun run build
       - run: bun run test
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: kova:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-test hardened container
+        run: |
+          set -euo pipefail
+          KEY1="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          KEY2="fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+          cleanup() {
+            docker rm -f kova-ci >/dev/null 2>&1 || true
+            docker volume rm kova_ci_data >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --name kova-ci \
+            --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --stop-timeout 15 \
+            -p 127.0.0.1:13000:3000 \
+            -v kova_ci_data:/data \
+            -e KOVA_ENCRYPTION_KEY="$KEY1" \
+            -e KOVA_BASE_URL="http://localhost:13000" \
+            -e KOVA_ADMIN_EMAIL="admin@example.com" \
+            -e KOVA_ADMIN_PASSWORD="KovaAdmin#2026!" \
+            kova:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:13000/api/health; then
+              echo ""
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:13000/api/health | grep -q '"status":"ok"'
+          docker exec \
+            -e KOVA_ENCRYPTION_KEY="$KEY2" \
+            -e KOVA_ENCRYPTION_KEY_PREVIOUS="$KEY1" \
+            kova-ci bun apps/server/dist/crypto/reencrypt-cli.js
+          docker stop kova-ci
+          EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' kova-ci)
+          test "$EXIT_CODE" = "0"
+      - name: Scan Docker image for vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: kova:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH

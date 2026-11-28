@@ -108,7 +108,7 @@ export function KovaShell({ user, mode, sidebarContent, headerContent, children 
             <KovaMark className="h-5 w-5 text-foreground" />
             <span className="font-display text-lg font-bold tracking-tight">kova</span>
           </Link>
-          <span className="font-mono text-[10px] text-muted-foreground">v0.1</span>
+          <span className="font-mono text-[10px] text-muted-foreground">v{__APP_VERSION__}</span>
         </SidebarHeader>
 
         <SidebarContent className="px-2.5 pb-2">{sidebarContent}</SidebarContent>

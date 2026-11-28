@@ -3,6 +3,14 @@ services:
     image: ghcr.io/rushlightlab/kova:latest
     container_name: kova
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
     ports:
       # Bind to loopback when fronted by Caddy/Nginx/Traefik; change to "3000:3000" only for direct LAN access
       - "127.0.0.1:3000:3000"
@@ -20,6 +28,7 @@ services:
       # Uncomment ONLY when directly behind Cloudflare (never on generic proxies):
       # KOVA_CLIENT_IP_HEADER: "cf-connecting-ip"
     volumes:
+      # Named volume initializes with UID/GID 65532 (nonroot); if bind-mounting a host directory, chown 65532:65532
       - kova_data:/data
 
 volumes:

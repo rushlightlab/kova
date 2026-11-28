@@ -1,9 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
-import { createClient, type Client as LibsqlClient } from "@libsql/client";
+import { createClient, type Client as LibsqlClient } from "@libsql/client/web";
 import { drizzle as drizzleBun, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
-import { drizzle as drizzleLibsql, type LibSQLDatabase } from "drizzle-orm/libsql";
+import type { LibSQLDatabase } from "drizzle-orm/libsql";
+import { drizzle as drizzleLibsql } from "drizzle-orm/libsql/web";
 import type { KovaEnv } from "../env";
 import * as schema from "./schema";
 

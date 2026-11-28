@@ -1,11 +1,23 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+function readAppVersion(): string {
+  const raw = readFileSync(resolve(import.meta.dirname, "../../package.json"), "utf8");
+  // SAFETY: root package.json is a JSON object with a top-level semver version string.
+  const pkg = JSON.parse(raw) as { version?: string };
+
+  return pkg.version ?? "0.0.0";
+}
+
 export default defineConfig({
   plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
+  define: {
+    __APP_VERSION__: JSON.stringify(readAppVersion()),
+  },
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
