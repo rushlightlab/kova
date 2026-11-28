@@ -23,7 +23,9 @@ import { createBucketsRoutes } from "./routes/buckets";
 import { createConnectionsRoutes } from "./routes/connections";
 import { createHealthRoute } from "./routes/health";
 import { createJobsRoutes } from "./routes/jobs";
+import { createBackupJobHandler } from "./jobs/backup-job";
 import { createReindexJobHandler } from "./jobs/reindex-job";
+import { createSystemRoutes } from "./routes/system";
 import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
@@ -95,6 +97,7 @@ export function createApp(options: CreateAppOptions) {
 
   const jobRunner = options.jobRunner ?? new JobRunner(dbHandle.db);
   jobRunner.register(createReindexJobHandler({ dbHandle, clientPool, cache: storageCache }));
+  jobRunner.register(createBackupJobHandler({ dbHandle, env, clientPool }));
 
   const app = new Hono<{ Variables: AppVariables }>();
 
@@ -108,6 +111,7 @@ export function createApp(options: CreateAppOptions) {
     const reqPath = c.req.path;
 
     const skipCompression =
+      reqPath.startsWith("/api/system/backups/") ||
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/objects/zip" ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
@@ -320,6 +324,10 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
   app.route("/api/jobs", createJobsRoutes(jobRunner));
+  app.route(
+    "/api/system",
+    createSystemRoutes({ dbHandle, env, jobRunner, clientPool, cache: storageCache }),
+  );
   app.route(
     "/api/settings/activity",
     createActivitySettingsRoutes(dbHandle.db, {

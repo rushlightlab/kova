@@ -8,6 +8,7 @@ import { createDatabase } from "./db/client";
 import { runAutoMigrations } from "./db/migrate";
 import { getEnv } from "./env";
 import { JobRunner } from "./jobs/runner";
+import { createMaintenanceScheduler } from "./ops/scheduler";
 import { S3ClientPool } from "./storage/client-pool";
 
 async function main() {
@@ -59,6 +60,10 @@ async function main() {
 
   pruneTimer.unref();
 
+  // Scheduled SQLite backups and expired share purge
+  const maintenance = createMaintenanceScheduler({ dbHandle, env, jobRunner });
+  maintenance.start();
+
   const server = Bun.serve({
     port: env.KOVA_PORT,
     idleTimeout: 120,
@@ -81,6 +86,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(pruneTimer);
+    maintenance.stop();
     console.log(`[kova] Received ${signal}, shutting down gracefully...`);
 
     const forceTimer = setTimeout(() => {

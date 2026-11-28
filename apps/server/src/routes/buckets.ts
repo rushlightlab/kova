@@ -20,9 +20,11 @@ import {
   applyBucketCorsRules,
   cleanupIncompleteMultipartUploads,
   createBucketForConnection,
+  DEFAULT_MULTIPART_CLEANUP_HOURS,
   deleteBucketForConnection,
   getBucketCorsRules,
   listBucketsForConnection,
+  listIncompleteMultipartUploads,
 } from "../storage/buckets";
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
@@ -38,7 +40,7 @@ const putCorsBodySchema = z.object({
 });
 
 const cleanupMultipartBodySchema = z.object({
-  olderThanHours: z.number().min(0).max(8760).default(0),
+  olderThanHours: z.number().min(0).max(8760).default(DEFAULT_MULTIPART_CLEANUP_HOURS),
 });
 
 async function userHasConnectionPermission(
@@ -442,6 +444,55 @@ export function createBucketsRoutes(deps: {
     }
   });
 
+  // List unfinished multipart uploads with part sizes (count / size for the cleanup UI)
+  app.get("/:connectionId/:bucket/multipart-uploads", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const connectionId = c.req.param("connectionId");
+    const bucket = c.req.param("bucket");
+
+    const allowed = await userHasConnectionPermission(
+      db,
+      currentUser,
+      connectionId,
+      "buckets:manage",
+      bucket,
+    );
+
+    if (!allowed) {
+      return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
+    }
+
+    const [conn] = await db
+      .select()
+      .from(connections)
+      .where(eq(connections.id, connectionId))
+      .limit(1);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    const hoursRaw = Number.parseFloat(c.req.query("olderThanHours") ?? "");
+
+    const olderThanHours =
+      Number.isFinite(hoursRaw) && hoursRaw >= 0 ? hoursRaw : DEFAULT_MULTIPART_CLEANUP_HOURS;
+
+    try {
+      const summary = await listIncompleteMultipartUploads(conn, clientPool, bucket, {
+        olderThanHours,
+      });
+
+      return c.json({ ...summary, olderThanHours });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json(
+        { error: normalized.message, code: normalized.code, hint: normalized.hint },
+        normalized.status,
+      );
+    }
+  });
+
   // Clean up orphaned/incomplete multipart uploads
   app.post("/:connectionId/:bucket/cleanup-multipart", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
@@ -472,7 +523,10 @@ export function createBucketsRoutes(deps: {
 
     const body = await c.req.json().catch(() => ({}));
     const parsed = cleanupMultipartBodySchema.safeParse(body);
-    const olderThanHours = parsed.success ? parsed.data.olderThanHours : 0;
+
+    const olderThanHours = parsed.success
+      ? parsed.data.olderThanHours
+      : DEFAULT_MULTIPART_CLEANUP_HOURS;
 
     try {
       const result = await cleanupIncompleteMultipartUploads(

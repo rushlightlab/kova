@@ -136,3 +136,31 @@ export const auditPolicySchema = z.object({
 });
 
 export type AuditPolicy = z.infer<typeof auditPolicySchema>;
+
+export const BACKUP_SCHEDULES = ["off", "daily", "weekly"] as const;
+
+export type BackupSchedule = (typeof BACKUP_SCHEDULES)[number];
+
+export const backupCopyTargetSchema = z.object({
+  connectionId: z.string().min(1),
+  bucket: z.string().trim().min(1).max(63),
+  prefix: z
+    .string()
+    .trim()
+    .max(512)
+    .default("")
+    .transform((val) => normalizeScopePrefix(val) ?? "")
+    .refine((val) => val === "" || isSafeObjectKey(val), {
+      message: "Backup prefix contains invalid path characters or segments",
+    }),
+});
+
+export const backupSettingsSchema = z.object({
+  schedule: z.enum(BACKUP_SCHEDULES),
+  /** Hour of day (UTC) the scheduled backup runs; weekly backups run on Sundays. */
+  hourUtc: z.number().int().min(0).max(23),
+  retentionCount: z.number().int().min(1).max(365),
+  copyTarget: backupCopyTargetSchema.nullable(),
+});
+
+export type BackupSettings = z.infer<typeof backupSettingsSchema>;

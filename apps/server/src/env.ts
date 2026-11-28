@@ -55,6 +55,7 @@ const envSchema = z.object({
   KOVA_BASE_URL: z.string().url().default("http://localhost:3000"),
   KOVA_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   KOVA_DB_PATH: z.string().default("./data/kova.db"),
+  KOVA_BACKUP_DIR: z.string().optional(),
   KOVA_TURSO_URL: z.string().url().optional(),
   KOVA_TURSO_AUTH_TOKEN: z.string().optional(),
   KOVA_TRUSTED_PROXIES: z.string().optional(),
