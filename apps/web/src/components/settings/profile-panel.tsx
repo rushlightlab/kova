@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
+import { registerPasskey } from "@/lib/passkey";
 import { cn } from "@/lib/utils";
 
 export function ProfilePanel({ user }: { user: AuthUserDto }) {
@@ -18,6 +19,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
   const [newPassword, setNewPassword] = useState("");
   const [revokeOthers, setRevokeOthers] = useState(true);
   const [savingPw, setSavingPw] = useState(false);
+  const [registeringPasskey, setRegisteringPasskey] = useState(false);
 
   const [revokeSessionTarget, setRevokeSessionTarget] = useState<{
     id: string;
@@ -44,6 +46,24 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
 
   const pw = evaluatePassword(newPassword);
   const isSecure = typeof window !== "undefined" ? window.isSecureContext : false;
+
+  const handleRegisterPasskey = async () => {
+    setRegisteringPasskey(true);
+
+    try {
+      await registerPasskey();
+      await queryClient.invalidateQueries({ queryKey: ["auth", "passkeys"] });
+      toast.success("Passkey registered");
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError || err instanceof Error
+          ? err.message
+          : "Failed to register passkey",
+      );
+    } finally {
+      setRegisteringPasskey(false);
+    }
+  };
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
@@ -109,10 +129,10 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                   type="button"
                   variant="outline"
                   size="xs"
-                  disabled={!isSecure}
-                  onClick={() => toast.info("WebAuthn passkey enrollment ready on HTTPS origin")}
+                  disabled={!isSecure || registeringPasskey}
+                  onClick={() => void handleRegisterPasskey()}
                 >
-                  Register passkey
+                  {registeringPasskey ? "Registering..." : "Register passkey"}
                 </Button>
               </HintTooltip>
             </div>

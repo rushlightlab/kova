@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
-import { toast } from "sonner";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -10,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { authApi } from "@/lib/api";
+import { signInWithPasskey } from "@/lib/passkey";
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -18,6 +18,7 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [passkeySubmitting, setPasskeySubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const setupQuery = useQuery({
@@ -54,6 +55,27 @@ export function LoginPage() {
       setError(err);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePasskeySignIn = async () => {
+    setPasskeySubmitting(true);
+    setError(null);
+
+    try {
+      await signInWithPasskey();
+      await queryClient.invalidateQueries({ queryKey: ["auth"] });
+      const { user } = await authApi.me();
+
+      if (user.mustChangePassword) {
+        await navigate({ to: "/change-password" });
+      } else {
+        await navigate({ to: "/" });
+      }
+    } catch (err) {
+      setError(err);
+    } finally {
+      setPasskeySubmitting(false);
     }
   };
 
@@ -147,13 +169,11 @@ export function LoginPage() {
                 variant="outline"
                 size="sm"
                 className="w-full font-mono text-xs"
-                disabled={!isSecure}
-                onClick={() =>
-                  toast.info("Passkey sign-in will prompt once enrolled in Profile & security")
-                }
+                disabled={!isSecure || submitting || passkeySubmitting}
+                onClick={() => void handlePasskeySignIn()}
               >
                 <KeyRound strokeWidth={1.5} className="h-3.5 w-3.5" />
-                <span>Sign in with Passkey</span>
+                <span>{passkeySubmitting ? "Waiting for passkey..." : "Sign in with Passkey"}</span>
               </Button>
             </HintTooltip>
 

@@ -1,7 +1,13 @@
 # Kova
 
+[![CI](https://github.com/rushlightlab/kova/actions/workflows/ci.yml/badge.svg)](https://github.com/rushlightlab/kova/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rushlightlab/kova?sort=semver)](https://github.com/rushlightlab/kova/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 > **Your buckets. One clean view.**
 > A fast, lightweight, self-hosted S3 & R2 object storage client in one container. Open-source (MIT), zero telemetry, built by [Rushlight Lab](https://rushlightlab.com/).
+
+Documentation: **[kova.rushlightlab.com](https://kova.rushlightlab.com)**
 
 ## Quick Start
 
@@ -16,6 +22,23 @@ docker run -d \
 ```
 
 Open `http://localhost:3000/setup` from localhost to create your initial Admin account (or pass `KOVA_ADMIN_EMAIL` and `KOVA_ADMIN_PASSWORD` on public/headless deployments so `/setup` is skipped automatically).
+
+For a hardened Docker Compose setup with read-only root filesystem, dropped capabilities, and reverse-proxy notes, see [`docker-compose.example.yml`](./docker-compose.example.yml) and [`SECURITY.md`](./SECURITY.md).
+
+## Supported Storage Providers
+
+10 built-in presets with non-destructive capability probing (`ListBuckets`, `ListObjectsV2`, `GetBucketCors`) and streaming Proxy Fallback when bucket CORS cannot be modified:
+
+- **Cloudflare R2**
+- **AWS S3**
+- **Backblaze B2**
+- **MinIO** (uses server-wide `MINIO_API_CORS_ALLOW_ORIGIN` or Proxy Fallback)
+- **Garage**
+- **RustFS**
+- **DigitalOcean Spaces**
+- **Wasabi**
+- **Hetzner Object Storage**
+- **Custom S3 Endpoint** (any S3-compatible service such as SeaweedFS, VersityGW, Ceph RGW)
 
 ## Supported File Previews
 
