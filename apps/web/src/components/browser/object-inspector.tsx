@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, objectsApi, sharesApi, type ConnectionDto } from "@/lib/api";
+import { objectHeadQueryOptions, queryKeys, sharesQueryOptions } from "@/lib/queries";
 import { resolveShareUrl } from "@/lib/share-url";
 import { formatBytes } from "@/lib/uploader";
 
@@ -72,15 +73,8 @@ export function ObjectInspector({
   const [customMeta, setCustomMeta] = useState<Array<{ k: string; v: string }>>([]);
   const [savingMeta, setSavingMeta] = useState(false);
 
-  const headQuery = useQuery({
-    queryKey: ["object-head", connection.id, bucket, objectKey],
-    queryFn: () => objectsApi.head(connection.id, bucket, objectKey),
-  });
-
-  const sharesQuery = useQuery({
-    queryKey: ["shares"],
-    queryFn: () => sharesApi.list(),
-  });
+  const headQuery = useQuery(objectHeadQueryOptions(connection.id, bucket, objectKey));
+  const sharesQuery = useQuery(sharesQueryOptions());
 
   const activeShare = (sharesQuery.data?.shares ?? []).find(
     (s) =>
@@ -95,7 +89,7 @@ export function ObjectInspector({
   const activeShareUrl = activeShare ? resolveShareUrl(activeShare) : "";
 
   const presignQuery = useQuery({
-    queryKey: ["object-preview-url", connection.id, bucket, objectKey],
+    queryKey: queryKeys.previewUrl(connection.id, bucket, objectKey),
     queryFn: async () => {
       if (connection.proxyMode) {
         const qs = new URLSearchParams({
@@ -167,9 +161,7 @@ export function ObjectInspector({
 
     try {
       await sharesApi.revoke(activeShare.id);
-      await queryClient.invalidateQueries({
-        queryKey: ["shares"],
-      });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.shares });
       toast.success("Stopped sharing");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to revoke share");
@@ -198,7 +190,7 @@ export function ObjectInspector({
       });
       toast.success("Metadata updated");
       await queryClient.invalidateQueries({
-        queryKey: ["object-head", connection.id, bucket, objectKey],
+        queryKey: queryKeys.objectHead(connection.id, bucket, objectKey),
       });
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Metadata save failed");
@@ -299,10 +291,10 @@ export function ObjectInspector({
                   previewUrl={presignQuery.data?.url ?? null}
                   onSaved={() => {
                     void queryClient.invalidateQueries({
-                      queryKey: ["object-head", connection.id, bucket, objectKey],
+                      queryKey: queryKeys.objectHead(connection.id, bucket, objectKey),
                     });
                     void queryClient.invalidateQueries({
-                      queryKey: ["objects", connection.id, bucket],
+                      queryKey: queryKeys.objectsInBucket(connection.id, bucket),
                     });
                   }}
                 />
@@ -579,7 +571,7 @@ export function ObjectInspector({
         }}
         existingShare={activeShare ?? null}
         onChanged={async () => {
-          await queryClient.invalidateQueries({ queryKey: ["shares"] });
+          await queryClient.invalidateQueries({ queryKey: queryKeys.shares });
         }}
       />
 
