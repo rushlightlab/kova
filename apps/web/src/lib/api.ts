@@ -1052,6 +1052,36 @@ export interface PrefixPreviewDto {
 
 export type FolderMoveConflictDto = "skip" | "overwrite";
 
+export type CopyModeDto = "skip-existing" | "overwrite" | "newer-or-different";
+
+/** Copy files/folders (relative to `sourceBase`) to a bucket on any connection. */
+export interface CopyRequestDto {
+  sourceConnectionId: string;
+  sourceBucket: string;
+  sourceBase: string;
+  keys: string[];
+  prefixes: string[];
+  destConnectionId: string;
+  destBucket: string;
+  destPrefix: string;
+  mode: CopyModeDto;
+  estimatedTotal?: number | null;
+}
+
+export interface CopyPlanTotalsDto {
+  objects: number;
+  bytes: number;
+}
+
+export interface CopyPlanDto {
+  copy: CopyPlanTotalsDto;
+  /** Part of `copy` that replaces existing objects. */
+  overwrite: CopyPlanTotalsDto;
+  skip: CopyPlanTotalsDto;
+  scanned: number;
+  truncated: boolean;
+}
+
 /** Existing target: skip that file, stop before renaming anything, or replace it. */
 export type BulkRenameConflictDto = "skip" | "fail" | "overwrite";
 
@@ -1102,6 +1132,17 @@ export const objectJobsApi = {
     onConflict: BulkRenameConflictDto;
   }) =>
     apiFetch<{ job: JobDto }>("/api/object-jobs/rename", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** Dry run: what a copy would copy, overwrite and skip (scans a capped number of objects). */
+  copyPlan: (body: CopyRequestDto) =>
+    apiFetch<{ plan: CopyPlanDto; limit: number }>("/api/object-jobs/copy/plan", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  copy: (body: CopyRequestDto) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/copy", {
       method: "POST",
       body: JSON.stringify(body),
     }),

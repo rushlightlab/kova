@@ -39,6 +39,7 @@ import {
 } from "@/components/browser/browser-states";
 import { BrowserToolbar } from "@/components/browser/browser-toolbar";
 import { BulkRenameDialog } from "@/components/browser/bulk-rename-dialog";
+import { CopyToDialog, type CopySource } from "@/components/browser/copy-to-dialog";
 import {
   FolderSummaryBar,
   LoadMoreFooter,
@@ -202,6 +203,7 @@ export function BrowserPage() {
   const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
   const [renameKey, setRenameKey] = useState<string | null>(null);
   const [bulkRenameKeys, setBulkRenameKeys] = useState<string[] | null>(null);
+  const [copySource, setCopySource] = useState<CopySource | null>(null);
   const isDesktop = useIsDesktop();
   const isMobile = useIsMobile();
   const inspectorResize = useInspectorResize();
@@ -1218,6 +1220,19 @@ export function BrowserPage() {
                   else if (keys.length > 1) setBulkRenameKeys(keys);
                 }}
                 renameDisabledReason={permissions.reason("rename")}
+                onCopyTo={() => {
+                  if (!activeConnection || !activeBucket) return;
+
+                  const keys = [...visibleSelectedKeys];
+
+                  setCopySource({
+                    connectionId: activeConnection.id,
+                    bucket: activeBucket,
+                    base: prefix,
+                    keys: keys.filter((k) => !k.endsWith("/")),
+                    prefixes: keys.filter((k) => k.endsWith("/")),
+                  });
+                }}
                 indexedCount={indexStatusQuery.data?.indexedCount ?? 0}
                 reindexing={reindexing}
                 onReindex={() => void handleReindexBucket()}
@@ -1457,6 +1472,21 @@ export function BrowserPage() {
           bucket={activeBucket}
           folderPrefix={renameKey}
           canOverwrite={permissions.can("edit")}
+          onStarted={(job) => {
+            objectJobs.track(job);
+            selection.clear();
+          }}
+        />
+      )}
+
+      {copySource && (
+        <CopyToDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setCopySource(null);
+          }}
+          connections={connections}
+          source={copySource}
           onStarted={(job) => {
             objectJobs.track(job);
             selection.clear();

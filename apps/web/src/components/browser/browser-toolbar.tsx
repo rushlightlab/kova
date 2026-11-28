@@ -1,4 +1,5 @@
 import {
+  Copy,
   Download,
   FolderPlus,
   LayoutGrid,
@@ -43,6 +44,8 @@ export interface BrowserToolbarProps {
   /** Rename/move the selection; disabled with this reason when not available. */
   onRename?: () => void;
   renameDisabledReason?: string | null;
+  /** Copy the selection to another bucket or connection. */
+  onCopyTo?: () => void;
   indexedCount: number;
   reindexing: boolean;
   onReindex: () => void;
@@ -71,6 +74,7 @@ export function BrowserToolbar({
   onDeleteSelected,
   onRename,
   renameDisabledReason = null,
+  onCopyTo,
   indexedCount,
   reindexing,
   onReindex,
@@ -128,6 +132,21 @@ export function BrowserToolbar({
                 >
                   <PencilLine strokeWidth={1.5} className="h-3 w-3" />
                   <span className="hidden sm:inline">Rename</span>
+                </Button>
+              </HintTooltip>
+            )}
+            {onCopyTo && (
+              <HintTooltip content="Copy to another bucket or connection">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="h-7 px-2.5"
+                  aria-label="Copy to"
+                  disabled={selectedCount === 0}
+                  onClick={onCopyTo}
+                >
+                  <Copy strokeWidth={1.5} className="h-3 w-3" />
+                  <span className="hidden sm:inline">Copy to</span>
                 </Button>
               </HintTooltip>
             )}
