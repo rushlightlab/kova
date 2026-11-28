@@ -5,6 +5,7 @@ import {
   ChevronsUpDown,
   Folder,
   HardDrive,
+  Layers,
   Lock,
   Pencil,
   Plus,
@@ -294,31 +295,34 @@ export function BrowserSidebar({
             <span>Pinned ({bookmarks.length})</span>
             <div className="flex items-center gap-1">
               {hasMultipleConnections && (
-                <div className="flex items-center rounded border border-sidebar-border bg-background/60 p-0.5 text-[9px] font-medium normal-case tracking-normal">
-                  <button
-                    type="button"
-                    onClick={() => setPinScope("current")}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 transition-colors",
-                      effectivePinScope === "current"
-                        ? "bg-foreground text-background"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    Here
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPinScope("all")}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 transition-colors",
-                      effectivePinScope === "all"
-                        ? "bg-foreground text-background"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    All
-                  </button>
+                <div
+                  role="group"
+                  aria-label="Pinned folder scope"
+                  className="flex items-center rounded border border-sidebar-border bg-background/60 p-0.5"
+                >
+                  {(
+                    [
+                      { scope: "current", label: "This connection only", Icon: HardDrive },
+                      { scope: "all", label: "All connections", Icon: Layers },
+                    ] as const
+                  ).map(({ scope, label, Icon }) => (
+                    <HintTooltip key={scope} content={label}>
+                      <button
+                        type="button"
+                        aria-label={label}
+                        aria-pressed={effectivePinScope === scope}
+                        onClick={() => setPinScope(scope)}
+                        className={cn(
+                          "rounded p-1 transition-colors",
+                          effectivePinScope === scope
+                            ? "bg-foreground text-background"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <Icon strokeWidth={1.5} className="h-3 w-3" />
+                      </button>
+                    </HintTooltip>
+                  ))}
                 </div>
               )}
               <HintTooltip content="Manage pinned folders">
