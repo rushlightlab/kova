@@ -715,6 +715,18 @@ Share a read-only or upload+read link without exposing S3 credentials.
     expect(formatActivityAction("custom.event_name")).toBe("Custom event name");
   });
 
+  it("labels auth, connection and bucket audit events and shows the sign-in method", () => {
+    expect(formatActivityAction("auth.sign_in", { method: "passkey" })).toBe("Signed in · passkey");
+    expect(formatActivityAction("auth.sign_in_failed", { method: "oidc" })).toBe(
+      "Sign-in failed · SSO",
+    );
+    expect(formatActivityAction("connection.update", { method: "passkey" })).toBe(
+      "Connection updated",
+    );
+    expect(formatActivityAction("bucket.cors_update")).toBe("CORS applied");
+    expect(formatActivityAction("multipart.cleanup")).toBe("Uploads cleaned up");
+  });
+
   it("filters, selects, and accepts custom values in Combobox", async () => {
     const options = [
       { value: "c1", label: "Cloudflare R2" },

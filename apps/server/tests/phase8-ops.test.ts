@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
-import { createDatabase, type DatabaseHandle } from "../src/db/client";
+import type { DatabaseHandle } from "../src/db/client";
 import {
   applyBaselineSchema,
   applyNumberedMigrations,
@@ -9,33 +8,7 @@ import {
   runAutoMigrations,
   SCHEMA_MIGRATIONS,
 } from "../src/db/migrate";
-import { getEnv } from "../src/env";
-
-const TEST_KEY = randomBytes(32).toString("hex");
-
-function makeTestEnv() {
-  return getEnv({
-    NODE_ENV: "test",
-    KOVA_ENCRYPTION_KEY: TEST_KEY,
-    KOVA_BASE_URL: "https://kova.example.com",
-    KOVA_DB_PATH: ":memory:",
-  });
-}
-
-const openHandles: DatabaseHandle[] = [];
-
-afterEach(async () => {
-  while (openHandles.length > 0) {
-    await openHandles.pop()!.close();
-  }
-});
-
-function openDatabase(): DatabaseHandle {
-  const handle = createDatabase(makeTestEnv());
-  openHandles.push(handle);
-
-  return handle;
-}
+import { openDatabase } from "./ops-harness";
 
 async function appliedVersions(handle: DatabaseHandle): Promise<number[]> {
   const rows = await handle.db.all<{ version: number }>(

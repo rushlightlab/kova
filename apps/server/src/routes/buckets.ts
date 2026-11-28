@@ -74,6 +74,16 @@ async function userHasConnectionPermission(
   });
 }
 
+function bucketActor(user: { id: string; name: string; email: string }, ipAddress: string) {
+  return {
+    actorType: "user" as const,
+    actorId: user.id,
+    actorName: user.name,
+    actorEmail: user.email,
+    ipAddress,
+  };
+}
+
 export function createBucketsRoutes(deps: {
   db: KovaDb;
   dbHandle?: DatabaseHandle;
@@ -207,9 +217,34 @@ export function createBucketsRoutes(deps: {
         baseUrl: env.KOVA_BASE_URL,
       });
 
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.create",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: {
+          cors_requested: configureCors,
+          cors_applied: result.corsApplied,
+          cors_warning: result.corsWarning ?? null,
+        },
+      });
+
       return c.json(result, 201);
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.create",
+        status: "failed",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { error_code: normalized.code },
+      });
 
       return c.json(
         {
@@ -255,11 +290,32 @@ export function createBucketsRoutes(deps: {
 
     try {
       await deleteBucketForConnection(conn, clientPool, cache, bucket);
-      await clearBucketIndex(db, connectionId, bucket);
+      const clearedIndexRows = await clearBucketIndex(db, connectionId, bucket);
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.delete",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { cleared_index_rows: clearedIndexRows },
+      });
 
       return c.json({ ok: true });
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.delete",
+        status: "failed",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { error_code: normalized.code },
+      });
 
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
@@ -349,11 +405,32 @@ export function createBucketsRoutes(deps: {
     try {
       const rules = await applyBucketCorsRules(conn, clientPool, bucket, origins);
 
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.cors_update",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { origins },
+      });
+
       return c.json({ ok: true, rules });
     } catch (err) {
       // SAFETY: connections.provider is validated against ProviderKind on insert/update.
       const provider = conn.provider as ProviderKind;
       const normalized = normalizeS3Error(err, { provider, operation: "cors" });
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.cors_update",
+        status: "failed",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { origins, error_code: normalized.code },
+      });
 
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
@@ -401,6 +478,21 @@ export function createBucketsRoutes(deps: {
         bucket,
         olderThanHours,
       );
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "multipart.cleanup",
+        status: result.failed > 0 ? "failed" : "ok",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: {
+          older_than_hours: olderThanHours,
+          aborted: result.aborted,
+          failed: result.failed,
+        },
+      });
 
       return c.json(result);
     } catch (err) {

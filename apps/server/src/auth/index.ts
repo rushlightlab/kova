@@ -4,6 +4,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { genericOAuth } from "better-auth/plugins";
 import { PASSWORD_MIN_LENGTH } from "@kova/shared";
+import { createAuthAuditHooks } from "../audit/auth-hooks";
 import type { KovaDb } from "../db/client";
 import * as schema from "../db/schema";
 import { isOidcEnabled, type KovaEnv } from "../env";
@@ -115,6 +116,7 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
       },
     },
     plugins,
+    hooks: createAuthAuditHooks(db),
   });
 }
 

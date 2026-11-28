@@ -29,6 +29,7 @@ import {
   activityApi,
   ApiError,
   type ActivityLogDto,
+  type ActivityMetadataDto,
   type AuditPolicyDto,
   type AuthUserDto,
 } from "@/lib/api";
@@ -55,6 +56,19 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "user.reset_password",
   "user.delete",
   "settings.audit_policy",
+  "auth.sign_in",
+  "auth.sign_in_failed",
+  "auth.sign_out",
+  "auth.password_change",
+  "auth.session_revoke",
+  "connection.create",
+  "connection.update",
+  "connection.delete",
+  "connection.test_failed",
+  "bucket.create",
+  "bucket.delete",
+  "bucket.cors_update",
+  "multipart.cleanup",
 ] as const;
 
 const ACTIVITY_ACTION_LABELS = new Map<string, string>([
@@ -78,6 +92,25 @@ const ACTIVITY_ACTION_LABELS = new Map<string, string>([
   ["user.reset_password", "Password reset"],
   ["user.delete", "User deleted"],
   ["settings.audit_policy", "Log settings updated"],
+  ["auth.sign_in", "Signed in"],
+  ["auth.sign_in_failed", "Sign-in failed"],
+  ["auth.sign_out", "Signed out"],
+  ["auth.password_change", "Password changed"],
+  ["auth.session_revoke", "Session revoked"],
+  ["connection.create", "Connection added"],
+  ["connection.update", "Connection updated"],
+  ["connection.delete", "Connection removed"],
+  ["connection.test_failed", "Connection test failed"],
+  ["bucket.create", "Bucket created"],
+  ["bucket.delete", "Bucket deleted"],
+  ["bucket.cors_update", "CORS applied"],
+  ["multipart.cleanup", "Uploads cleaned up"],
+]);
+
+const SIGN_IN_METHOD_LABELS = new Map<string, string>([
+  ["password", "password"],
+  ["passkey", "passkey"],
+  ["oidc", "SSO"],
 ]);
 
 const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
@@ -89,10 +122,15 @@ const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
   ["settings", "Settings"],
 ]);
 
-export function formatActivityAction(action: string): string {
+export function formatActivityAction(action: string, metadata?: ActivityMetadataDto): string {
   const mapped = ACTIVITY_ACTION_LABELS.get(action);
+  const method = metadata?.method;
 
-  if (mapped) return mapped;
+  const methodLabel = action.startsWith("auth.sign_in")
+    ? SIGN_IN_METHOD_LABELS.get(String(method))
+    : undefined;
+
+  if (mapped) return methodLabel ? `${mapped} · ${methodLabel}` : mapped;
 
   const words = action
     .replace(/[._-]+/g, " ")
@@ -253,7 +291,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
                     : "concrete"
               }
             >
-              {formatActivityAction(item.action)}
+              {formatActivityAction(item.action, item.metadata)}
             </Badge>
           );
         },

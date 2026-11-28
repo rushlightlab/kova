@@ -2,6 +2,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { changePasswordSchema, setupAdminSchema } from "@kova/shared";
+import { recordActivity } from "../audit/writer";
 import type { KovaDb } from "../db/client";
 import {
   appSettings,
@@ -231,6 +232,18 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
     } catch (err) {
       const message = err instanceof Error ? err.message : "Current password is incorrect";
 
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.password_change",
+        status: "failed",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { reason: "invalid_current_password" },
+      });
+
       return c.json({ error: message, code: "INVALID_CURRENT_PASSWORD" }, 400);
     }
 
@@ -245,6 +258,21 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
     if (currentUser.mustChangePassword || parsed.data.revokePasskeys) {
       await db.delete(passkeyTable).where(eq(passkeyTable.userId, currentUser.id));
     }
+
+    await recordActivity(db, {
+      category: "auth",
+      action: "auth.password_change",
+      actorType: "user",
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      actorEmail: currentUser.email,
+      ipAddress: c.get("clientIp"),
+      metadata: {
+        forced: currentUser.mustChangePassword,
+        revoked_other_sessions: parsed.data.revokeOtherSessions,
+        revoked_passkeys: currentUser.mustChangePassword || parsed.data.revokePasskeys,
+      },
+    });
 
     return c.json({ ok: true, mustChangePassword: false });
   });
@@ -309,9 +337,23 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
     const currentUser = c.get("user")!;
     const sessionId = c.req.param("sessionId");
 
-    await db
+    const removed = await db
       .delete(sessionTable)
-      .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.userId, currentUser.id)));
+      .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.userId, currentUser.id)))
+      .returning({ id: sessionTable.id });
+
+    if (removed.length > 0) {
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.session_revoke",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { session_id: sessionId, own_session: true },
+      });
+    }
 
     return c.json({ ok: true });
   });
