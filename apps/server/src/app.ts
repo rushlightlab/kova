@@ -298,8 +298,11 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
   app.route("/api/users", createUsersRoutes(dbHandle.db, auth, dbHandle));
-  app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
-  app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
+  app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }));
+  app.route(
+    "/api/public/shares",
+    createPublicSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }),
+  );
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
   app.route("/api/settings/activity", createActivitySettingsRoutes(dbHandle.db));
 

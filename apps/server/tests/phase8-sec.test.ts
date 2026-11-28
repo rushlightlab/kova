@@ -17,6 +17,7 @@ import {
 } from "../src/db/schema";
 import { moreThanOneAdminSql } from "../src/auth/last-admin";
 import { deriveShareCookieKey, resolveAuthSecret } from "../src/auth/secrets";
+import { hashLegacyShareTokens, hashShareToken } from "../src/auth/share-tokens";
 import { loadScopeEvaluator } from "../src/auth/rbac-check";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
@@ -1187,5 +1188,74 @@ describe("Phase 8 SEC: separated secrets", () => {
     });
 
     expect((await readJson<{ locked: boolean }>(forged)).locked).toBe(true);
+  });
+});
+
+describe("Phase 8 SEC: share tokens hashed at rest", () => {
+  it("stores only the token hash plus an encrypted copy and still re-displays the URL", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+    });
+
+    const [row] = await h.dbHandle.db.select().from(shareLinks).where(eq(shareLinks.id, share.id));
+
+    expect(row?.token).toBe(hashShareToken(share.token));
+    expect(row?.tokenEnc).not.toContain(share.token);
+
+    const { shares } = await readJson<{ shares: Array<{ token: string; url: string }> }>(
+      await h.app.request("/api/shares", { headers: { cookie: adminCookie } }),
+    );
+
+    expect(shares[0]?.url).toBe(`https://kova.example.com/s/${share.token}`);
+    expect((await h.app.request(`/api/public/shares/${share.token}`)).status).toBe(200);
+    expect((await h.app.request(`/api/public/shares/${row!.token}`)).status).toBe(404);
+  });
+
+  it("migrates legacy plaintext tokens at startup and lazily on first use", async () => {
+    const h = await bootHarness();
+    const { connectionId } = await setupAdmin(h);
+    const [admin] = await h.dbHandle.db.select().from(userTable).limit(1);
+
+    const legacyRow = (id: string, token: string) => ({
+      id,
+      token,
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      targetKind: "folder" as const,
+      mode: "download" as const,
+      createdBy: admin!.id,
+      createdAt: Date.now(),
+    });
+
+    await h.dbHandle.db.insert(shareLinks).values(legacyRow("legacy-1", "legacyTokenAAAA"));
+
+    expect(await hashLegacyShareTokens(h.dbHandle.db, createSecretCrypto(TEST_KEY))).toBe(1);
+
+    const [migrated] = await h.dbHandle.db
+      .select()
+      .from(shareLinks)
+      .where(eq(shareLinks.id, "legacy-1"));
+
+    expect(migrated?.token).toBe(hashShareToken("legacyTokenAAAA"));
+    expect((await h.app.request("/api/public/shares/legacyTokenAAAA")).status).toBe(200);
+
+    await h.dbHandle.db.insert(shareLinks).values(legacyRow("legacy-2", "legacyTokenBBBB"));
+
+    expect((await h.app.request("/api/public/shares/legacyTokenBBBB")).status).toBe(200);
+
+    const [lazy] = await h.dbHandle.db
+      .select()
+      .from(shareLinks)
+      .where(eq(shareLinks.id, "legacy-2"));
+
+    expect(lazy?.token).toBe(hashShareToken("legacyTokenBBBB"));
+    expect(lazy?.tokenEnc).toBeTruthy();
   });
 });

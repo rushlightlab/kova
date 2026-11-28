@@ -1,6 +1,7 @@
 import { createApp } from "./app";
 import { pruneExpiredActivityLogs } from "./audit/policy";
 import { seedAdminFromEnvIfNeeded } from "./auth/bootstrap";
+import { hashLegacyShareTokens } from "./auth/share-tokens";
 import { createAuth } from "./auth/index";
 import { StorageCache } from "./cache/storage-cache";
 import { createSecretCrypto } from "./crypto/aes";
@@ -17,6 +18,12 @@ async function main() {
   await runAutoMigrations(dbHandle);
 
   const crypto = createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
+  const hashedShareTokens = await hashLegacyShareTokens(dbHandle.db, crypto);
+
+  if (hashedShareTokens > 0) {
+    console.log(`[kova] Hashed ${hashedShareTokens} legacy share token(s) at rest`);
+  }
+
   const clientPool = new S3ClientPool(crypto);
   const storageCache = new StorageCache();
 

@@ -22,6 +22,8 @@ import {
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { deriveShareCookieKey, shareCookieVerifyKeys } from "../auth/secrets";
+import { hashLegacyShareTokens, hashShareToken, revealShareToken } from "../auth/share-tokens";
+import type { SecretCrypto } from "../crypto/aes";
 import { eq as eqShare } from "drizzle-orm";
 import {
   ruleMatchesScope as shareRuleMatchesScope,
@@ -98,11 +100,14 @@ const updateShareSchema = z.object({
   allowedExtensions: allowedExtensionsSchema,
 });
 
-function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string) {
+function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string, crypto: SecretCrypto) {
+  // An undecryptable copy (lost KOVA_ENCRYPTION_KEY) keeps the link working but not re-copyable
+  const token = revealShareToken(crypto, row.tokenEnc) ?? "";
+
   return {
     id: row.id,
-    token: row.token,
-    url: `${baseUrl}/s/${row.token}`,
+    token,
+    url: token ? `${baseUrl}/s/${token}` : "",
     connectionId: row.connectionId,
     bucket: row.bucket,
     prefix: row.prefix,
@@ -298,8 +303,13 @@ function verifyUnlockCookie(
   });
 }
 
-export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool: S3ClientPool }) {
-  const { db, env } = deps;
+export function createSharesRoutes(deps: {
+  db: KovaDb;
+  env: KovaEnv;
+  clientPool: S3ClientPool;
+  crypto: SecretCrypto;
+}) {
+  const { db, env, crypto } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
 
   // List shares: Admins see all; Members see links matching their shares:manage scopes
@@ -396,13 +406,15 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         if (!statusFilter.has(st)) continue;
       }
 
+      const dto = toShareDto(row, baseUrl, crypto);
+
       if (tq.q) {
-        const haystack = `${row.bucket}/${row.prefix} ${row.token} ${row.mode}`.toLowerCase();
+        const haystack = `${row.bucket}/${row.prefix} ${dto.token} ${row.mode}`.toLowerCase();
 
         if (!haystack.includes(tq.q)) continue;
       }
 
-      visible.push(toShareDto(row, baseUrl));
+      visible.push(dto);
     }
 
     const dir = tq.sortDir === "asc" ? 1 : -1;
@@ -529,7 +541,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    const token = randomBytes(12).toString("base64url");
+    // 128-bit token; only its SHA-256 hash (lookup) and an encrypted copy are stored
+    const token = randomBytes(16).toString("base64url");
 
     const passwordHash = data.password
       ? await Bun.password.hash(data.password, { algorithm: "argon2id" })
@@ -542,7 +555,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       .insert(shareLinks)
       .values({
         id: ulid(),
-        token,
+        token: hashShareToken(token),
+        tokenEnc: crypto.encrypt(token),
         connectionId: data.connectionId,
         bucket: data.bucket,
         prefix: effectivePrefix,
@@ -588,8 +602,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       {
         share: {
           id: created!.id,
-          token: created!.token,
-          url: `${baseUrl}/s/${created!.token}`,
+          token,
+          url: `${baseUrl}/s/${token}`,
           targetKind: created!.targetKind,
           mode: created!.mode,
           passwordProtected: Boolean(passwordHash),
@@ -764,7 +778,7 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
 
     const baseUrl = resolveShareBaseUrl(c.req.raw.headers, env);
 
-    return c.json({ share: toShareDto(updated, baseUrl) });
+    return c.json({ share: toShareDto(updated, baseUrl, crypto) });
   });
 
   // Revoke share link
@@ -816,8 +830,9 @@ export function createPublicSharesRoutes(deps: {
   db: KovaDb;
   env: KovaEnv;
   clientPool: S3ClientPool;
+  crypto: SecretCrypto;
 }) {
-  const { db, env, clientPool } = deps;
+  const { db, env, clientPool, crypto } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
   const isHttps = env.KOVA_BASE_URL.startsWith("https://");
 
@@ -838,9 +853,30 @@ export function createPublicSharesRoutes(deps: {
     token: string,
     requiredPermission?: "list" | "objects:read" | "objects:upload",
   ): Promise<ShareLookup> {
-    const [share] = await db.select().from(shareLinks).where(eq(shareLinks.token, token)).limit(1);
+    let [stored] = await db
+      .select()
+      .from(shareLinks)
+      .where(eq(shareLinks.token, hashShareToken(token)))
+      .limit(1);
 
-    if (!share || !share.createdBy) return { share: null, unavailable: SHARE_REVOKED };
+    // A row the startup migration has not converted yet still holds the plaintext token
+    if (!stored && token.length < 64) {
+      const [legacy] = await db
+        .select({ id: shareLinks.id })
+        .from(shareLinks)
+        .where(and(eq(shareLinks.token, token), isNull(shareLinks.tokenEnc)))
+        .limit(1);
+
+      if (legacy) {
+        await hashLegacyShareTokens(db, crypto);
+        [stored] = await db.select().from(shareLinks).where(eq(shareLinks.id, legacy.id)).limit(1);
+      }
+    }
+
+    if (!stored || !stored.createdBy) return { share: null, unavailable: SHARE_REVOKED };
+
+    // Downstream code (unlock cookie name and HMAC) works with the presented plaintext token
+    const share: ShareRow = { ...stored, token };
 
     if (share.expiresAt && share.expiresAt < Date.now()) {
       return { share: null, unavailable: SHARE_EXPIRED };
@@ -853,7 +889,7 @@ export function createPublicSharesRoutes(deps: {
     const [creator] = await db
       .select()
       .from(userTable)
-      .where(eq(userTable.id, share.createdBy))
+      .where(eq(userTable.id, stored.createdBy))
       .limit(1);
 
     if (!creator) return { share: null, unavailable: SHARE_REVOKED };
