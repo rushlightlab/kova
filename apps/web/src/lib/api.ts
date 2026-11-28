@@ -1052,6 +1052,9 @@ export interface PrefixPreviewDto {
 
 export type FolderMoveConflictDto = "skip" | "overwrite";
 
+/** Existing target: skip that file, stop before renaming anything, or replace it. */
+export type BulkRenameConflictDto = "skip" | "fail" | "overwrite";
+
 /** Long-running object operations that run as background jobs. */
 export const objectJobsApi = {
   preview: (body: { connectionId: string; bucket: string; prefixes: string[] }) =>
@@ -1079,6 +1082,26 @@ export const objectJobsApi = {
     estimatedTotal?: number | null;
   }) =>
     apiFetch<{ job: JobDto }>("/api/object-jobs/move", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** Every file under folders (capped at `limit`), for bulk renaming folder contents. */
+  listFiles: (body: { connectionId: string; bucket: string; prefixes: string[] }) =>
+    apiFetch<{
+      objects: Array<{ key: string; size: number; lastModified: string | null }>;
+      truncated: boolean;
+      limit: number;
+    }>("/api/object-jobs/list", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  bulkRename: (body: {
+    connectionId: string;
+    bucket: string;
+    items: Array<{ sourceKey: string; destKey: string }>;
+    onConflict: BulkRenameConflictDto;
+  }) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/rename", {
       method: "POST",
       body: JSON.stringify(body),
     }),

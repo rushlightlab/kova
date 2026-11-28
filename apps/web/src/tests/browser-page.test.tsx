@@ -353,6 +353,29 @@ describe("browser page", () => {
     });
   });
 
+  it("opens bulk rename for a multi-selection and flags names that already exist", async () => {
+    installFakeApi(undefined, folderJobRoutes());
+    renderBrowser();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.png" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select c.png" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Bulk rename" });
+
+    fireEvent.change(within(dialog).getByLabelText("Find"), { target: { value: "a" } });
+    fireEvent.change(within(dialog).getByLabelText("Replace with"), { target: { value: "b" } });
+
+    // b.png doesn't exist, but renaming c.png -> c.png is a no-op
+    expect(within(dialog).getByText("1 to rename")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 unchanged")).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText("Find"), { target: { value: "a.png" } });
+    fireEvent.change(within(dialog).getByLabelText("Replace with"), { target: { value: "b.txt" } });
+
+    expect(within(dialog).getByText("1 already exist")).toBeInTheDocument();
+  });
+
   it("focuses the filter with / and ignores page shortcuts while a dialog is open", async () => {
     installFakeApi();
     renderBrowser();

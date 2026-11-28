@@ -38,6 +38,7 @@ import {
   NoConnectionsState,
 } from "@/components/browser/browser-states";
 import { BrowserToolbar } from "@/components/browser/browser-toolbar";
+import { BulkRenameDialog } from "@/components/browser/bulk-rename-dialog";
 import {
   FolderSummaryBar,
   LoadMoreFooter,
@@ -200,6 +201,7 @@ export function BrowserPage() {
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
   const [renameKey, setRenameKey] = useState<string | null>(null);
+  const [bulkRenameKeys, setBulkRenameKeys] = useState<string[] | null>(null);
   const isDesktop = useIsDesktop();
   const isMobile = useIsMobile();
   const inspectorResize = useInspectorResize();
@@ -433,6 +435,12 @@ export function BrowserPage() {
   }, [rows, selectedKeys]);
 
   const hiddenSelectedCount = selectedKeys.size - visibleSelectedKeys.size;
+
+  // Every key loaded in this folder, so bulk rename can flag names that already exist.
+  const loadedKeys = useMemo(
+    () => new Set(objectPages.flatMap((page) => page.objects.map((o) => o.key))),
+    [objectPages],
+  );
 
   const permissions = useBrowserPermissions(
     meQuery.data?.user ?? null,
@@ -1203,12 +1211,13 @@ export function BrowserPage() {
                 onDownloadZip={() => void handleDownloadZip()}
                 onDeleteSelected={() => setConfirmDeleteOpen(true)}
                 onRename={() => {
-                  if (visibleSelectedKeys.size === 1) setRenameKey([...visibleSelectedKeys][0]!);
+                  const keys = [...visibleSelectedKeys];
+
+                  // One item: plain rename/move. Several: bulk rename (folders add their files).
+                  if (keys.length === 1) setRenameKey(keys[0]!);
+                  else if (keys.length > 1) setBulkRenameKeys(keys);
                 }}
-                renameDisabledReason={
-                  permissions.reason("rename") ??
-                  (visibleSelectedKeys.size === 1 ? null : "Select one file or folder to rename")
-                }
+                renameDisabledReason={permissions.reason("rename")}
                 indexedCount={indexStatusQuery.data?.indexedCount ?? 0}
                 reindexing={reindexing}
                 onReindex={() => void handleReindexBucket()}
@@ -1447,6 +1456,25 @@ export function BrowserPage() {
           connection={activeConnection}
           bucket={activeBucket}
           folderPrefix={renameKey}
+          canOverwrite={permissions.can("edit")}
+          onStarted={(job) => {
+            objectJobs.track(job);
+            selection.clear();
+          }}
+        />
+      )}
+
+      {activeConnection && activeBucket && bulkRenameKeys && (
+        <BulkRenameDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setBulkRenameKeys(null);
+          }}
+          connectionId={activeConnection.id}
+          bucket={activeBucket}
+          keys={bulkRenameKeys.filter((k) => !k.endsWith("/"))}
+          folders={bulkRenameKeys.filter((k) => k.endsWith("/"))}
+          existingKeys={loadedKeys}
           canOverwrite={permissions.can("edit")}
           onStarted={(job) => {
             objectJobs.track(job);
