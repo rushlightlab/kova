@@ -6,6 +6,7 @@ import {
   matchesCategory,
   summarizeFolder,
 } from "@/lib/browser-rows";
+import { compactFolderSummary } from "@/components/browser/folder-summary";
 import { objectsInfiniteQueryOptions } from "@/lib/queries";
 
 function page(keys: string[], next: string | null, prefixes: string[] = []): ObjectPageDto {
@@ -79,5 +80,33 @@ describe("matchesCategory", () => {
     }
 
     expect(matchesCategory("clip.mp4", "images")).toBe(false);
+  });
+});
+
+describe("compactFolderSummary", () => {
+  const base = {
+    folderCount: 0,
+    fileCount: 0,
+    loadedBytes: 0,
+    loadedObjects: 0,
+    totalObjects: null,
+    totalBytes: null,
+    hasMore: false,
+  };
+
+  it("leaves out zero counts for the phone caption", () => {
+    expect(compactFolderSummary({ ...base, folderCount: 1, loadedBytes: 4 * 1024 * 1024 })).toBe(
+      "1 folder · 4.0 MB",
+    );
+    expect(compactFolderSummary({ ...base, fileCount: 2, loadedBytes: 2048 })).toBe(
+      "2 files · 2.0 KB",
+    );
+    expect(compactFolderSummary(base)).toBe("Empty folder");
+  });
+
+  it("prefers indexed recursive totals when known", () => {
+    expect(compactFolderSummary({ ...base, totalObjects: 90, totalBytes: 2048 })).toBe(
+      "90 objects · 2.0 KB",
+    );
   });
 });

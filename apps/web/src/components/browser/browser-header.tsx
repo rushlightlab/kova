@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import {
   ArrowLeft,
   ChevronDown,
@@ -76,6 +76,7 @@ export function BrowserBreadcrumbs({
   onTogglePin,
   onMoveDrop,
   collapsed = false,
+  caption,
 }: {
   bucket: string | null;
   prefix: string;
@@ -86,6 +87,49 @@ export function BrowserBreadcrumbs({
   onMoveDrop?: MoveDropHandler;
   /** Phone layout: `←  …/current` instead of the full path. */
   collapsed?: boolean;
+  /** Small second line under the path (phone layout: folder totals and index status). */
+  caption?: ReactNode;
+}) {
+  const path = (
+    <BreadcrumbPath
+      bucket={bucket}
+      prefix={prefix}
+      isPinned={isPinned}
+      onNavigate={onNavigate}
+      onTogglePin={onTogglePin}
+      onMoveDrop={onMoveDrop}
+      collapsed={collapsed}
+    />
+  );
+
+  if (!caption) return path;
+
+  return (
+    <div className="flex min-w-0 flex-col justify-center">
+      {path}
+      <div className="flex min-w-0 items-center gap-1.5 truncate pl-1 font-mono text-[10px] leading-tight text-muted-foreground">
+        {caption}
+      </div>
+    </div>
+  );
+}
+
+function BreadcrumbPath({
+  bucket,
+  prefix,
+  isPinned,
+  onNavigate,
+  onTogglePin,
+  onMoveDrop,
+  collapsed,
+}: {
+  bucket: string | null;
+  prefix: string;
+  isPinned: boolean;
+  onNavigate: (prefix: string) => void;
+  onTogglePin: () => void;
+  onMoveDrop?: MoveDropHandler;
+  collapsed: boolean;
 }) {
   const segments = prefix.split("/").filter(Boolean);
 

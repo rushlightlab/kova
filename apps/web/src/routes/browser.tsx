@@ -41,8 +41,10 @@ import { BrowserToolbar } from "@/components/browser/browser-toolbar";
 import { BulkRenameDialog } from "@/components/browser/bulk-rename-dialog";
 import { CopyToDialog, type CopySource } from "@/components/browser/copy-to-dialog";
 import {
+  compactFolderSummary,
   FolderSummaryBar,
   FolderSummaryText,
+  MobileFilterChips,
   LoadMoreFooter,
   TypeFilterGroup,
 } from "@/components/browser/folder-summary";
@@ -1134,6 +1136,22 @@ export function BrowserPage() {
             onTogglePin={() => void togglePinCurrent()}
             onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
             collapsed={isMobile}
+            caption={
+              isMobile && activeBucket && !objectsQuery.isError && objectPages.length > 0 ? (
+                <>
+                  <span className="truncate">{compactFolderSummary(folderSummary)}</span>
+                  {(indexStatusQuery.data?.indexedCount ?? 0) > 0 && (
+                    <span className="flex shrink-0 items-center gap-1">
+                      <span aria-hidden>·</span>
+                      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      <span>
+                        {(indexStatusQuery.data?.indexedCount ?? 0).toLocaleString()} indexed
+                      </span>
+                    </span>
+                  )}
+                </>
+              ) : undefined
+            }
           />
           <BrowserHeaderActions
             viewMode={viewMode}
@@ -1270,21 +1288,28 @@ export function BrowserPage() {
                 onViewModeChange={setViewMode}
               />
 
-              {!objectsQuery.isError && objectPages.length > 0 && (
-                <FolderSummaryBar
-                  summary={folderSummary}
-                  className={isMobile ? undefined : "@5xl:hidden"}
-                >
-                  <TypeFilterGroup
+              {!objectsQuery.isError &&
+                objectPages.length > 0 &&
+                (isMobile ? (
+                  <MobileFilterChips
                     value={typeFilter}
                     counts={categoryCounts}
                     onChange={setTypeFilter}
+                    sort={sort}
                   />
-                </FolderSummaryBar>
-              )}
+                ) : (
+                  <FolderSummaryBar summary={folderSummary} className="@5xl:hidden">
+                    <TypeFilterGroup
+                      value={typeFilter}
+                      counts={categoryCounts}
+                      onChange={setTypeFilter}
+                    />
+                  </FolderSummaryBar>
+                ))}
 
               {!objectsQuery.isError &&
                 rows.length > 0 &&
+                !isMobile &&
                 (viewMode === "list" ? (
                   <BrowserListHeader sort={sort} />
                 ) : (
