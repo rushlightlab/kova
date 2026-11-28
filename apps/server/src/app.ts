@@ -26,6 +26,12 @@ import { createJobsRoutes } from "./routes/jobs";
 import { createBackupJobHandler } from "./jobs/backup-job";
 import { createReindexJobHandler } from "./jobs/reindex-job";
 import { createSystemRoutes } from "./routes/system";
+import {
+  createMetricsRoute,
+  createRequestObservability,
+  type AccessLogSink,
+} from "./observability/http";
+import { metrics } from "./observability/metrics";
 import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
@@ -48,6 +54,9 @@ export interface CreateAppOptions {
   staticDir?: string;
   activityWebhook?: ActivityWebhookDispatcher;
   jobRunner?: JobRunner;
+  /** Reports `draining` from /api/health once graceful shutdown starts. */
+  isDraining?: () => boolean;
+  accessLogSink?: AccessLogSink;
 }
 
 const CSRF_MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -104,6 +113,42 @@ export function createApp(options: CreateAppOptions) {
   // Global error handler — consistent JSON errors, zero stack-trace leaks
   app.onError(handleGlobalError);
 
+  // Request id, Prometheus request metrics & structured JSON access log
+  metrics.setGauge("kova_jobs_active", "Background jobs currently running.", () =>
+    jobRunner.activeCount(),
+  );
+  metrics.setGauge("kova_jobs_queued", "Background jobs waiting to run.", () =>
+    jobRunner.queuedCount(),
+  );
+  metrics.setGauge(
+    "kova_webhook_queue_depth",
+    "Activity webhook events waiting to send.",
+    () => activityWebhook.stats().queueDepth,
+  );
+  metrics.setGauge(
+    "kova_webhook_events_sent_total",
+    "Activity webhook events delivered.",
+    () => activityWebhook.stats().sent,
+    "counter",
+  );
+  metrics.setGauge(
+    "kova_webhook_events_dropped_total",
+    "Activity webhook events dropped after retries or queue overflow.",
+    () => activityWebhook.stats().dropped,
+    "counter",
+  );
+  metrics.setGauge("kova_uptime_seconds", "Seconds since the server started.", () =>
+    Math.floor((Date.now() - startedAtMs) / 1000),
+  );
+  app.use(
+    "*",
+    createRequestObservability({
+      metrics,
+      accessLog: env.KOVA_ACCESS_LOG ?? env.NODE_ENV !== "test",
+      sink: options.accessLogSink,
+    }),
+  );
+
   // Global security headers, response compression & resolved client IP
   const responseCompressor = compress();
   app.use("*", securityHeadersMiddleware(isProd, isHttps));
@@ -131,7 +176,7 @@ export function createApp(options: CreateAppOptions) {
   });
 
   // Unauthenticated readiness probe for Docker HEALTHCHECK & reverse proxies
-  app.route("/api/health", createHealthRoute(dbHandle, startedAtMs));
+  app.route("/api/health", createHealthRoute(dbHandle, startedAtMs, options.isDraining));
 
   // Route-level body size caps on unauthenticated & small JSON endpoints
   app.use("/api/auth/*", sizeLimitMiddleware(64 * 1024));
@@ -324,6 +369,7 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
   app.route("/api/jobs", createJobsRoutes(jobRunner));
+  app.route("/api/metrics", createMetricsRoute({ metrics, token: env.KOVA_METRICS_TOKEN }));
   app.route(
     "/api/system",
     createSystemRoutes({ dbHandle, env, jobRunner, clientPool, cache: storageCache }),

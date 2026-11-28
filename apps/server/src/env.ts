@@ -56,6 +56,15 @@ const envSchema = z.object({
   KOVA_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   KOVA_DB_PATH: z.string().default("./data/kova.db"),
   KOVA_BACKUP_DIR: z.string().optional(),
+  KOVA_METRICS_TOKEN: z
+    .string()
+    .min(16, "KOVA_METRICS_TOKEN must be at least 16 characters")
+    .optional(),
+  /** Structured JSON access log; on unless `false`/`0` (off by default under NODE_ENV=test). */
+  KOVA_ACCESS_LOG: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : !(v === "false" || v === "0"))),
   KOVA_TURSO_URL: z.string().url().optional(),
   KOVA_TURSO_AUTH_TOKEN: z.string().optional(),
   KOVA_TRUSTED_PROXIES: z.string().optional(),

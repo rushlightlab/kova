@@ -1,4 +1,5 @@
 import { createApp } from "./app";
+import { ActivityWebhookDispatcher } from "./audit/webhook";
 import { pruneExpiredActivityLogs } from "./audit/policy";
 import { seedAdminFromEnvIfNeeded } from "./auth/bootstrap";
 import { createAuth } from "./auth/index";
@@ -36,6 +37,13 @@ async function main() {
     console.warn(`[kova] Marked ${interruptedJobs} interrupted background job(s) as failed`);
   }
 
+  const activityWebhook = new ActivityWebhookDispatcher({
+    db: dbHandle.db,
+    allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+  });
+
+  let draining = false;
+
   const app = createApp({
     env,
     dbHandle,
@@ -45,6 +53,8 @@ async function main() {
     storageCache,
     startedAtMs,
     jobRunner,
+    activityWebhook,
+    isDraining: () => draining,
   });
 
   // Prune expired audit log rows on startup and every 6 hours
@@ -79,12 +89,11 @@ async function main() {
     `[kova] Server listening on http://localhost:${server.port} (db: ${dbHandle.driver})`,
   );
 
-  // Graceful shutdown: stop accepting requests, drain, WAL checkpoint & close SQLite
-  let shuttingDown = false;
-
+  // Graceful shutdown: report draining, stop accepting connections, abort jobs, wait
+  // for in-flight requests, flush webhooks, then close S3 clients and SQLite (WAL checkpoint)
   const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+    if (draining) return;
+    draining = true;
     clearInterval(pruneTimer);
     maintenance.stop();
     console.log(`[kova] Received ${signal}, shutting down gracefully...`);
@@ -97,8 +106,10 @@ async function main() {
     forceTimer.unref();
 
     try {
-      server.stop(false);
+      const serverClosed = server.stop(false);
       await jobRunner.stop();
+      await serverClosed;
+      await activityWebhook.stop();
       clientPool.destroyAll();
       storageCache.clear();
       await dbHandle.close();
