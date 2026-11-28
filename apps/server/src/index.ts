@@ -1,12 +1,14 @@
 import { createApp } from "./app";
 import { pruneExpiredActivityLogs } from "./audit/policy";
 import { seedAdminFromEnvIfNeeded } from "./auth/bootstrap";
+import { hashLegacyShareTokens } from "./auth/share-tokens";
 import { createAuth } from "./auth/index";
 import { StorageCache } from "./cache/storage-cache";
 import { createSecretCrypto } from "./crypto/aes";
 import { createDatabase } from "./db/client";
 import { runAutoMigrations } from "./db/migrate";
 import { getEnv } from "./env";
+import { createEndpointGuard } from "./security/ssrf";
 import { S3ClientPool } from "./storage/client-pool";
 
 async function main() {
@@ -17,7 +19,18 @@ async function main() {
   await runAutoMigrations(dbHandle);
 
   const crypto = createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
-  const clientPool = new S3ClientPool(crypto);
+  const hashedShareTokens = await hashLegacyShareTokens(dbHandle.db, crypto);
+
+  if (hashedShareTokens > 0) {
+    console.log(`[kova] Hashed ${hashedShareTokens} legacy share token(s) at rest`);
+  }
+
+  const clientPool = new S3ClientPool(
+    crypto,
+    undefined,
+    createEndpointGuard({ allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS }),
+  );
+
   const storageCache = new StorageCache();
 
   const auth = createAuth(dbHandle.db, env);

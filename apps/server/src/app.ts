@@ -25,9 +25,11 @@ import { createObjectsRoutes } from "./routes/objects";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
 import { createUsersRoutes } from "./routes/users";
-import { securityHeadersMiddleware } from "./security/headers";
+import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
 import { createClientIpResolver } from "./security/ip";
+import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
 import { createRateLimiter } from "./security/rate-limit";
+import { createEndpointGuard } from "./security/ssrf";
 import { S3ClientPool } from "./storage/client-pool";
 
 export interface CreateAppOptions {
@@ -74,17 +76,31 @@ export function createApp(options: CreateAppOptions) {
   const crypto =
     options.crypto ?? createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
 
-  const clientPool = options.clientPool ?? new S3ClientPool(crypto);
+  const clientPool =
+    options.clientPool ??
+    new S3ClientPool(
+      crypto,
+      undefined,
+      createEndpointGuard({ allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS }),
+    );
+
   const storageCache = options.storageCache ?? new StorageCache();
 
   const app = new Hono<{ Variables: AppVariables }>();
+  const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
+  const servedIndexPath = join(staticDir, "index.html");
+
+  // Hash the SPA's inline scripts (theme bootstrap) so CSP needs no 'unsafe-inline'
+  const scriptHashes = existsSync(servedIndexPath)
+    ? inlineScriptHashes(readFileSync(servedIndexPath, "utf8"))
+    : [];
 
   // Global error handler — consistent JSON errors, zero stack-trace leaks
   app.onError(handleGlobalError);
 
   // Global security headers, response compression & resolved client IP
   const responseCompressor = compress();
-  app.use("*", securityHeadersMiddleware(isProd, isHttps));
+  app.use("*", securityHeadersMiddleware(isProd, isHttps, scriptHashes));
   app.use("*", async (c, next) => {
     const reqPath = c.req.path;
 
@@ -92,6 +108,7 @@ export function createApp(options: CreateAppOptions) {
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/objects/zip" ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
+      (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/zip")) ||
       (reqPath.startsWith("/api/connections/") && reqPath.endsWith("/icon"));
 
     if (skipCompression) {
@@ -178,6 +195,7 @@ export function createApp(options: CreateAppOptions) {
     const isNonJsonRoute =
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/multipart/abort" ||
+      reqPath === "/api/multipart/proxy-part" ||
       reqPath.startsWith("/api/auth/") ||
       /^\/api\/connections\/[^/]+\/icon$/.test(reqPath);
 
@@ -203,6 +221,26 @@ export function createApp(options: CreateAppOptions) {
 
   // Attach Better Auth session on all API routes
   app.use("/api/*", createSessionMiddleware(auth));
+
+  // Per-user limits on expensive endpoints (after the session so limits follow the account)
+  if (env.NODE_ENV !== "test") {
+    const heavyLimiter = (keyPrefix: string, max: number, windowMs = 60_000) =>
+      createRateLimiter({
+        windowMs,
+        max,
+        keyPrefix,
+        ipResolver,
+        keyFn: (c) => c.get("user")?.id,
+      });
+
+    app.use("/api/buckets/:connectionId/:bucket/reindex", heavyLimiter("reindex", 5, 10 * 60_000));
+    app.use("/api/objects/zip", heavyLimiter("zip", 20));
+    app.use("/api/search", heavyLimiter("search", 120));
+    app.use("/api/activity/export", heavyLimiter("activity-export", 10));
+  }
+
+  // Failed password sign-ins per account (complements the per-IP auth limiter)
+  const signInLockout = createAccountLockout({ maxFailures: 10, windowMs: 15 * 60_000 });
 
   // Disable open self-registration on Better Auth's sign-up endpoint;
   // accounts are created via /api/auth/setup (when users===0) or by Admins.
@@ -251,7 +289,34 @@ export function createApp(options: CreateAppOptions) {
       headers.set("x-kova-client-ip", clientIp);
     }
 
+    const isPasswordSignIn =
+      c.req.method === "POST" && normalizedPath === "/api/auth/sign-in/email";
+
+    const signInEmail = isPasswordSignIn ? await readSignInEmail(c.req.raw) : null;
+
+    if (signInEmail) {
+      const retryAfterSec = signInLockout.retryAfterSec(signInEmail);
+
+      if (retryAfterSec !== null) {
+        c.header("Retry-After", String(retryAfterSec));
+
+        return c.json(
+          {
+            error: "Too many failed sign-in attempts for this account. Try again later.",
+            code: "RATE_LIMITED",
+            retryAfterSec,
+          },
+          429,
+        );
+      }
+    }
+
     const res = await auth.handler(new Request(c.req.raw, { headers }));
+
+    if (signInEmail) {
+      if (res.status === 401) signInLockout.recordFailure(signInEmail);
+      else if (res.ok) signInLockout.reset(signInEmail);
+    }
 
     return normalizeBetterAuthResponse(res);
   });
@@ -295,9 +360,12 @@ export function createApp(options: CreateAppOptions) {
   );
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
-  app.route("/api/users", createUsersRoutes(dbHandle.db, auth));
-  app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
-  app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
+  app.route("/api/users", createUsersRoutes(dbHandle.db, auth, dbHandle));
+  app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }));
+  app.route(
+    "/api/public/shares",
+    createPublicSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }),
+  );
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
   app.route("/api/settings/activity", createActivitySettingsRoutes(dbHandle.db));
 
@@ -307,7 +375,6 @@ export function createApp(options: CreateAppOptions) {
   });
 
   // Serve prebuilt Vite SPA in single-container production mode
-  const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
 
   if (existsSync(staticDir)) {
     const indexPath = join(staticDir, "index.html");

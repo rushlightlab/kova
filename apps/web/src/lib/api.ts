@@ -135,6 +135,9 @@ export interface ShareLinkDto {
   expiresAt: number | null;
   maxDownloads: number | null;
   downloadCount: number;
+  /** Upload limits for upload/both links (bytes; extensions without dots). */
+  maxFileSize?: number | null;
+  allowedExtensions?: string[] | null;
   createdBy: string | null;
   createdAt: number;
 }
@@ -291,7 +294,12 @@ export const authApi = {
       oidc: { enabled: boolean; name: string; providerId: string };
       passkey: { enabled: boolean };
     }>("/api/auth/providers"),
-  me: () => apiFetch<{ user: AuthUserDto }>("/api/auth/me"),
+  me: () =>
+    apiFetch<{
+      user: AuthUserDto;
+      /** Server upload tuning: KOVA_MAX_UPLOAD_CONCURRENCY and the proxied multipart part cap */
+      uploads?: { maxConcurrency: number; proxyPartMaxBytes: number };
+    }>("/api/auth/me"),
   setup: (body: { name: string; email: string; password: string }) =>
     apiFetch<{ user: AuthUserDto }>("/api/auth/setup", {
       method: "POST",
@@ -538,6 +546,7 @@ export const objectsApi = {
       deleted: number;
       failed: number;
       errors: Array<{ key: string; message: string }>;
+      failedKeys?: string[];
     }>("/api/objects/delete", {
       method: "POST",
       body: JSON.stringify(body),
@@ -608,6 +617,33 @@ export const multipartApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /** Proxy-mode connections: stream one part through Kova (max `uploads.proxyPartMaxBytes`). */
+  proxyPart: (
+    target: {
+      connectionId: string;
+      bucket: string;
+      key: string;
+      uploadId: string;
+      partNumber: number;
+    },
+    part: Blob,
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams({
+      connectionId: target.connectionId,
+      bucket: target.bucket,
+      key: target.key,
+      uploadId: target.uploadId,
+      partNumber: String(target.partNumber),
+    });
+
+    return apiFetch<{ partNumber: number; etag: string }>(`/api/multipart/proxy-part?${qs}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: part,
+      signal,
+    });
+  },
 };
 
 export const bookmarksApi = {
@@ -812,6 +848,8 @@ export const sharesApi = {
     password?: string | null;
     expiresInHours?: number | null;
     maxDownloads?: number | null;
+    maxFileSize?: number | null;
+    allowedExtensions?: string[] | null;
   }) =>
     apiFetch<{
       share: {
@@ -835,6 +873,8 @@ export const sharesApi = {
       password?: string | null;
       expiresInHours?: number | null;
       maxDownloads?: number | null;
+      maxFileSize?: number | null;
+      allowedExtensions?: string[] | null;
     },
   ) =>
     apiFetch<{

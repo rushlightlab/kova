@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { passkey } from "@better-auth/passkey";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -7,12 +6,7 @@ import { PASSWORD_MIN_LENGTH } from "@kova/shared";
 import type { KovaDb } from "../db/client";
 import * as schema from "../db/schema";
 import { isOidcEnabled, type KovaEnv } from "../env";
-
-function deriveAuthSecret(encryptionKey: string): string {
-  return createHmac("sha256", encryptionKey)
-    .update("kova:better-auth:session-secret:v1")
-    .digest("hex");
-}
+import { resolveAuthSecret } from "./secrets";
 
 export function buildTrustedOrigins(env: KovaEnv): string[] {
   const origins = new Set<string>([new URL(env.KOVA_BASE_URL).origin]);
@@ -59,7 +53,7 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
   ];
 
   return betterAuth({
-    secret: deriveAuthSecret(env.KOVA_ENCRYPTION_KEY),
+    secret: resolveAuthSecret(env),
     baseURL: env.KOVA_BASE_URL,
     basePath: "/api/auth",
     trustedOrigins,
@@ -91,9 +85,14 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
     },
     account: {
       encryptOAuthTokens: true,
+      // Pre-provisioned users sign in with OIDC when the IdP asserts email_verified for the
+      // same address (the OIDC provider is not "trusted", so Better Auth requires that claim,
+      // and the local user must be verified, which Admin-created users are).
+      // KOVA_OIDC_ALLOW_IMPLICIT_LINKING=false requires linking from Profile instead.
       accountLinking: {
         enabled: true,
         disableImplicitLinking: !env.KOVA_OIDC_ALLOW_IMPLICIT_LINKING,
+        requireLocalEmailVerified: true,
       },
     },
     session: {

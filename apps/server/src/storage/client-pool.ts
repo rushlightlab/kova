@@ -1,6 +1,10 @@
 import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
+import { z } from "zod";
 import { PROVIDER_PRESETS, type ProviderKind } from "@kova/shared";
 import type { SecretCrypto } from "../crypto/aes";
+import type { EndpointGuard } from "../security/ssrf";
+
+const requestHostSchema = z.object({ hostname: z.string().min(1) });
 
 export interface ConnectionRecordForClient {
   id: string;
@@ -31,8 +35,32 @@ export class S3ClientPool {
   constructor(
     private readonly crypto: SecretCrypto,
     clientFactory?: S3ClientFactory,
+    private readonly endpointGuard?: EndpointGuard,
   ) {
     this.clientFactory = clientFactory ?? ((cfg) => new S3Client(cfg));
+  }
+
+  /**
+   * Re-validates the resolved target address before every request to a custom endpoint
+   * (DNS rebinding defense); saving a connection only validated it once.
+   */
+  private guard(client: S3Client, endpoint: string | null | undefined): S3Client {
+    const guard = this.endpointGuard;
+
+    if (!guard || !endpoint?.trim()) return client;
+
+    client.middlewareStack.add(
+      (next) => async (args) => {
+        const request = requestHostSchema.safeParse(args.request);
+
+        if (request.success) await guard.assertHostAllowed(request.data.hostname);
+
+        return next(args);
+      },
+      { step: "finalizeRequest", name: "kovaEndpointGuard" },
+    );
+
+    return client;
   }
 
   buildConfig(conn: {
@@ -72,7 +100,7 @@ export class S3ClientPool {
     accessKeyId: string;
     secretAccessKey: string;
   }): S3Client {
-    return this.clientFactory(this.buildConfig(conn));
+    return this.guard(this.clientFactory(this.buildConfig(conn)), conn.endpoint);
   }
 
   getClient(conn: ConnectionRecordForClient): S3Client {
@@ -93,15 +121,18 @@ export class S3ClientPool {
     // SAFETY: connections.provider is validated against ProviderKind on insert/update.
     const provider = conn.provider as ProviderKind;
 
-    const client = this.clientFactory(
-      this.buildConfig({
-        provider,
-        endpoint: conn.endpoint,
-        region: conn.region,
-        forcePathStyle: conn.forcePathStyle,
-        accessKeyId,
-        secretAccessKey,
-      }),
+    const client = this.guard(
+      this.clientFactory(
+        this.buildConfig({
+          provider,
+          endpoint: conn.endpoint,
+          region: conn.region,
+          forcePathStyle: conn.forcePathStyle,
+          accessKeyId,
+          secretAccessKey,
+        }),
+      ),
+      conn.endpoint,
     );
 
     this.pool.set(conn.id, { client, updatedAt: conn.updatedAt });

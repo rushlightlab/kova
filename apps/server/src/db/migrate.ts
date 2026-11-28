@@ -239,4 +239,27 @@ export async function runAutoMigrations(handle: DatabaseHandle): Promise<void> {
   await handle.execRaw(
     'UPDATE "connection_permissions" SET "prefix" = "prefix" || \'/\' WHERE "prefix" IS NOT NULL AND "prefix" != \'\' AND substr("prefix", -1) != \'/\';',
   );
+
+  // Phase 8 SEC: per-share upload limits
+  await addColumnIfMissing(handle, "share_links", '"max_file_size" integer');
+  await addColumnIfMissing(handle, "share_links", '"allowed_extensions" text');
+
+  // Phase 8 SEC: hashed share tokens at rest (rows are converted by hashLegacyShareTokens)
+  await addColumnIfMissing(handle, "share_links", '"token_enc" text');
+}
+
+async function addColumnIfMissing(
+  handle: DatabaseHandle,
+  table: string,
+  columnDefinition: string,
+): Promise<void> {
+  try {
+    await handle.execRaw(`ALTER TABLE "${table}" ADD COLUMN ${columnDefinition};`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+
+    if (!/duplicate column name/i.test(msg)) {
+      throw err;
+    }
+  }
 }

@@ -1,4 +1,4 @@
-import { count, eq } from "drizzle-orm";
+import { count, eq, sql } from "drizzle-orm";
 import type { KovaDb } from "../db/client";
 import { user } from "../db/schema";
 
@@ -41,4 +41,13 @@ export async function assertNotLastAdmin(db: KovaDb, targetUserId: string): Prom
   if (adminTotal <= 1) {
     throw new LastAdminConflictError();
   }
+}
+
+/**
+ * SQL predicate that is true only while more than one Admin exists. Used inside the same
+ * UPDATE/DELETE statement that demotes or removes an Admin, so concurrent requests cannot
+ * both pass a separate check-then-act count and leave the instance with zero Admins.
+ */
+export function moreThanOneAdminSql() {
+  return sql`(SELECT count(*) FROM ${user} WHERE ${user.role} = 'admin') > 1`;
 }

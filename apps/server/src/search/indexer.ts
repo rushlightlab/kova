@@ -68,8 +68,36 @@ export interface SearchHit {
   lastModified: number;
 }
 
+export interface SearchScope {
+  connectionId: string;
+  bucket: string | null;
+  prefix: string | null;
+}
+
+/**
+ * SQL `AND (...)` restricting hits to the given connection/bucket/prefix scopes, so the
+ * LIMIT applies to visible rows only. Prefix length is in code points to match SQLite substr().
+ */
+function buildScopeFilter(scopes: readonly SearchScope[]) {
+  const clauses = scopes.map((scope) => {
+    const parts = [sql`oi.connection_id = ${scope.connectionId}`];
+
+    if (scope.bucket) parts.push(sql`oi.bucket = ${scope.bucket}`);
+
+    if (scope.prefix) {
+      const prefix = scope.prefix.endsWith("/") ? scope.prefix : `${scope.prefix}/`;
+      parts.push(sql`substr(oi.key, 1, ${[...prefix].length}) = ${prefix}`);
+    }
+
+    return sql`(${sql.join(parts, sql` AND `)})`;
+  });
+
+  return sql`AND (${sql.join(clauses, sql` OR `)})`;
+}
+
 /**
  * Fast SQLite FTS5 trigram substring search (falls back to LIKE for queries < 3 chars).
+ * `scopes` (when given) limits results to those scopes in SQL; an empty list matches nothing.
  */
 export async function searchIndexedObjects(
   db: KovaDb,
@@ -78,11 +106,12 @@ export async function searchIndexedObjects(
     connectionIds?: string[];
     bucket?: string;
     limit?: number;
+    scopes?: readonly SearchScope[];
   },
 ): Promise<SearchHit[]> {
   const q = options.query.trim();
 
-  if (!q) return [];
+  if (!q || options.scopes?.length === 0) return [];
 
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
 
@@ -95,6 +124,7 @@ export async function searchIndexedObjects(
       : sql``;
 
   const bucketFilter = options.bucket ? sql`AND oi.bucket = ${options.bucket}` : sql``;
+  const scopeFilter = options.scopes ? buildScopeFilter(options.scopes) : sql``;
 
   if (q.length >= 3) {
     // Escape double quotes for FTS5 phrase literal
@@ -114,6 +144,7 @@ export async function searchIndexedObjects(
           WHERE object_index_fts MATCH ${escaped}
           ${connFilter}
           ${bucketFilter}
+          ${scopeFilter}
           LIMIT ${limit}`,
     );
 
@@ -143,6 +174,7 @@ export async function searchIndexedObjects(
         WHERE oi.key LIKE ${likePattern}
         ${connFilter}
         ${bucketFilter}
+        ${scopeFilter}
         LIMIT ${limit}`,
   );
 

@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { LRUCache } from "lru-cache";
 import type { ClientIpResolver } from "./ip";
 import { parseIpv6Hextets } from "./ssrf";
@@ -20,6 +20,8 @@ export interface RateLimitOptions {
   max: number;
   keyPrefix: string;
   ipResolver: ClientIpResolver;
+  /** Optional caller identity (e.g. signed-in user id); falls back to the client IP. */
+  keyFn?: (c: Context) => string | null | undefined;
 }
 
 interface BucketEntry {
@@ -40,8 +42,12 @@ export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler 
   return async (c, next) => {
     // SAFETY: Bun/Node HTTP adapters optionally attach remoteAddress on c.env.
     const peerIp = (c.env as { remoteAddress?: string } | undefined)?.remoteAddress;
-    const ip = options.ipResolver.resolve(c.req.raw.headers, peerIp);
-    const key = `${options.keyPrefix}:${rateLimitBucketIp(ip)}`;
+    const identity = options.keyFn?.(c);
+
+    const key = identity
+      ? `${options.keyPrefix}:id:${identity}`
+      : `${options.keyPrefix}:${rateLimitBucketIp(options.ipResolver.resolve(c.req.raw.headers, peerIp))}`;
+
     const now = Date.now();
 
     const existing = store.get(key);

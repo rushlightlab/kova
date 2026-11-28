@@ -13,6 +13,7 @@ import { isOidcEnabled, type KovaEnv } from "../env";
 import { getUserCount } from "../auth/bootstrap";
 import type { KovaAuth } from "../auth/index";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { MAX_PROXY_PART_BYTES } from "./multipart";
 
 const SETUP_SENTINEL_KEY = "instance.initialized";
 
@@ -318,7 +319,14 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
   // Current user summary (safe for frontend bootstrap)
   app.get("/me", requireAuth({ allowMustChangePassword: true }), (c) => {
-    return c.json({ user: c.get("user") });
+    return c.json({
+      user: c.get("user"),
+      // Client upload tuning (KOVA_MAX_UPLOAD_CONCURRENCY; proxied multipart part cap)
+      uploads: {
+        maxConcurrency: env.KOVA_MAX_UPLOAD_CONCURRENCY,
+        proxyPartMaxBytes: MAX_PROXY_PART_BYTES,
+      },
+    });
   });
 
   return app;

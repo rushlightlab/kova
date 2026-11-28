@@ -151,3 +151,17 @@ export function normalizeS3Error(
     hint,
   };
 }
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error predicate
+export function isNotFoundError(err: unknown): boolean {
+  const info = extractS3ErrorInfo(err);
+
+  return info.status === 404 || info.code === "NotFound" || info.code === "NoSuchKey";
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error predicate
+export function isPreconditionFailedError(err: unknown): boolean {
+  const info = extractS3ErrorInfo(err);
+
+  return info.status === 412 || info.code === "PreconditionFailed";
+}
