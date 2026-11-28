@@ -1,12 +1,14 @@
 import { useEffect } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Download, Folder, Link2 } from "lucide-react";
-import type { BrowserItemRow } from "@/components/browser/browser-grid";
+import type { BrowserItemRow, BrowserRowHandlers } from "@/components/browser/row-types";
 import { FileTypeIcon } from "@/components/browser/file-icon";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { HintTooltip } from "@/components/ui/tooltip";
+import { useMoveDropTarget } from "@/hooks/use-move-drop-target";
 import type { SortColumn, SortDirection } from "@/lib/browser-rows";
+import { setMoveDragKeys } from "@/lib/move-drag";
 import { formatBytes, formatShortDate } from "@/lib/uploader";
 import { cn } from "@/lib/utils";
 
@@ -98,18 +100,12 @@ export function BrowserGridSortBar({ sort, itemCount }: { sort: SortState; itemC
   );
 }
 
-export interface BrowserListViewProps {
+export interface BrowserListViewProps extends BrowserRowHandlers {
   rows: BrowserItemRow[];
   scrollElement: HTMLDivElement | null;
   selectedKeys: Set<string>;
   sharedKeys: Set<string>;
   inspectedKey: string | null;
-  onToggleSelect: (key: string, checked: boolean) => void;
-  onOpenItem: (item: BrowserItemRow) => void;
-  onDownloadFile: (key: string) => void;
-  onShareFolder: (key: string) => void;
-  /** Called while the last rendered row is close to the end of the loaded rows. */
-  onNearEnd?: () => void;
 }
 
 /** Virtualized list view of folders and files. */
@@ -119,11 +115,9 @@ export function BrowserListView({
   selectedKeys,
   sharedKeys,
   inspectedKey,
-  onToggleSelect,
-  onOpenItem,
-  onDownloadFile,
-  onShareFolder,
+  focusedIndex = -1,
   onNearEnd,
+  ...handlers
 }: BrowserListViewProps) {
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -140,6 +134,12 @@ export function BrowserListView({
     }
   }, [onNearEnd, lastRenderedIndex, rows.length]);
 
+  useEffect(() => {
+    if (focusedIndex >= 0 && focusedIndex < rows.length) {
+      rowVirtualizer.scrollToIndex(focusedIndex, { align: "auto" });
+    }
+  }, [focusedIndex, rows.length, rowVirtualizer]);
+
   return (
     <div
       style={{
@@ -155,15 +155,14 @@ export function BrowserListView({
           <BrowserListRow
             key={item.key}
             item={item}
+            index={vRow.index}
             top={vRow.start}
             height={vRow.size}
             checked={selectedKeys.has(item.key)}
             shared={sharedKeys.has(item.key)}
+            focused={vRow.index === focusedIndex}
             inspected={item.kind === "file" && inspectedKey === item.key}
-            onToggleSelect={onToggleSelect}
-            onOpenItem={onOpenItem}
-            onDownloadFile={onDownloadFile}
-            onShareFolder={onShareFolder}
+            handlers={handlers}
           />
         );
       })}
@@ -173,29 +172,34 @@ export function BrowserListView({
 
 interface BrowserListRowProps {
   item: BrowserItemRow;
+  index: number;
   top: number;
   height: number;
   checked: boolean;
   shared: boolean;
+  focused: boolean;
   inspected: boolean;
-  onToggleSelect: (key: string, checked: boolean) => void;
-  onOpenItem: (item: BrowserItemRow) => void;
-  onDownloadFile: (key: string) => void;
-  onShareFolder: (key: string) => void;
+  handlers: Omit<BrowserRowHandlers, "focusedIndex" | "onNearEnd">;
 }
 
 function BrowserListRow({
   item,
+  index,
   top,
   height,
   checked,
   shared,
+  focused,
   inspected,
-  onToggleSelect,
-  onOpenItem,
-  onDownloadFile,
-  onShareFolder,
+  handlers,
 }: BrowserListRowProps) {
+  const { over, dropProps } = useMoveDropTarget(
+    item.key,
+    item.kind === "folder" ? handlers.onMoveDrop : undefined,
+  );
+
+  const dragKeys = handlers.getDragKeys?.(item) ?? null;
+
   const sharedBadge = shared && (
     <Badge variant="signal" className="shrink-0">
       <Link2 className="h-2.5 w-2.5" />
@@ -203,8 +207,19 @@ function BrowserListRow({
     </Badge>
   );
 
+  const onOpenClick = (e: React.MouseEvent) => {
+    if (handlers.onRowClick) handlers.onRowClick(item, index, e);
+    else handlers.onOpenItem(item);
+  };
+
   return (
     <div
+      data-focused={focused || undefined}
+      draggable={Boolean(dragKeys)}
+      onDragStart={(e) => {
+        if (dragKeys) setMoveDragKeys(e.dataTransfer, dragKeys);
+      }}
+      {...dropProps}
       style={{
         position: "absolute",
         top: 0,
@@ -217,18 +232,22 @@ function BrowserListRow({
         "flex items-center gap-3 border-b border-border/60 px-3.5 text-xs hover:bg-muted/60",
         checked && "bg-primary/5",
         !checked && inspected && "bg-muted/50",
+        focused && "shadow-[inset_2px_0_0_var(--primary)] ring-1 ring-ring/40 ring-inset",
+        over && "bg-accent outline-1 outline-primary outline-dashed -outline-offset-2",
       )}
     >
       <Checkbox
         aria-label={`Select ${item.name}`}
         checked={checked}
-        onCheckedChange={(v) => onToggleSelect(item.key, Boolean(v))}
+        onClick={(e) => handlers.onCheckboxClick?.(item, index, e)}
+        onCheckedChange={(v) => handlers.onToggleSelect(item.key, Boolean(v))}
       />
       {item.kind === "folder" ? (
         <button
           type="button"
-          onClick={() => onOpenItem(item)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left font-mono text-xs font-medium text-foreground hover:text-primary"
+          data-row-open
+          onClick={onOpenClick}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left font-mono text-xs font-medium text-foreground outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Folder strokeWidth={1.5} className="h-4 w-4 shrink-0 text-primary" />
           <span className="truncate">{item.name}/</span>
@@ -242,8 +261,9 @@ function BrowserListRow({
       ) : (
         <button
           type="button"
-          onClick={() => onOpenItem(item)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left font-mono text-xs hover:text-primary"
+          data-row-open
+          onClick={onOpenClick}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left font-mono text-xs outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
         >
           <FileTypeIcon filename={item.name} size="sm" />
           <span className="truncate">{item.name}</span>
@@ -261,24 +281,26 @@ function BrowserListRow({
           <HintTooltip content="Download">
             <button
               type="button"
-              onClick={() => onDownloadFile(item.key)}
-              aria-label="Download"
-              className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+              onClick={() => handlers.onDownloadFile(item.key)}
+              aria-label={`Download ${item.name}`}
+              className="rounded p-1 text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
             </button>
           </HintTooltip>
         ) : (
-          <HintTooltip content={shared ? "Manage share & passcode" : "Share folder"}>
-            <button
-              type="button"
-              onClick={() => onShareFolder(item.key)}
-              aria-label={shared ? "Manage share" : "Share folder"}
-              className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-            </button>
-          </HintTooltip>
+          handlers.onShareFolder && (
+            <HintTooltip content={shared ? "Manage share & passcode" : "Share folder"}>
+              <button
+                type="button"
+                onClick={() => handlers.onShareFolder?.(item.key)}
+                aria-label={shared ? `Manage share for ${item.name}` : `Share ${item.name}`}
+                className="rounded p-1 text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </button>
+            </HintTooltip>
+          )
         )}
       </div>
     </div>

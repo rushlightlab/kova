@@ -21,10 +21,50 @@ import {
 import { ShortcutKbd } from "@/components/ui/kbd";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HintTooltip } from "@/components/ui/tooltip";
+import { useMoveDropTarget, type MoveDropHandler } from "@/hooks/use-move-drop-target";
 import type { UploadSource } from "@/hooks/use-uploads";
 import { cn } from "@/lib/utils";
 
 export type BrowserViewMode = "list" | "grid";
+
+/** One breadcrumb segment; also a drop target for moving dragged rows into that folder. */
+function BreadcrumbSegment({
+  label,
+  target,
+  current,
+  root,
+  onNavigate,
+  onMoveDrop,
+}: {
+  label: string;
+  target: string;
+  current: boolean;
+  root: boolean;
+  onNavigate: (prefix: string) => void;
+  onMoveDrop?: MoveDropHandler;
+}) {
+  // Dropping onto the folder you're already in would be a no-op.
+  const { over, dropProps } = useMoveDropTarget(target, current ? undefined : onMoveDrop);
+
+  return (
+    <button
+      type="button"
+      onClick={() => onNavigate(target)}
+      aria-current={current ? "page" : undefined}
+      {...dropProps}
+      className={cn(
+        "truncate rounded px-1 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        root
+          ? "font-medium text-foreground hover:text-primary"
+          : "text-muted-foreground hover:text-foreground",
+        current && !root && "text-foreground",
+        over && "bg-accent text-primary outline-1 outline-primary outline-dashed",
+      )}
+    >
+      {label}
+    </button>
+  );
+}
 
 export function BrowserBreadcrumbs({
   bucket,
@@ -32,39 +72,44 @@ export function BrowserBreadcrumbs({
   isPinned,
   onNavigate,
   onTogglePin,
+  onMoveDrop,
 }: {
   bucket: string | null;
   prefix: string;
   isPinned: boolean;
   onNavigate: (prefix: string) => void;
   onTogglePin: () => void;
+  /** Rows dropped on a segment are moved into that folder. */
+  onMoveDrop?: MoveDropHandler;
 }) {
   const segments = prefix.split("/").filter(Boolean);
 
   return (
-    <div className="flex min-w-0 items-center gap-1 font-mono text-xs">
+    <nav aria-label="Folder path" className="flex min-w-0 items-center gap-0.5 font-mono text-xs">
       {bucket ? (
         <>
-          <button
-            type="button"
-            onClick={() => onNavigate("")}
-            className="truncate font-medium text-foreground hover:text-primary"
-          >
-            {bucket}
-          </button>
+          <BreadcrumbSegment
+            label={bucket}
+            target=""
+            root
+            current={prefix === ""}
+            onNavigate={onNavigate}
+            onMoveDrop={onMoveDrop}
+          />
           {segments.map((seg, idx) => {
             const target = `${segments.slice(0, idx + 1).join("/")}/`;
 
             return (
-              <span key={target} className="flex items-center gap-1">
-                <ChevronRight className="h-3 w-3 text-muted-foreground" />
-                <button
-                  type="button"
-                  onClick={() => onNavigate(target)}
-                  className="truncate text-muted-foreground hover:text-foreground"
-                >
-                  {seg}
-                </button>
+              <span key={target} className="flex min-w-0 items-center gap-0.5">
+                <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                <BreadcrumbSegment
+                  label={seg}
+                  target={target}
+                  root={false}
+                  current={target === prefix}
+                  onNavigate={onNavigate}
+                  onMoveDrop={onMoveDrop}
+                />
               </span>
             );
           })}
@@ -73,7 +118,7 @@ export function BrowserBreadcrumbs({
               type="button"
               onClick={onTogglePin}
               aria-label={isPinned ? "Unpin folder" : "Pin folder"}
-              className="ml-1 rounded p-1 text-muted-foreground transition-transform active:scale-125 hover:text-primary"
+              className="ml-1 rounded p-1 text-muted-foreground transition-transform outline-none active:scale-125 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Star
                 strokeWidth={1.5}
@@ -85,7 +130,7 @@ export function BrowserBreadcrumbs({
       ) : (
         <span className="text-muted-foreground">Workspace</span>
       )}
-    </div>
+    </nav>
   );
 }
 

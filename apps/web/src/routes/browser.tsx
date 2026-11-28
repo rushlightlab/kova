@@ -68,6 +68,7 @@ import {
   type SortDirection,
 } from "@/lib/browser-rows";
 import { collectDroppedFiles } from "@/lib/drop-files";
+import { isFileDrag, moveDestination } from "@/lib/move-drag";
 import { createPasteNamer, shouldIgnoreGlobalKeys } from "@/lib/keyboard";
 import {
   bookmarksQueryOptions,
@@ -93,6 +94,12 @@ const LazyObjectInspector = lazy(() =>
 const LazyCommandPalette = lazy(() =>
   import("@/components/browser/command-palette").then((m) => ({ default: m.CommandPalette })),
 );
+
+interface PendingMove {
+  target: string;
+  keys: string[];
+  skippedFolders: number;
+}
 
 function minSpin(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 350));
@@ -124,6 +131,9 @@ export function BrowserPage() {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [inspectorDirty, setInspectorDirty] = useState(false);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [gridColumns, setGridColumns] = useState(1);
+  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
   const isDesktop = useIsDesktop();
   const inspectorResize = useInspectorResize();
@@ -265,6 +275,11 @@ export function BrowserPage() {
     setInspectedKey(next);
   };
 
+  const handleOpenItem = (item: BrowserItemRow) => {
+    if (item.kind === "folder") navigateToPrefix(item.key);
+    else requestInspect(item.key);
+  };
+
   useEffect(() => {
     if (!inspectorDirty) return;
 
@@ -274,17 +289,6 @@ export function BrowserPage() {
 
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [inspectorDirty]);
-
-  useBrowserShortcuts({
-    onToggleCommandPalette: () => setCmdOpen((open) => !open),
-    onFocusFilter: () => filterInputRef.current?.focus(),
-    onGoUp: () => {
-      if (!prefix) return false;
-      navigateToPrefix(parentPrefixOf(prefix));
-
-      return true;
-    },
-  });
 
   const deferredQuickFilter = useDeferredValue(quickFilter);
 
@@ -334,6 +338,63 @@ export function BrowserPage() {
 
     return summarizeFolder(objectPages, currentStat);
   }, [objectPages, queryClient, effectiveConnId, effectiveBucket, prefix]);
+
+  const focusedIndex = focusedKey ? rows.findIndex((r) => r.key === focusedKey) : -1;
+
+  const focusRow = (index: number) => {
+    const row = rows[index];
+
+    if (!row) return;
+
+    setFocusedKey(row.key);
+    // Keep keyboard focus on the list so Space/Enter act on the focused row.
+    scrollParentRef.current?.focus({ preventScroll: true });
+  };
+
+  useBrowserShortcuts({
+    onToggleCommandPalette: () => setCmdOpen((open) => !open),
+    onFocusFilter: () => filterInputRef.current?.focus(),
+    onGoUp: () => {
+      if (!prefix) return false;
+      navigateToPrefix(parentPrefixOf(prefix));
+
+      return true;
+    },
+    onMoveFocus: (delta, vertical) => {
+      if (rows.length === 0 || (viewMode === "list" && !vertical)) return;
+
+      const step = viewMode === "grid" && vertical ? gridColumns : 1;
+
+      const next =
+        focusedIndex < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, focusedIndex + delta * step));
+
+      focusRow(next);
+    },
+    onOpenFocused: () => {
+      const row = rows[focusedIndex];
+
+      if (row) handleOpenItem(row);
+    },
+    onQuickLook: () => {
+      const row = rows[focusedIndex] ?? rows.find((r) => r.kind === "file");
+
+      if (!row) return;
+
+      if (row.kind === "folder") {
+        setFocusedKey(row.key);
+
+        return;
+      }
+
+      setFocusedKey(row.key);
+      requestInspect(inspectedKey === row.key ? null : row.key);
+    },
+    onSelectAll: () => selection.selectOnly(rows.map((r) => r.key)),
+    onEscape: () => {
+      if (selectedKeys.size > 0) selection.clear();
+      else if (inspectedKey && isDesktop) requestInspect(null);
+    },
+  });
 
   const sort: SortState = {
     sortBy,
@@ -677,17 +738,122 @@ export function BrowserPage() {
     go({ connectionId: id, bucket: null, prefix: "", file: null });
   };
 
-  const handleOpenItem = (item: BrowserItemRow) => {
-    if (item.kind === "folder") navigateToPrefix(item.key);
-    else requestInspect(item.key);
+  const rowKeys = rows.map((r) => r.key);
+
+  // Plain click opens, Shift extends the selection, ⌘/Ctrl toggles a row.
+  const handleRowClick = (item: BrowserItemRow, _index: number, e: React.MouseEvent) => {
+    setFocusedKey(item.key);
+
+    if (e.shiftKey) {
+      e.preventDefault();
+      selection.selectRange(rowKeys, item.key);
+
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey) {
+      selection.toggle(item.key, !selectedKeys.has(item.key));
+
+      return;
+    }
+
+    handleOpenItem(item);
+  };
+
+  const handleCheckboxClick = (item: BrowserItemRow, _index: number, e: React.MouseEvent) => {
+    setFocusedKey(item.key);
+
+    if (e.shiftKey) {
+      // Stop the checkbox toggling itself; the range includes this row.
+      e.preventDefault();
+      selection.selectRange(rowKeys, item.key);
+    }
+  };
+
+  // Dragging a selected row drags the whole visible selection; folders can't be moved yet.
+  const getDragKeys = permissions.can("rename")
+    ? (item: BrowserItemRow) => {
+        if (visibleSelectedKeys.has(item.key)) return [...visibleSelectedKeys];
+
+        return item.kind === "file" ? [item.key] : null;
+      }
+    : undefined;
+
+  const handleMoveDrop = (target: string, keys: string[]) => {
+    const files = keys.filter((k) => !k.endsWith("/") && parentPrefixOf(k) !== target);
+    const skippedFolders = keys.filter((k) => k.endsWith("/")).length;
+
+    if (files.length === 0) {
+      toast.info(
+        skippedFolders > 0 ? "Moving folders isn't supported yet" : "Already in that folder",
+      );
+
+      return;
+    }
+
+    setPendingMove({ target, keys: files, skippedFolders });
+  };
+
+  const performMove = async () => {
+    if (!activeConnection || !activeBucket || !pendingMove) return;
+
+    const { target, keys } = pendingMove;
+    let moved = 0;
+    const failures: string[] = [];
+
+    for (const key of keys) {
+      const destKey = moveDestination(key, target);
+
+      try {
+        await objectsApi.rename({
+          connectionId: activeConnection.id,
+          bucket: activeBucket,
+          sourceKey: key,
+          destKey,
+        });
+        moved++;
+
+        if (key === inspectedKey) setInspectedKey(destKey);
+      } catch (err) {
+        failures.push(err instanceof ApiError ? `${key}: ${err.message}` : key);
+      }
+    }
+
+    const where = target || activeBucket;
+
+    if (moved > 0) toast.success(`Moved ${moved} file${moved === 1 ? "" : "s"} to ${where}`);
+
+    if (failures.length > 0) {
+      toast.error(`${failures.length} file${failures.length === 1 ? "" : "s"} could not be moved`, {
+        description: failures.slice(0, 3).join("\n"),
+      });
+    }
+
+    selection.clear();
+    setPendingMove(null);
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.objectsInBucket(activeConnection.id, activeBucket),
+    });
   };
 
   const onDragOver = (e: DragEvent) => {
+    if (!isFileDrag(e.dataTransfer)) return;
+
     e.preventDefault();
-    setDraggingOver(true);
+
+    if (!draggingOver) setDraggingOver(true);
+  };
+
+  // Only leaving the pane itself hides the halo; moving between children doesn't flicker.
+  const onDragLeave = (e: DragEvent) => {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+
+    setDraggingOver(false);
   };
 
   const onDrop = async (e: DragEvent) => {
+    if (!isFileDrag(e.dataTransfer)) return;
+
     e.preventDefault();
     setDraggingOver(false);
 
@@ -766,6 +932,7 @@ export function BrowserPage() {
             isPinned={isPinned}
             onNavigate={navigateToPrefix}
             onTogglePin={() => void togglePinCurrent()}
+            onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
           />
           <BrowserHeaderActions
             viewMode={viewMode}
@@ -786,7 +953,7 @@ export function BrowserPage() {
         <div
           className="relative flex min-h-0 min-w-0 flex-1 flex-col"
           onDragOver={onDragOver}
-          onDragLeave={() => setDraggingOver(false)}
+          onDragLeave={onDragLeave}
           onDrop={onDrop}
         >
           {/* Full-sheet drag-and-drop halo */}
@@ -868,7 +1035,13 @@ export function BrowserPage() {
                   <BrowserGridSortBar sort={sort} itemCount={rows.length} />
                 ))}
 
-              <div ref={handleScrollParentRef} className="min-h-0 flex-1 overflow-auto">
+              <div
+                ref={handleScrollParentRef}
+                tabIndex={0}
+                data-browser-list
+                aria-label="Files and folders. Arrow keys move, Enter opens, Space previews."
+                className="min-h-0 flex-1 overflow-auto outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--ring)]"
+              >
                 {objectsQuery.isError ? (
                   <div className="flex h-full items-center justify-center p-6">
                     <InlineError
@@ -894,9 +1067,14 @@ export function BrowserPage() {
                     sharedKeys={sharedKeysInBucket}
                     inspectedKey={inspectedKey}
                     onToggleSelect={selection.toggle}
+                    onRowClick={handleRowClick}
+                    onCheckboxClick={handleCheckboxClick}
                     onOpenItem={handleOpenItem}
                     onDownloadFile={(key) => void handleDownloadFile(key)}
-                    onShareFolder={setShareDialogPrefix}
+                    onShareFolder={permissions.can("share") ? setShareDialogPrefix : undefined}
+                    getDragKeys={getDragKeys}
+                    onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
+                    focusedIndex={focusedIndex}
                     onNearEnd={loadNextPage}
                   />
                 ) : (
@@ -907,9 +1085,15 @@ export function BrowserPage() {
                     sharedKeys={sharedKeysInBucket}
                     inspectedKey={inspectedKey}
                     onToggleSelect={selection.toggle}
+                    onRowClick={handleRowClick}
+                    onCheckboxClick={handleCheckboxClick}
                     onOpenItem={handleOpenItem}
                     onDownloadFile={(key) => void handleDownloadFile(key)}
-                    onShareFolder={setShareDialogPrefix}
+                    onShareFolder={permissions.can("share") ? setShareDialogPrefix : undefined}
+                    getDragKeys={getDragKeys}
+                    onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
+                    focusedIndex={focusedIndex}
+                    onColumnCountChange={setGridColumns}
                     onNearEnd={loadNextPage}
                   />
                 )}
@@ -963,6 +1147,34 @@ export function BrowserPage() {
           setInspectedKey(pendingInspect?.next ?? null);
           setPendingInspect(null);
         }}
+      />
+
+      <ConfirmDialog
+        open={pendingMove !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingMove(null);
+        }}
+        variant="default"
+        title={
+          pendingMove
+            ? `Move ${pendingMove.keys.length} file${pendingMove.keys.length === 1 ? "" : "s"}?`
+            : "Move files?"
+        }
+        description={
+          pendingMove && (
+            <>
+              Move {pendingMove.keys.length === 1 ? "this file" : "these files"} to{" "}
+              <span className="font-mono text-foreground">
+                {activeBucket}/{pendingMove.target}
+              </span>
+              ?
+              {pendingMove.skippedFolders > 0 &&
+                ` ${pendingMove.skippedFolders} selected folder${pendingMove.skippedFolders === 1 ? "" : "s"} will stay where ${pendingMove.skippedFolders === 1 ? "it is" : "they are"}: moving folders isn't supported yet.`}
+            </>
+          )
+        }
+        confirmLabel="Move"
+        onConfirm={performMove}
       />
 
       <NewFolderDialog
