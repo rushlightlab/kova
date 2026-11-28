@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { createDatabase, type DatabaseHandle } from "../src/db/client";
+import {
+  applyBaselineSchema,
+  applyNumberedMigrations,
+  readForeignKeysEnabled,
+  runAutoMigrations,
+  SCHEMA_MIGRATIONS,
+} from "../src/db/migrate";
+import { getEnv } from "../src/env";
+
+const TEST_KEY = randomBytes(32).toString("hex");
+
+function makeTestEnv() {
+  return getEnv({
+    NODE_ENV: "test",
+    KOVA_ENCRYPTION_KEY: TEST_KEY,
+    KOVA_BASE_URL: "https://kova.example.com",
+    KOVA_DB_PATH: ":memory:",
+  });
+}
+
+const openHandles: DatabaseHandle[] = [];
+
+afterEach(async () => {
+  while (openHandles.length > 0) {
+    await openHandles.pop()!.close();
+  }
+});
+
+function openDatabase(): DatabaseHandle {
+  const handle = createDatabase(makeTestEnv());
+  openHandles.push(handle);
+
+  return handle;
+}
+
+async function appliedVersions(handle: DatabaseHandle): Promise<number[]> {
+  const rows = await handle.db.all<{ version: number }>(
+    sql`SELECT "version" FROM "schema_migrations" ORDER BY "version"`,
+  );
+
+  return rows.map((row) => Number(row.version));
+}
+
+describe("versioned schema migrations", () => {
+  it("records every numbered migration on a fresh database and is a no-op on rerun", async () => {
+    const handle = openDatabase();
+    await runAutoMigrations(handle);
+
+    const expected = SCHEMA_MIGRATIONS.map((m) => m.version).sort((a, b) => a - b);
+    expect(await appliedVersions(handle)).toEqual(expected);
+
+    await runAutoMigrations(handle);
+    expect(await appliedVersions(handle)).toEqual(expected);
+  });
+
+  it("upgrades a pre-versioning database by treating the existing schema as the baseline", async () => {
+    const handle = openDatabase();
+    await applyBaselineSchema(handle);
+
+    await handle.execRaw(
+      `INSERT INTO "app_settings" ("key", "value_json", "updated_at") VALUES ('legacy.flag', 'true', 1);`,
+    );
+
+    await runAutoMigrations(handle);
+
+    expect(await appliedVersions(handle)).toContain(1);
+
+    const rows = await handle.db.all<{ key: string }>(
+      sql`SELECT "key" FROM "app_settings" WHERE "key" = 'legacy.flag'`,
+    );
+
+    expect(rows).toHaveLength(1);
+  });
+
+  it("rolls back a failing migration and does not record it", async () => {
+    const handle = openDatabase();
+    await runAutoMigrations(handle);
+
+    const broken = [
+      {
+        version: 9001,
+        name: "broken_example",
+        sql: 'CREATE TABLE "half_done" ("id" text); INSERT INTO "missing_table" VALUES (1);',
+      },
+    ];
+
+    await expect(applyNumberedMigrations(handle, broken)).rejects.toThrow(/9001/);
+    expect(await appliedVersions(handle)).not.toContain(9001);
+
+    const tables = await handle.db.all<{ name: string }>(
+      sql`SELECT "name" FROM sqlite_master WHERE "name" = 'half_done'`,
+    );
+
+    expect(tables).toHaveLength(0);
+  });
+
+  it("reports foreign_keys as enabled on local SQLite connections", async () => {
+    const handle = openDatabase();
+    await runAutoMigrations(handle);
+
+    expect(await readForeignKeysEnabled(handle)).toBe(true);
+  });
+});

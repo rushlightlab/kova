@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import type { DatabaseHandle } from "./client";
 
 /**
@@ -208,7 +209,106 @@ CREATE TRIGGER IF NOT EXISTS "object_index_au" AFTER UPDATE ON "object_index" BE
 END;
 `;
 
+/**
+ * Numbered, append-only schema migrations applied after the idempotent baseline.
+ *
+ * Version 1 is the baseline: the pre-versioning schema plus the legacy ad-hoc
+ * ALTERs in `applyBaselineSchema`, which stay idempotent so databases created
+ * before `schema_migrations` existed upgrade in place. Every later schema change
+ * gets the next version number here; each one runs exactly once inside a
+ * transaction and is recorded in `schema_migrations`.
+ */
+export interface SchemaMigration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
+  { version: 1, name: "baseline", sql: "" },
+];
+
+const SCHEMA_MIGRATIONS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS "schema_migrations" (
+  "version" integer PRIMARY KEY NOT NULL,
+  "name" text NOT NULL,
+  "applied_at" integer NOT NULL
+);
+`;
+
+const MIGRATION_NAME_PATTERN = /^[a-z0-9_]+$/;
+
 export async function runAutoMigrations(handle: DatabaseHandle): Promise<void> {
+  await applyBaselineSchema(handle);
+  await applyNumberedMigrations(handle, SCHEMA_MIGRATIONS);
+
+  if (!(await readForeignKeysEnabled(handle))) {
+    console.warn(
+      "[kova] SQLite foreign_keys is OFF for this connection; ON DELETE CASCADE rules will not run. " +
+        "Remote libSQL/Turso endpoints may ignore PRAGMA foreign_keys over HTTP.",
+    );
+  }
+}
+
+/**
+ * Applies every migration whose version is not yet recorded, in ascending order.
+ * Returns the versions applied by this call.
+ */
+export async function applyNumberedMigrations(
+  handle: DatabaseHandle,
+  migrations: readonly SchemaMigration[],
+): Promise<number[]> {
+  await handle.execRaw(SCHEMA_MIGRATIONS_TABLE_SQL);
+
+  const rows = await handle.db.all<{ version: number }>(
+    sql`SELECT "version" FROM "schema_migrations"`,
+  );
+
+  const applied = new Set(rows.map((row) => Number(row.version)));
+  const ordered = [...migrations].sort((a, b) => a.version - b.version);
+  const newlyApplied: number[] = [];
+
+  for (const migration of ordered) {
+    if (applied.has(migration.version)) continue;
+
+    if (!Number.isInteger(migration.version) || !MIGRATION_NAME_PATTERN.test(migration.name)) {
+      throw new Error(`Invalid schema migration definition: ${migration.version}`);
+    }
+
+    const record = `INSERT INTO "schema_migrations" ("version", "name", "applied_at") VALUES (${migration.version}, '${migration.name}', ${Date.now()});`;
+
+    try {
+      await handle.execRaw(["BEGIN;", migration.sql, record, "COMMIT;"].join("\n"));
+    } catch (err) {
+      await handle.execRaw("ROLLBACK;").catch(() => undefined);
+      const message = err instanceof Error ? err.message : String(err);
+
+      throw new Error(
+        `Schema migration ${migration.version} (${migration.name}) failed: ${message}`,
+      );
+    }
+
+    newlyApplied.push(migration.version);
+  }
+
+  return newlyApplied;
+}
+
+export async function readForeignKeysEnabled(handle: DatabaseHandle): Promise<boolean> {
+  try {
+    const rows = await handle.db.all<{ foreign_keys: number }>(sql`PRAGMA foreign_keys`);
+
+    return Number(rows[0]?.foreign_keys ?? 0) === 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotent pre-versioning schema (migration version 1). Safe to run on every
+ * startup; legacy ad-hoc ALTERs below should move into `SCHEMA_MIGRATIONS`.
+ */
+export async function applyBaselineSchema(handle: DatabaseHandle): Promise<void> {
   if (handle.driver === "libsql") {
     try {
       await handle.execRaw("PRAGMA foreign_keys = ON;");
