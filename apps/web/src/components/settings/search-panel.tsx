@@ -10,9 +10,11 @@ import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-
 import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
 import { Button } from "@/components/ui/button";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { ShortcutKbd } from "@/components/ui/kbd";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { HintTooltip } from "@/components/ui/tooltip";
+import { useBucketOptions } from "@/hooks/use-bucket-options";
 import {
   Dialog,
   DialogContent,
@@ -385,14 +387,16 @@ function IndexBucketDialog({
   const [bucket, setBucket] = useState("");
   const [running, setRunning] = useState(false);
 
-  const bucketsQuery = useQuery({
-    queryKey: ["buckets", effectiveConnId],
-    queryFn: () => bucketsApi.list(effectiveConnId),
-    enabled: open && Boolean(effectiveConnId),
-  });
+  const selectedConn = connections.find((c) => c.id === effectiveConnId);
+  const buckets = useBucketOptions(effectiveConnId, selectedConn?.allowedBuckets, open);
+  const bucketOptions = buckets.options;
 
-  const bucketList = bucketsQuery.data?.buckets ?? [];
-  const effectiveBucket = bucket || bucketList[0]?.name || "";
+  const connectionOptions: ComboboxOption[] = connections.map((c) => ({
+    value: c.id,
+    label: c.name,
+  }));
+
+  const effectiveBucket = bucket || bucketOptions[0]?.value || "";
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -426,44 +430,42 @@ function IndexBucketDialog({
               <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
                 Connection
               </label>
-              <select
+              <Combobox
+                aria-label="Connection"
+                options={connectionOptions}
                 value={effectiveConnId}
-                onChange={(e) => {
-                  setConnectionId(e.target.value);
+                onValueChange={(nextId) => {
+                  setConnectionId(nextId);
                   setBucket("");
                 }}
-                className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-              >
-                {connections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                placeholder="Select connection..."
+                searchPlaceholder="Search connections..."
+                emptyText="No connections found."
+              />
             </div>
 
             <div className="space-y-1">
               <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
                 Bucket
               </label>
-              <select
+              <Combobox
+                aria-label="Bucket"
+                options={bucketOptions}
                 value={effectiveBucket}
-                onChange={(e) => setBucket(e.target.value)}
-                disabled={bucketsQuery.isLoading || bucketList.length === 0}
-                className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-              >
-                {bucketsQuery.isLoading ? (
-                  <option value="">Loading buckets...</option>
-                ) : bucketList.length === 0 ? (
-                  <option value="">No buckets found</option>
-                ) : (
-                  bucketList.map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name}
-                    </option>
-                  ))
-                )}
-              </select>
+                onValueChange={setBucket}
+                loading={buckets.isLoading}
+                disabled={buckets.isLoading && bucketOptions.length === 0}
+                allowCustom
+                placeholder={
+                  buckets.isLoading
+                    ? "Loading buckets..."
+                    : bucketOptions.length === 0
+                      ? "No buckets found"
+                      : "Select a bucket..."
+                }
+                searchPlaceholder="Search buckets..."
+                emptyText="No buckets found."
+              />
             </div>
           </div>
           <DialogFooter>

@@ -17,6 +17,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   activityApi,
@@ -388,19 +395,32 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
           searchPlaceholder="Search action, user, bucket, or file..."
           facetedFilters={facetedFilters}
           toolbarExtra={
-            <select
-              aria-label="Time window"
+            <Select
               value={windowVal}
-              onChange={(e) => {
-                setWindowVal(e.target.value);
+              onValueChange={(nextVal) => {
+                setWindowVal(nextVal);
                 serverState.onPaginationChange((prev) => ({ ...prev, pageIndex: 0 }));
               }}
-              className="h-8 rounded-md border border-input bg-background px-2 font-mono text-[11px]"
             >
-              <option value="all">All time</option>
-              <option value="24h">Last 24h</option>
-              <option value="7d">Last 7d</option>
-            </select>
+              <SelectTrigger
+                size="sm"
+                aria-label="Time window"
+                className="h-8 w-[112px] font-mono text-[11px]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all" className="font-mono text-xs">
+                  All time
+                </SelectItem>
+                <SelectItem value="24h" className="font-mono text-xs">
+                  Last 24h
+                </SelectItem>
+                <SelectItem value="7d" className="font-mono text-xs">
+                  Last 7d
+                </SelectItem>
+              </SelectContent>
+            </Select>
           }
           getRowId={(row) => row.id}
           expandedRowId={expandedId}

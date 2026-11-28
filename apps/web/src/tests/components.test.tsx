@@ -13,8 +13,10 @@ import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
 import { formatActivityAction } from "@/components/settings/activity-panel";
+import { expandScopeRules } from "@/components/settings/users-panel";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { Combobox, MultiCombobox } from "@/components/ui/combobox";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   ApiError,
@@ -711,5 +713,138 @@ Share a read-only or upload+read link without exposing S3 credentials.
     expect(formatActivityAction("object.upload")).toBe("File uploaded");
     expect(formatActivityAction("share.unlock_failed")).toBe("Failed passcode");
     expect(formatActivityAction("custom.event_name")).toBe("Custom event name");
+  });
+
+  it("filters, selects, and accepts custom values in Combobox", async () => {
+    const options = [
+      { value: "c1", label: "Cloudflare R2" },
+      { value: "c2", label: "Backblaze B2" },
+    ];
+
+    function ComboboxHarness() {
+      const [val, setVal] = useState("c1");
+
+      return (
+        <Combobox
+          aria-label="Storage connection"
+          options={options}
+          value={val}
+          onValueChange={setVal}
+          allowCustom
+          searchPlaceholder="Search connections..."
+        />
+      );
+    }
+
+    render(<ComboboxHarness />);
+
+    const trigger = screen.getByRole("combobox", { name: "Storage connection" });
+
+    expect(trigger).toHaveTextContent("Cloudflare R2");
+
+    fireEvent.click(trigger);
+
+    const searchInput = await screen.findByPlaceholderText("Search connections...");
+    fireEvent.change(searchInput, { target: { value: "Backblaze" } });
+
+    fireEvent.click(await screen.findByText("Backblaze B2"));
+    expect(trigger).toHaveTextContent("Backblaze B2");
+
+    fireEvent.click(trigger);
+
+    const customSearchInput = await screen.findByPlaceholderText("Search connections...");
+    fireEvent.change(customSearchInput, { target: { value: "my-custom-bucket" } });
+
+    fireEvent.click(await screen.findByText(/Use .my-custom-bucket./));
+    expect(trigger).toHaveTextContent("my-custom-bucket");
+  });
+
+  it("multi-selects items, renders removable chips, and clears selection in MultiCombobox", async () => {
+    const bucketOptions = [
+      { value: "kova", label: "kova" },
+      { value: "abraham", label: "abraham" },
+      { value: "backups", label: "backups" },
+    ];
+
+    function MultiHarness() {
+      const [vals, setVals] = useState<string[]>([]);
+
+      return (
+        <MultiCombobox
+          aria-label="Select buckets"
+          options={bucketOptions}
+          values={vals}
+          onValuesChange={setVals}
+          placeholder="All buckets"
+          searchPlaceholder="Search buckets..."
+          clearLabel="All buckets"
+        />
+      );
+    }
+
+    render(<MultiHarness />);
+
+    const trigger = screen.getByRole("combobox", { name: "Select buckets" });
+
+    expect(trigger).toHaveTextContent("All buckets");
+
+    fireEvent.click(trigger);
+
+    fireEvent.click(await screen.findByRole("option", { name: "kova" }));
+    fireEvent.click(await screen.findByRole("option", { name: "abraham" }));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(await screen.findByRole("button", { name: "Remove kova" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove abraham" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove kova" }));
+
+    expect(screen.queryByRole("button", { name: "Remove kova" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove abraham" })).toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("option", { name: "All buckets" }));
+
+    expect(screen.queryByRole("button", { name: "Remove abraham" })).not.toBeInTheDocument();
+    expect(trigger).toHaveTextContent("All buckets");
+  });
+
+  it("expands DraftScopeRule buckets into per-bucket API scopes in expandScopeRules", () => {
+    expect(
+      expandScopeRules([
+        {
+          connectionId: "conn_1",
+          buckets: [],
+          prefix: "  reports/ ",
+          permissions: ["objects:read"],
+        },
+        {
+          connectionId: "conn_2",
+          buckets: ["kova", "abraham"],
+          prefix: "client-a/",
+          permissions: ["objects:read", "objects:upload"],
+        },
+      ]),
+    ).toEqual([
+      {
+        connectionId: "conn_1",
+        bucket: null,
+        prefix: "reports/",
+        permissions: ["objects:read"],
+      },
+      {
+        connectionId: "conn_2",
+        bucket: "kova",
+        prefix: "client-a/",
+        permissions: ["objects:read", "objects:upload"],
+      },
+      {
+        connectionId: "conn_2",
+        bucket: "abraham",
+        prefix: "client-a/",
+        permissions: ["objects:read", "objects:upload"],
+      },
+    ]);
   });
 });

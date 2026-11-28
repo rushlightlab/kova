@@ -26,6 +26,7 @@ import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Combobox, MultiCombobox, type ComboboxOption } from "@/components/ui/combobox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -37,7 +38,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
-import { ApiError, connectionsApi, usersApi, type UserWithScopesDto } from "@/lib/api";
+import { useBucketOptions } from "@/hooks/use-bucket-options";
+import {
+  ApiError,
+  connectionsApi,
+  usersApi,
+  type ConnectionDto,
+  type UserWithScopesDto,
+} from "@/lib/api";
 
 const USER_FILTERS: FacetedFilterConfig[] = [
   {
@@ -371,6 +379,176 @@ const PERMISSION_LABELS = new Map<ScopePermission, string>([
   ["activity:read", "View activity"],
 ]);
 
+export interface DraftScopeRule {
+  connectionId: string;
+  buckets: string[];
+  prefix: string;
+  permissions: ScopePermission[];
+}
+
+export interface ExpandedScopeRule {
+  connectionId: string;
+  bucket: string | null;
+  prefix: string | null;
+  permissions: ScopePermission[];
+}
+
+export function expandScopeRules(rules: readonly DraftScopeRule[]): ExpandedScopeRule[] {
+  const expanded: ExpandedScopeRule[] = [];
+
+  for (const rule of rules) {
+    const trimmedPrefix = rule.prefix.trim() || null;
+
+    if (rule.buckets.length === 0) {
+      expanded.push({
+        connectionId: rule.connectionId,
+        bucket: null,
+        prefix: trimmedPrefix,
+        permissions: rule.permissions,
+      });
+    } else {
+      for (const bucketName of rule.buckets) {
+        expanded.push({
+          connectionId: rule.connectionId,
+          bucket: bucketName,
+          prefix: trimmedPrefix,
+          permissions: rule.permissions,
+        });
+      }
+    }
+  }
+
+  return expanded;
+}
+
+function ScopeRuleCard({
+  rule,
+  connections,
+  onChange,
+  onRemove,
+}: {
+  rule: DraftScopeRule;
+  connections: ConnectionDto[];
+  onChange: (next: DraftScopeRule) => void;
+  onRemove: () => void;
+}) {
+  const preset = detectPermissionPreset(rule.permissions);
+  const selectedConn = connections.find((c) => c.id === rule.connectionId);
+
+  const buckets = useBucketOptions(rule.connectionId, selectedConn?.allowedBuckets);
+
+  const connectionOptions: ComboboxOption[] = connections.map((c) => ({
+    value: c.id,
+    label: c.name,
+  }));
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Badge variant={preset === "custom" ? "amber" : "signal"}>{preset}</Badge>
+        <div className="flex items-center gap-1">
+          {(["viewer", "editor", "manager"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => onChange({ ...rule, permissions: [...PERMISSION_PRESETS[p]] })}
+              className="rounded border border-input bg-background px-1.5 py-0.5 font-mono text-[10px] capitalize hover:border-primary"
+            >
+              {p}
+            </button>
+          ))}
+          <HintTooltip content="Remove rule">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Remove rule"
+              onClick={onRemove}
+              className="ml-1 h-6 w-6 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
+        </div>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div className="space-y-1">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Connection
+          </div>
+          <Combobox
+            aria-label="Rule connection"
+            options={connectionOptions}
+            value={rule.connectionId}
+            onValueChange={(nextConnId) =>
+              onChange({ ...rule, connectionId: nextConnId, buckets: [] })
+            }
+            placeholder="Select connection..."
+            searchPlaceholder="Search connections..."
+            emptyText="No connections found."
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Folder path (optional)
+          </div>
+          <Input
+            mono
+            placeholder="Folder path (optional)"
+            value={rule.prefix}
+            onChange={(e) => onChange({ ...rule, prefix: e.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+          Buckets
+        </div>
+        <MultiCombobox
+          aria-label="Rule buckets"
+          options={buckets.options}
+          values={rule.buckets}
+          onValuesChange={(nextBuckets) => onChange({ ...rule, buckets: nextBuckets })}
+          loading={buckets.isLoading}
+          allowCustom
+          placeholder="All buckets"
+          searchPlaceholder="Search buckets..."
+          emptyText="No buckets found."
+          clearLabel="All buckets"
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
+        {SCOPE_PERMISSIONS.map((perm) => {
+          const has = rule.permissions.includes(perm);
+
+          return (
+            <label
+              key={perm}
+              title={perm}
+              className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+            >
+              <Checkbox
+                checked={has}
+                onCheckedChange={(checked) => {
+                  const next = checked
+                    ? [...new Set([...rule.permissions, perm])]
+                    : rule.permissions.filter((p) => p !== perm);
+
+                  onChange({ ...rule, permissions: next });
+                }}
+              />
+              <span>{PERMISSION_LABELS.get(perm) ?? perm}</span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function CreateUserDialog({
   open,
   onOpenChange,
@@ -379,7 +557,7 @@ function CreateUserDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  connections: Array<{ id: string; name: string }>;
+  connections: ConnectionDto[];
   onCreated: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
@@ -388,16 +566,7 @@ function CreateUserDialog({
   const [password, setPassword] = useState(() => generateStrongPassword());
   const [showPw, setShowPw] = useState(true);
   const [mustChange, setMustChange] = useState(true);
-
-  const [scopes, setScopes] = useState<
-    Array<{
-      connectionId: string;
-      bucket: string;
-      prefix: string;
-      permissions: ScopePermission[];
-    }>
-  >([]);
-
+  const [scopes, setScopes] = useState<DraftScopeRule[]>([]);
   const [saving, setSaving] = useState(false);
 
   const addScope = () => {
@@ -411,7 +580,7 @@ function CreateUserDialog({
       ...prev,
       {
         connectionId: connections[0]!.id,
-        bucket: "",
+        buckets: [],
         prefix: "",
         permissions: [...PERMISSION_PRESETS.viewer],
       },
@@ -429,15 +598,7 @@ function CreateUserDialog({
         role,
         password,
         mustChangePassword: mustChange,
-        scopes:
-          role === "member"
-            ? scopes.map((s) => ({
-                connectionId: s.connectionId,
-                bucket: s.bucket.trim() || null,
-                prefix: s.prefix.trim() || null,
-                permissions: s.permissions,
-              }))
-            : [],
+        scopes: role === "member" ? expandScopeRules(scopes) : [],
       });
       await onCreated();
       toast.success(`Created ${email}`);
@@ -579,116 +740,17 @@ function CreateUserDialog({
                   </Button>
                 </div>
 
-                {scopes.map((rule, idx) => {
-                  const preset = detectPermissionPreset(rule.permissions);
-
-                  return (
-                    <div
-                      key={idx}
-                      className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <Badge variant={preset === "custom" ? "amber" : "signal"}>{preset}</Badge>
-                        <div className="flex gap-1">
-                          {(["viewer", "editor", "manager"] as const).map((p) => (
-                            <button
-                              key={p}
-                              type="button"
-                              onClick={() =>
-                                setScopes((prev) =>
-                                  prev.map((r, i) =>
-                                    i === idx
-                                      ? { ...r, permissions: [...PERMISSION_PRESETS[p]] }
-                                      : r,
-                                  ),
-                                )
-                              }
-                              className="rounded border border-input bg-background px-1.5 py-0.5 font-mono text-[10px] capitalize hover:border-primary"
-                            >
-                              {p}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="grid gap-2 sm:grid-cols-3">
-                        <select
-                          value={rule.connectionId}
-                          onChange={(e) =>
-                            setScopes((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, connectionId: e.target.value } : r,
-                              ),
-                            )
-                          }
-                          className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
-                        >
-                          {connections.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                        <Input
-                          mono
-                          placeholder="Bucket (blank = all)"
-                          value={rule.bucket}
-                          onChange={(e) =>
-                            setScopes((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, bucket: e.target.value } : r,
-                              ),
-                            )
-                          }
-                        />
-                        <Input
-                          mono
-                          placeholder="Folder path (optional)"
-                          value={rule.prefix}
-                          onChange={(e) =>
-                            setScopes((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, prefix: e.target.value } : r,
-                              ),
-                            )
-                          }
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
-                        {SCOPE_PERMISSIONS.map((perm) => {
-                          const has = rule.permissions.includes(perm);
-
-                          return (
-                            <label
-                              key={perm}
-                              title={perm}
-                              className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
-                            >
-                              <Checkbox
-                                checked={has}
-                                onCheckedChange={(checked) =>
-                                  setScopes((prev) =>
-                                    prev.map((r, i) => {
-                                      if (i !== idx) return r;
-
-                                      const next = checked
-                                        ? [...new Set([...r.permissions, perm])]
-                                        : r.permissions.filter((p) => p !== perm);
-
-                                      return { ...r, permissions: next };
-                                    }),
-                                  )
-                                }
-                              />
-                              <span>{PERMISSION_LABELS.get(perm) ?? perm}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+                {scopes.map((rule, idx) => (
+                  <ScopeRuleCard
+                    key={idx}
+                    rule={rule}
+                    connections={connections}
+                    onChange={(nextRule) =>
+                      setScopes((prev) => prev.map((r, i) => (i === idx ? nextRule : r)))
+                    }
+                    onRemove={() => setScopes((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                ))}
               </div>
             )}
           </div>

@@ -15,6 +15,7 @@ import {
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +25,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useBucketOptions } from "@/hooks/use-bucket-options";
 import { ApiError, sharesApi, type ShareLinkDto } from "@/lib/api";
 import { resolveShareUrl } from "@/lib/share-url";
 
@@ -54,12 +63,18 @@ export interface ShareLinkTarget {
   targetKind: "object" | "folder";
 }
 
+export interface ShareDialogConnection {
+  id: string;
+  name: string;
+  allowedBuckets?: string[] | null;
+}
+
 export interface ShareLinkDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   target?: ShareLinkTarget | null;
   existingShare?: ShareLinkDto | null;
-  connections?: Array<{ id: string; name: string }>;
+  connections?: ShareDialogConnection[];
   onChanged: () => Promise<void> | void;
 }
 
@@ -122,6 +137,83 @@ export function ShareLinkDialog({
   );
 }
 
+interface ShareTargetPickerProps {
+  connections: ShareDialogConnection[];
+  connectionId: string;
+  bucket: string;
+  prefix: string;
+  onConnectionChange: (connectionId: string) => void;
+  onBucketChange: (bucket: string) => void;
+  onPrefixChange: (prefix: string) => void;
+}
+
+function ShareTargetPicker({
+  connections,
+  connectionId,
+  bucket,
+  prefix,
+  onConnectionChange,
+  onBucketChange,
+  onPrefixChange,
+}: ShareTargetPickerProps) {
+  const selectedConn = connections.find((c) => c.id === connectionId);
+
+  const buckets = useBucketOptions(connectionId, selectedConn?.allowedBuckets);
+
+  const connectionOptions: ComboboxOption[] = connections.map((c) => ({
+    value: c.id,
+    label: c.name,
+  }));
+
+  return (
+    <>
+      <div className="space-y-1">
+        <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+          Connection
+        </label>
+        <Combobox
+          aria-label="Connection"
+          options={connectionOptions}
+          value={connectionId}
+          onValueChange={onConnectionChange}
+          placeholder="Select connection..."
+          searchPlaceholder="Search connections..."
+          emptyText="No connections found."
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1">
+          <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+            Bucket
+          </label>
+          <Combobox
+            aria-label="Bucket"
+            options={buckets.options}
+            value={bucket}
+            onValueChange={onBucketChange}
+            loading={buckets.isLoading}
+            allowCustom
+            placeholder={buckets.isLoading ? "Loading buckets..." : "Select a bucket..."}
+            searchPlaceholder="Search buckets..."
+            emptyText="No buckets found."
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+            Folder path (optional)
+          </label>
+          <Input
+            mono
+            value={prefix}
+            onChange={(e) => onPrefixChange(e.target.value)}
+            placeholder="reports/2026/"
+          />
+        </div>
+      </div>
+    </>
+  );
+}
+
 function ShareLinkDialogInner({
   target,
   existingShare,
@@ -131,7 +223,7 @@ function ShareLinkDialogInner({
 }: {
   target: ShareLinkTarget | null;
   existingShare: ShareLinkDto | null;
-  connections: Array<{ id: string; name: string }>;
+  connections: ShareDialogConnection[];
   onChanged: () => Promise<void> | void;
   onClose: () => void;
 }) {
@@ -207,6 +299,12 @@ function ShareLinkDialogInner({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    if (!fixedTarget && !bucket.trim()) {
+      setErrorMsg("Please select a bucket.");
+
+      return;
+    }
 
     const trimmedPasscode = passcode.trim();
 
@@ -535,49 +633,18 @@ function ShareLinkDialogInner({
               )}
             </div>
           ) : (
-            <>
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Connection
-                </label>
-                <select
-                  value={connectionId || connections[0]?.id || ""}
-                  onChange={(e) => setConnectionId(e.target.value)}
-                  className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-                >
-                  {connections.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Bucket
-                  </label>
-                  <Input
-                    required
-                    mono
-                    value={bucket}
-                    onChange={(e) => setBucket(e.target.value)}
-                    placeholder="bucket-name"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Folder path (optional)
-                  </label>
-                  <Input
-                    mono
-                    value={prefix}
-                    onChange={(e) => setPrefix(e.target.value)}
-                    placeholder="reports/2026/"
-                  />
-                </div>
-              </div>
-            </>
+            <ShareTargetPicker
+              connections={connections}
+              connectionId={connectionId || connections[0]?.id || ""}
+              bucket={bucket}
+              prefix={prefix}
+              onConnectionChange={(nextConnId) => {
+                setConnectionId(nextConnId);
+                setBucket("");
+              }}
+              onBucketChange={setBucket}
+              onPrefixChange={setPrefix}
+            />
           )}
 
           {/* Passcode Section */}
@@ -696,21 +763,33 @@ function ShareLinkDialogInner({
                   Download only
                 </div>
               ) : (
-                <select
+                <Select
                   value={mode}
-                  onChange={(e) => {
-                    const next = e.target.value;
-
+                  onValueChange={(next) => {
                     if (next === "download" || next === "upload" || next === "both") {
                       setMode(next);
                     }
                   }}
-                  className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                 >
-                  <option value="download">Download only</option>
-                  <option value="upload">Upload only</option>
-                  <option value="both">Download &amp; upload</option>
-                </select>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Access mode"
+                    className="h-8 w-full font-mono text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="download" className="font-mono text-xs">
+                      Download only
+                    </SelectItem>
+                    <SelectItem value="upload" className="font-mono text-xs">
+                      Upload only
+                    </SelectItem>
+                    <SelectItem value="both" className="font-mono text-xs">
+                      Download &amp; upload
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               )}
             </div>
 
