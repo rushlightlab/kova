@@ -30,33 +30,33 @@ function parentPrefixOf(key: string): string {
 
 function validateObjectKeyInput(raw: string): string | null {
   if (!raw) {
-    return "Object key cannot be empty.";
+    return "File path cannot be empty.";
   }
 
   if (raw.startsWith("/")) {
-    return 'Object key cannot start with "/".';
+    return 'File path cannot start with "/".';
   }
 
   if (raw.endsWith("/")) {
-    return 'Object key cannot end with "/".';
+    return 'File path cannot end with "/".';
   }
 
   if (raw.includes("\\")) {
-    return 'Object key cannot contain "\\".';
+    return 'File path cannot contain "\\".';
   }
 
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
 
     if (code <= 0x1f || code === 0x7f) {
-      return "Object key cannot contain control characters.";
+      return "File path cannot contain control characters.";
     }
   }
 
   const segments = raw.split("/");
 
   if (segments.some((seg) => seg === "." || seg === "..")) {
-    return 'Object key cannot contain "." or ".." path segments.';
+    return 'File path cannot contain "." or ".." path segments.';
   }
 
   return null;
@@ -180,9 +180,10 @@ function RenameObjectDialogInner({
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="font-display text-base font-bold">Rename / move object</DialogTitle>
+        <DialogTitle className="font-display text-base font-bold">Rename or move file</DialogTitle>
         <DialogDescription className="text-xs">
-          Update the object key inside <span className="font-mono text-foreground">{bucket}</span>.
+          Change the name or folder path inside{" "}
+          <span className="font-mono text-foreground">{bucket}</span>.
         </DialogDescription>
       </DialogHeader>
 
@@ -202,7 +203,7 @@ function RenameObjectDialogInner({
               htmlFor="rename-object-key"
               className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground"
             >
-              Object key
+              File path
             </label>
             <Input
               ref={inputRef}
@@ -218,7 +219,7 @@ function RenameObjectDialogInner({
               placeholder="folder/filename.ext"
             />
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              Changing the path prefix moves the object into that folder.
+              Change the folder path to move this file into another folder.
             </p>
           </div>
         </div>
@@ -229,7 +230,7 @@ function RenameObjectDialogInner({
           </Button>
           <Button type="submit" variant="signal" size="sm" disabled={submitDisabled}>
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            <span>{isMove ? "Move object" : "Rename"}</span>
+            <span>{isMove ? "Move file" : "Rename"}</span>
           </Button>
         </DialogFooter>
       </form>

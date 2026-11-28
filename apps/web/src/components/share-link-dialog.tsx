@@ -406,8 +406,7 @@ function ShareLinkDialogInner({
                 {createdResult.passcode}
               </div>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Passcodes are hashed with Argon2id and cannot be retrieved after closing this
-                window.
+                For security, this passcode cannot be viewed again after closing this window.
               </p>
             </div>
           )}
@@ -451,10 +450,10 @@ function ShareLinkDialogInner({
     <>
       <DialogHeader>
         <DialogTitle className="font-display text-base font-bold">
-          {isEdit ? "Manage share link" : "Create scoped share link"}
+          {isEdit ? "Manage share link" : "Create share link"}
         </DialogTitle>
         <DialogDescription className="text-xs">
-          Scoped to one path—no S3 credentials leave the server.
+          Share one file or folder without exposing your storage credentials.
         </DialogDescription>
       </DialogHeader>
 
@@ -568,7 +567,7 @@ function ShareLinkDialogInner({
                 </div>
                 <div className="space-y-1">
                   <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Prefix (optional)
+                    Folder path (optional)
                   </label>
                   <Input
                     mono
@@ -680,8 +679,8 @@ function ShareLinkDialogInner({
 
                 <p className="text-[11px] text-muted-foreground">
                   {isEdit && existingShare?.passwordProtected && passcode.trim()
-                    ? "Rotating the passcode signs out currently unlocked browsers. Min 4 chars."
-                    : "Minimum 4 characters, Argon2id-hashed before storage."}
+                    ? "Changing the passcode signs out anyone currently unlocked. Minimum 4 characters."
+                    : "Minimum 4 characters. Stored securely and cannot be viewed again later."}
                 </p>
               </>
             )}
@@ -694,7 +693,7 @@ function ShareLinkDialogInner({
               </label>
               {resolvedTargetKind === "object" ? (
                 <div className="flex h-8 items-center rounded-md border border-input bg-muted/40 px-2.5 font-mono text-xs text-muted-foreground">
-                  Read-only (Download)
+                  Download only
                 </div>
               ) : (
                 <select
@@ -708,9 +707,9 @@ function ShareLinkDialogInner({
                   }}
                   className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                 >
-                  <option value="download">Read-only (Download)</option>
+                  <option value="download">Download only</option>
                   <option value="upload">Upload only</option>
-                  <option value="both">Read + Upload</option>
+                  <option value="both">Download &amp; upload</option>
                 </select>
               )}
             </div>

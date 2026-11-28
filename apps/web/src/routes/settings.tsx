@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams, useSearch } from "@tanstack/react-router";
-import { Activity, HardDrive, Link2, Search, Shield, Users } from "lucide-react";
+import { Activity, ChevronRight, HardDrive, Link2, Search, Shield, Users } from "lucide-react";
 import { KovaShell } from "@/components/kova-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { authApi } from "@/lib/api";
@@ -115,11 +115,17 @@ export function SettingsPage() {
         </nav>
       }
       headerContent={
-        <div className="font-display text-sm font-bold tracking-tight">{currentTab.label}</div>
+        <div className="flex items-center gap-1.5 text-sm">
+          <span className="text-muted-foreground">Settings</span>
+          <ChevronRight strokeWidth={1.5} className="h-3.5 w-3.5 text-muted-foreground/70" />
+          <span className="font-display font-bold tracking-tight text-foreground">
+            {currentTab.label}
+          </span>
+        </div>
       }
     >
-      <div className="flex-1 overflow-auto p-4 sm:p-6">
-        <div className="w-full min-w-0">
+      <div className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+        <div className="mx-auto w-full max-w-6xl min-w-0">
           <Suspense fallback={<SettingsPanelSkeleton />}>
             {tab === "connections" ? (
               <LazyConnectionsPanel

@@ -173,7 +173,7 @@ export function UsersPanel() {
       {
         id: "scopes",
         enableSorting: false,
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Scopes" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Access" />,
         cell: ({ row }) => {
           const u = row.original;
 
@@ -184,7 +184,7 @@ export function UsersPanel() {
           if (u.scopes.length === 0) {
             return (
               <span className="font-mono text-[11px] text-muted-foreground">
-                No scopes assigned
+                No access assigned
               </span>
             );
           }
@@ -192,8 +192,8 @@ export function UsersPanel() {
           return (
             <div className="flex flex-wrap gap-1">
               {u.scopes.slice(0, 2).map((s) => (
-                <Badge key={s.id} variant="concrete">
-                  {s.bucket ?? "*"}
+                <Badge key={s.id} variant="concrete" className="capitalize">
+                  {s.bucket ?? "All buckets"}
                   {s.prefix ? `/${s.prefix}` : ""} · {s.preset}
                 </Badge>
               ))}
@@ -257,12 +257,11 @@ export function UsersPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Users &amp; access</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Users &amp; access</h2>
           <p className="text-xs text-muted-foreground">
-            Admins manage the entire instance. Members start with zero access and receive explicit
-            per-bucket/prefix scope rules.
+            Manage who can sign in and which buckets or folders they can access.
           </p>
         </div>
         <Button
@@ -285,8 +284,8 @@ export function UsersPanel() {
             <Badge variant="signal">{adminCount}</Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Full control over connections, users, audit policy, and all buckets. Last-Admin lock
-            prevents accidental lockout.
+            Full access to all storage, settings, and users. At least one Admin is always kept to
+            prevent lockout.
           </p>
         </div>
         <div className="rounded-xl border border-border bg-card p-4">
@@ -295,8 +294,8 @@ export function UsersPanel() {
             <Badge variant="concrete">{Math.max(0, totalUsers - adminCount)}</Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Scoped per connection, bucket, and prefix using Viewer, Editor, Manager, or Custom
-            permission rules.
+            Access only the buckets and folders you assign, with Viewer, Editor, Manager, or Custom
+            permissions.
           </p>
         </div>
       </div>
@@ -336,7 +335,7 @@ export function UsersPanel() {
             Permanently delete{" "}
             <span className="font-mono text-foreground">{deleteTarget?.name}</span> (
             <span className="font-mono text-foreground">{deleteTarget?.email}</span>), revoke all
-            active sessions, and remove their scope permissions? This cannot be undone.
+            active sessions, and remove their folder access rules? This cannot be undone.
           </>
         }
         confirmLabel="Delete user"
@@ -360,6 +359,17 @@ export function UsersPanel() {
     </div>
   );
 }
+
+const PERMISSION_LABELS = new Map<ScopePermission, string>([
+  ["objects:read", "View & download"],
+  ["objects:upload", "Upload files"],
+  ["objects:edit", "Edit & rename"],
+  ["objects:delete", "Delete files"],
+  ["shares:manage", "Share links"],
+  ["buckets:create", "Create buckets"],
+  ["buckets:manage", "Manage buckets"],
+  ["activity:read", "View activity"],
+]);
 
 function CreateUserDialog({
   open,
@@ -561,7 +571,7 @@ function CreateUserDialog({
               <div className="space-y-2 border-t border-border pt-3">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Per-scope access rules
+                    Bucket &amp; folder access
                   </span>
                   <Button type="button" variant="outline" size="xs" onClick={addScope}>
                     <Plus className="h-3 w-3" />
@@ -621,7 +631,7 @@ function CreateUserDialog({
                         </select>
                         <Input
                           mono
-                          placeholder="bucket (blank = all)"
+                          placeholder="Bucket (blank = all)"
                           value={rule.bucket}
                           onChange={(e) =>
                             setScopes((prev) =>
@@ -633,7 +643,7 @@ function CreateUserDialog({
                         />
                         <Input
                           mono
-                          placeholder="prefix/ (optional)"
+                          placeholder="Folder path (optional)"
                           value={rule.prefix}
                           onChange={(e) =>
                             setScopes((prev) =>
@@ -652,7 +662,8 @@ function CreateUserDialog({
                           return (
                             <label
                               key={perm}
-                              className="flex items-center gap-1.5 font-mono text-[10px]"
+                              title={perm}
+                              className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
                             >
                               <Checkbox
                                 checked={has}
@@ -670,7 +681,7 @@ function CreateUserDialog({
                                   )
                                 }
                               />
-                              <span>{perm}</span>
+                              <span>{PERMISSION_LABELS.get(perm) ?? perm}</span>
                             </label>
                           );
                         })}

@@ -50,16 +50,73 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "settings.audit_policy",
 ] as const;
 
+const ACTIVITY_ACTION_LABELS = new Map<string, string>([
+  ["share.create", "Share created"],
+  ["share.update", "Share updated"],
+  ["share.revoke", "Share revoked"],
+  ["share.download", "Share downloaded"],
+  ["share.upload", "Share uploaded"],
+  ["share.unlock_failed", "Failed passcode"],
+  ["object.upload", "File uploaded"],
+  ["object.download", "File downloaded"],
+  ["object.edit", "File edited"],
+  ["object.rename", "File renamed"],
+  ["object.move", "File moved"],
+  ["object.delete", "File deleted"],
+  ["object.metadata", "Details updated"],
+  ["object.folder_create", "Folder created"],
+  ["bucket.reindex", "Bucket indexed"],
+  ["user.create", "User created"],
+  ["user.update_role", "Role changed"],
+  ["user.reset_password", "Password reset"],
+  ["user.delete", "User deleted"],
+  ["settings.audit_policy", "Log settings updated"],
+]);
+
+const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
+  ["object", "File"],
+  ["share", "Share"],
+  ["connection", "Connection"],
+  ["user", "User"],
+  ["auth", "Sign-in"],
+  ["settings", "Settings"],
+]);
+
+export function formatActivityAction(action: string): string {
+  const mapped = ACTIVITY_ACTION_LABELS.get(action);
+
+  if (mapped) return mapped;
+
+  const words = action
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (words.length === 0) return action;
+
+  const [first, ...rest] = words;
+
+  return [first!.charAt(0).toUpperCase() + first!.slice(1), ...rest].join(" ");
+}
+
+function formatActivityCategory(category: string): string {
+  return (
+    ACTIVITY_CATEGORY_LABELS.get(category.toLowerCase()) ??
+    category.charAt(0).toUpperCase() + category.slice(1)
+  );
+}
+
 const STATIC_ACTIVITY_FILTERS: FacetedFilterConfig[] = [
   {
     id: "category",
     title: "Category",
     options: [
-      { label: "Objects", value: "object" },
+      { label: "Files", value: "object" },
       { label: "Shares", value: "share" },
       { label: "Connections", value: "connection" },
       { label: "Users", value: "user" },
-      { label: "Auth", value: "auth" },
+      { label: "Sign-in", value: "auth" },
     ],
   },
   {
@@ -91,7 +148,7 @@ function buildActivityFilters(
   const actionOptions = Array.from(merged)
     .sort()
     .map((act) => ({
-      label: act.toUpperCase(),
+      label: formatActivityAction(act),
       value: act,
     }));
 
@@ -189,7 +246,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
                     : "concrete"
               }
             >
-              {item.action}
+              {formatActivityAction(item.action)}
             </Badge>
           );
         },
@@ -199,15 +256,15 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
         accessorKey: "category",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Category" />,
         cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-muted-foreground capitalize">
-            {row.original.category}
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {formatActivityCategory(row.original.category)}
           </span>
         ),
       },
       {
         id: "actorName",
         accessorKey: "actorName",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Actor" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="User" />,
         cell: ({ row }) => (
           <div className="min-w-0">
             <div className="truncate font-mono text-xs text-foreground">
@@ -224,7 +281,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
       {
         id: "resource",
         enableSorting: false,
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Resource" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Item" />,
         cell: ({ row }) => {
           const item = row.original;
 
@@ -243,7 +300,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
       {
         id: "createdAt",
         accessorKey: "createdAt",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Timestamp" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Time" />,
         cell: ({ row }) => (
           <span className="font-mono text-[11px] text-muted-foreground">
             {new Date(row.original.createdAt).toLocaleString()}
@@ -282,12 +339,12 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-4">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Activity log</h2>
-          <p className="font-mono text-[11px] text-muted-foreground">
-            Append-only audit trail
-            {policy ? ` · Retention: ${policy.retentionDays}d` : ""}
+          <h2 className="font-display text-lg font-bold tracking-tight">Activity log</h2>
+          <p className="text-xs text-muted-foreground">
+            History of file, share, and account activity
+            {policy ? ` · Kept for ${policy.retentionDays} days` : ""}
           </p>
         </div>
 
@@ -307,7 +364,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
           {user.role === "admin" && (
             <Button variant="ink" size="toolbar" type="button" onClick={() => setPolicyOpen(true)}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Audit policy</span>
+              <span>Log settings</span>
             </Button>
           )}
         </div>
@@ -328,7 +385,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
           serverState={serverState}
           loading={logsQuery.isLoading}
           fetching={logsQuery.isFetching}
-          searchPlaceholder="Search action, actor, bucket, or key..."
+          searchPlaceholder="Search action, user, bucket, or file..."
           facetedFilters={facetedFilters}
           toolbarExtra={
             <select
@@ -362,7 +419,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
                       !rawMode ? "bg-foreground text-background" : "text-muted-foreground",
                     )}
                   >
-                    Parsed
+                    Details
                   </button>
                   <button
                     type="button"
@@ -394,7 +451,9 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
             </div>
           )}
           emptyState={
-            <div className="font-mono text-xs text-muted-foreground">No matching audit events.</div>
+            <div className="font-mono text-xs text-muted-foreground">
+              No matching activity events.
+            </div>
           }
         />
       )}
@@ -440,10 +499,10 @@ function AuditPolicyDialog({
         webhookUrl: webhookUrl.trim() || null,
       });
       await onSaved();
-      toast.success("Audit policy saved");
+      toast.success("Activity log settings saved");
       onClose();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to save policy");
+      toast.error(err instanceof ApiError ? err.message : "Failed to save log settings");
     } finally {
       setSaving(false);
     }
@@ -453,13 +512,15 @@ function AuditPolicyDialog({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-display text-base font-bold">Audit log policy</DialogTitle>
+          <DialogTitle className="font-display text-base font-bold">
+            Activity log settings
+          </DialogTitle>
         </DialogHeader>
         <form onSubmit={handleSubmit}>
           <div className="space-y-4 p-5">
             <div className="space-y-1">
               <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Retention (days)
+                Keep history for (days)
               </label>
               <Input
                 mono
@@ -476,19 +537,19 @@ function AuditPolicyDialog({
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
                   Shortening retention from {current.retentionDays}d to {retentionDays}d will
-                  immediately prune older audit entries.
+                  immediately remove older activity entries.
                 </span>
               </div>
             )}
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs">Track direct object downloads</span>
+              <span className="text-xs">Log file downloads</span>
               <Switch checked={trackDownloads} onCheckedChange={setTrackDownloads} />
             </div>
 
             <div className="space-y-1">
               <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                NDJSON webhook URL (optional, e.g. Kinglet)
+                Webhook URL (optional)
               </label>
               <Input
                 mono
@@ -497,6 +558,9 @@ function AuditPolicyDialog({
                 onChange={(e) => setWebhookUrl(e.target.value)}
                 placeholder="https://kinglet.example.com/ingest"
               />
+              <p className="text-[11px] text-muted-foreground">
+                Sends activity events as JSON lines (for example, to Kinglet).
+              </p>
             </div>
           </div>
           <DialogFooter>
@@ -504,7 +568,7 @@ function AuditPolicyDialog({
               Cancel
             </Button>
             <Button type="submit" variant="signal" size="sm" disabled={saving}>
-              {saving ? "Saving..." : "Save policy"}
+              {saving ? "Saving..." : "Save settings"}
             </Button>
           </DialogFooter>
         </form>

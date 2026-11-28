@@ -1419,7 +1419,7 @@ export function BrowserPage() {
                       mono
                       value={quickFilter}
                       onChange={(e) => setQuickFilter(e.target.value)}
-                      placeholder="Filter prefix (/)"
+                      placeholder="Filter files & folders (/)"
                       className="h-7 min-w-0 flex-1 text-[11px] sm:w-44 sm:flex-none"
                     />
                   )}
@@ -1428,7 +1428,7 @@ export function BrowserPage() {
                 <div className="flex shrink-0 items-center gap-1.5">
                   {activeBucket && (
                     <HintTooltip
-                      content="Index bucket into local SQLite FTS5 for instant ⌘ + K search"
+                      content="Index this bucket for instant ⌘ + K search"
                       wrapDisabled={reindexing}
                     >
                       <button

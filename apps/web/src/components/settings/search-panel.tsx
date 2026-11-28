@@ -140,7 +140,7 @@ export function SearchPanel() {
       {
         id: "indexedCount",
         accessorKey: "indexedCount",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Indexed objects" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Indexed files" />,
         cell: ({ row }) => (
           <span className="font-mono text-xs tabular-nums text-foreground">
             {row.original.indexedCount.toLocaleString()}
@@ -224,12 +224,11 @@ export function SearchPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Search &amp; previews</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Search &amp; previews</h2>
           <p className="text-xs text-muted-foreground">
-            Manage SQLite FTS5 trigram search indexes across buckets and review inline preview
-            limits.
+            Index buckets for instant search and review supported file preview limits.
           </p>
         </div>
         <Button
@@ -258,7 +257,7 @@ export function SearchPanel() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
             <Search strokeWidth={1.5} className="h-3.5 w-3.5" />
-            <span>Indexed objects</span>
+            <span>Indexed files</span>
           </div>
           <div className="mt-1.5 font-display text-xl font-bold tabular-nums">
             {summary.totalObjects.toLocaleString()}
@@ -267,7 +266,7 @@ export function SearchPanel() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
             <Database strokeWidth={1.5} className="h-3.5 w-3.5" />
-            <span>Tracked object volume</span>
+            <span>Total indexed size</span>
           </div>
           <div className="mt-1.5 font-display text-xl font-bold tabular-nums">
             {formatBytes(summary.totalSize)}
@@ -308,7 +307,7 @@ export function SearchPanel() {
                   <span className="inline-flex flex-wrap items-center justify-center gap-1">
                     Index a bucket to enable instant
                     <ShortcutKbd keys={["⌘", "K"]} />
-                    substring search and folder size stats.
+                    search and folder size totals.
                   </span>
                 )}
               </p>
@@ -321,20 +320,20 @@ export function SearchPanel() {
       <div className="rounded-xl border border-border bg-card p-4">
         <div className="flex items-center gap-2 font-display text-sm font-bold">
           <Eye strokeWidth={1.5} className="h-4 w-4 text-primary" />
-          <span>Inline preview engine</span>
+          <span>File previews</span>
         </div>
         <div className="mt-2 grid gap-2 font-mono text-[11px] text-muted-foreground sm:grid-cols-3">
           <div>
-            <span className="text-foreground">Text / code auto-load:</span> up to 2 MB (256 KB Range
-            peek above 2 MB)
+            <span className="text-foreground">Text &amp; code files:</span> auto-preview up to 2 MB
+            (quick preview for larger files)
           </div>
           <div>
-            <span className="text-foreground">HTML safety:</span> rendered inside a strict{" "}
-            <code>sandbox=&quot;&quot;</code> iframe
+            <span className="text-foreground">HTML files:</span> opened in an isolated sandbox for
+            safety
           </div>
           <div>
-            <span className="text-foreground">Rich viewers:</span> PDF, DOCX, XLSX/ODS, Parquet,
-            SQLite, ZIP/TAR, 3D, HEIC/TIFF
+            <span className="text-foreground">Supported formats:</span> PDF, Word, Excel, Parquet,
+            SQLite, ZIP/TAR, 3D models, HEIC/TIFF
           </div>
         </div>
       </div>
@@ -357,8 +356,8 @@ export function SearchPanel() {
         description={
           <>
             Remove all {clearTarget?.indexedCount.toLocaleString()} indexed entries for{" "}
-            <span className="font-mono text-foreground">{clearTarget?.bucket}</span> from local
-            SQLite FTS5? Your bucket objects are untouched, and you can reindex anytime.
+            <span className="font-mono text-foreground">{clearTarget?.bucket}</span> from the search
+            index? Your files in storage won&apos;t be affected, and you can reindex anytime.
           </>
         }
         confirmLabel="Clear index"

@@ -90,6 +90,13 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
 
   return (
     <div className="space-y-4">
+      <div className="border-b border-border/60 pb-4">
+        <h2 className="font-display text-lg font-bold tracking-tight">Profile &amp; security</h2>
+        <p className="text-xs text-muted-foreground">
+          Manage your account details, passkeys, password, and signed-in devices.
+        </p>
+      </div>
+
       {/* Equal-height top row: Account details + Passkeys */}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-border bg-card p-5">
@@ -118,11 +125,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                 <span>Passkeys ({passkeys.length})</span>
               </div>
               <HintTooltip
-                content={
-                  isSecure
-                    ? "Register a WebAuthn passkey"
-                    : "Passkeys require an HTTPS origin (or localhost)"
-                }
+                content={isSecure ? "Add a passkey" : "Passkeys require a secure HTTPS connection"}
                 wrapDisabled={!isSecure}
               >
                 <Button
@@ -132,13 +135,13 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                   disabled={!isSecure || registeringPasskey}
                   onClick={() => void handleRegisterPasskey()}
                 >
-                  {registeringPasskey ? "Registering..." : "Register passkey"}
+                  {registeringPasskey ? "Adding..." : "Add passkey"}
                 </Button>
               </HintTooltip>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Sign in with Touch ID, Windows Hello, YubiKey, or 1Password. Passkeys are cleared
-              automatically on forced or admin password resets.
+              Sign in quickly with Touch ID, Windows Hello, YubiKey, or a password manager. Passkeys
+              are removed if an admin resets your password.
             </p>
           </div>
           {passkeys.length > 0 && (
@@ -154,12 +157,12 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                       {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
                     </div>
                   </div>
-                  <HintTooltip content="Revoke passkey">
+                  <HintTooltip content="Remove passkey">
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="Revoke passkey"
+                      aria-label="Remove passkey"
                       onClick={() => setRevokePasskeyTarget({ id: pk.id, name: pk.name })}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -267,7 +270,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
         {/* Scrollable Active Sessions Card */}
         <div className="min-w-0 rounded-xl border border-border bg-card p-5">
           <div className="mb-3 font-display text-sm font-bold">
-            Active sessions ({sessionsQuery.data?.sessions.length ?? 0})
+            Signed-in devices ({sessionsQuery.data?.sessions.length ?? 0})
           </div>
           <div className="max-h-[300px] overflow-y-auto">
             <div className="divide-y divide-border">
@@ -277,7 +280,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                     <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 font-mono text-xs">
-                        <span className="truncate">{s.ipAddress || "Direct session"}</span>
+                        <span className="truncate">{s.ipAddress || "This device"}</span>
                         {s.isCurrent && <Badge variant="emerald">Current</Badge>}
                       </div>
                       <div className="truncate font-mono text-[10px] text-muted-foreground">
@@ -286,12 +289,12 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                     </div>
                   </div>
                   {!s.isCurrent && (
-                    <HintTooltip content="Revoke session">
+                    <HintTooltip content="Sign out device">
                       <Button
                         variant="ghost"
                         size="icon-sm"
                         className="shrink-0"
-                        aria-label="Revoke session"
+                        aria-label="Sign out device"
                         onClick={() =>
                           setRevokeSessionTarget({
                             id: s.id,
@@ -316,17 +319,17 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
         onOpenChange={(open) => {
           if (!open) setRevokeSessionTarget(null);
         }}
-        title="Revoke active session?"
+        title="Sign out this device?"
         description={
           <>
             Sign out the session from{" "}
             <span className="font-mono text-foreground">
-              {revokeSessionTarget?.ipAddress || "Direct session"}
+              {revokeSessionTarget?.ipAddress || "This device"}
             </span>
             ? That device will need to sign in again.
           </>
         }
-        confirmLabel="Revoke session"
+        confirmLabel="Sign out device"
         onConfirm={async () => {
           if (!revokeSessionTarget) return;
 
@@ -335,9 +338,9 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             await queryClient.invalidateQueries({
               queryKey: ["auth", "sessions"],
             });
-            toast.success("Session revoked");
+            toast.success("Device signed out");
           } catch (err) {
-            toast.error(err instanceof ApiError ? err.message : "Failed to revoke session");
+            toast.error(err instanceof ApiError ? err.message : "Failed to sign out device");
           }
         }}
       />
@@ -347,7 +350,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
         onOpenChange={(open) => {
           if (!open) setRevokePasskeyTarget(null);
         }}
-        title="Revoke passkey?"
+        title="Remove passkey?"
         description={
           <>
             Remove passkey{" "}
@@ -357,7 +360,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             ? It will no longer work to sign in to your account.
           </>
         }
-        confirmLabel="Revoke passkey"
+        confirmLabel="Remove passkey"
         onConfirm={async () => {
           if (!revokePasskeyTarget) return;
 
@@ -366,9 +369,9 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             await queryClient.invalidateQueries({
               queryKey: ["auth", "passkeys"],
             });
-            toast.success("Passkey revoked");
+            toast.success("Passkey removed");
           } catch (err) {
-            toast.error(err instanceof ApiError ? err.message : "Failed to revoke passkey");
+            toast.error(err instanceof ApiError ? err.message : "Failed to remove passkey");
           }
         }}
       />

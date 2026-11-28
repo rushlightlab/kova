@@ -12,6 +12,7 @@ import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
 import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
+import { formatActivityAction } from "@/components/settings/activity-panel";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -662,7 +663,7 @@ Share a read-only or upload+read link without exposing S3 credentials.
         />,
       );
 
-      const input = screen.getByLabelText<HTMLInputElement>("Object key");
+      const input = screen.getByLabelText<HTMLInputElement>("File path");
 
       expect(input.value).toBe("examples/code/sample.zig");
       expect(screen.getByRole("button", { name: "Rename" })).toBeDisabled();
@@ -670,12 +671,12 @@ Share a read-only or upload+read link without exposing S3 credentials.
       fireEvent.change(input, { target: { value: "examples/code/" } });
       fireEvent.click(screen.getByRole("button", { name: "Rename" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent('Object key cannot end with "/".');
+      expect(await screen.findByRole("alert")).toHaveTextContent('File path cannot end with "/".');
       expect(renameSpy).not.toHaveBeenCalled();
 
       fireEvent.change(input, { target: { value: "archive/sample.zig" } });
 
-      const moveBtn = screen.getByRole("button", { name: "Move object" });
+      const moveBtn = screen.getByRole("button", { name: "Move file" });
 
       expect(moveBtn).not.toBeDisabled();
 
@@ -703,5 +704,12 @@ Share a read-only or upload+read link without exposing S3 credentials.
     } finally {
       renameSpy.mockRestore();
     }
+  });
+
+  it("formats activity log action codes into readable labels", () => {
+    expect(formatActivityAction("share.create")).toBe("Share created");
+    expect(formatActivityAction("object.upload")).toBe("File uploaded");
+    expect(formatActivityAction("share.unlock_failed")).toBe("Failed passcode");
+    expect(formatActivityAction("custom.event_name")).toBe("Custom event name");
   });
 });

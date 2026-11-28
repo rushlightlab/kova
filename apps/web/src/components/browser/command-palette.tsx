@@ -70,7 +70,7 @@ export function CommandPalette({
         </CommandEmpty>
 
         {hits.length > 0 && (
-          <CommandGroup heading="Indexed Files (FTS5)">
+          <CommandGroup heading="Indexed files">
             {hits.map((hit) => (
               <CommandItem
                 key={`${hit.connectionId}:${hit.bucket}:${hit.key}`}

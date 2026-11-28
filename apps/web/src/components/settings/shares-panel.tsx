@@ -18,11 +18,11 @@ import { resolveShareUrl } from "@/lib/share-url";
 const SHARE_FILTERS: FacetedFilterConfig[] = [
   {
     id: "mode",
-    title: "Mode",
+    title: "Permissions",
     options: [
       { label: "Download", value: "download" },
-      { label: "Upload", value: "upload" },
-      { label: "Both", value: "both" },
+      { label: "Upload only", value: "upload" },
+      { label: "Download & upload", value: "both" },
     ],
   },
   {
@@ -110,8 +110,17 @@ export function SharesPanel() {
       {
         id: "mode",
         accessorKey: "mode",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Mode" />,
-        cell: ({ row }) => <Badge variant="concrete">{row.original.mode}</Badge>,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Permissions" />,
+        cell: ({ row }) => {
+          const modeLabel =
+            row.original.mode === "both"
+              ? "Download & upload"
+              : row.original.mode === "upload"
+                ? "Upload only"
+                : "Download";
+
+          return <Badge variant="concrete">{modeLabel}</Badge>;
+        },
       },
       {
         id: "protection",
@@ -214,12 +223,12 @@ export function SharesPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Shared links</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Shared links</h2>
           <p className="text-xs text-muted-foreground">
-            Scoped read-only or upload+read links locked strictly to a bucket/prefix—no S3 keys
-            exposed.
+            Create expiring download or upload links for a file or folder, with optional passcode
+            protection.
           </p>
         </div>
         <Button
@@ -249,7 +258,7 @@ export function SharesPanel() {
           serverState={serverState}
           loading={sharesQuery.isLoading}
           fetching={sharesQuery.isFetching}
-          searchPlaceholder="Search bucket, prefix, or token..."
+          searchPlaceholder="Search bucket, folder, or link..."
           facetedFilters={SHARE_FILTERS}
           getRowId={(row) => row.id}
           emptyState={

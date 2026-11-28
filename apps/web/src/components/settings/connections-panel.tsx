@@ -42,14 +42,22 @@ const PROVIDER_FILTER_OPTIONS = Object.entries(PROVIDER_PRESETS).map(([value, p]
   value,
 }));
 
+function formatConnectionLocation(conn: ConnectionDto): string {
+  if (conn.endpoint) {
+    return conn.endpoint.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  }
+
+  return conn.region;
+}
+
 const CONNECTION_FILTERS: FacetedFilterConfig[] = [
   { id: "provider", title: "Provider", options: PROVIDER_FILTER_OPTIONS },
   {
     id: "mode",
-    title: "Mode",
+    title: "Transfer",
     options: [
       { label: "Direct", value: "direct" },
-      { label: "Proxy", value: "proxy" },
+      { label: "Server proxy", value: "proxy" },
     ],
   },
 ];
@@ -157,7 +165,7 @@ export function ConnectionsPanel({
                   {conn.name}
                 </div>
                 <div className="font-mono text-[10px] text-muted-foreground">
-                  key {conn.accessKeyPreview}
+                  Key {conn.accessKeyPreview}
                 </div>
               </div>
             </div>
@@ -173,29 +181,43 @@ export function ConnectionsPanel({
       {
         id: "region",
         accessorKey: "region",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Endpoint / Region" />,
-        cell: ({ row }) => (
-          <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
-            {row.original.endpoint || row.original.region}
-          </div>
-        ),
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Location" />,
+        cell: ({ row }) => {
+          const conn = row.original;
+          const label = formatConnectionLocation(conn);
+
+          if (conn.endpoint) {
+            return (
+              <HintTooltip content={conn.endpoint}>
+                <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
+                  {label}
+                </div>
+              </HintTooltip>
+            );
+          }
+
+          return (
+            <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
+              {label}
+            </div>
+          );
+        },
       },
       {
         id: "mode",
         enableSorting: false,
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Mode" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Transfer" />,
         cell: ({ row }) => {
           const conn = row.original;
 
-          return (
-            <div className="flex items-center gap-1.5">
-              {conn.proxyMode ? (
-                <Badge variant="amber">Proxy</Badge>
-              ) : (
-                <Badge variant="concrete">Direct</Badge>
-              )}
-              {conn.capabilities?.scopedKey && <Badge variant="concrete">Scoped</Badge>}
-            </div>
+          return conn.proxyMode ? (
+            <HintTooltip content="Files transfer through Kova instead of directly from your browser.">
+              <Badge variant="amber">Server proxy</Badge>
+            </HintTooltip>
+          ) : (
+            <HintTooltip content="Browser transfers go straight to your storage provider.">
+              <Badge variant="concrete">Direct</Badge>
+            </HintTooltip>
           );
         },
       },
@@ -205,21 +227,25 @@ export function ConnectionsPanel({
         header: ({ column }) => <DataTableColumnHeader column={column} title="Buckets" />,
         cell: ({ row }) => {
           const buckets = row.original.allowedBuckets;
+          const isScoped = Boolean(row.original.capabilities?.scopedKey);
 
           if (buckets && buckets.length > 0) {
             return (
-              <span className="font-mono text-[11px] text-foreground">
-                {buckets.slice(0, 2).join(", ")}
-                {buckets.length > 2 ? ` +${buckets.length - 2}` : ""}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[11px] text-foreground">
+                  {buckets.slice(0, 2).join(", ")}
+                  {buckets.length > 2 ? ` +${buckets.length - 2}` : ""}
+                </span>
+                {isScoped && (
+                  <HintTooltip content="This access key is limited to specific buckets.">
+                    <span className="font-mono text-[10px] text-muted-foreground">(limited)</span>
+                  </HintTooltip>
+                )}
+              </div>
             );
           }
 
-          return (
-            <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-              {row.original.capabilities?.listBuckets ? "Auto-list" : "All"}
-            </span>
-          );
+          return <span className="font-mono text-[11px] text-muted-foreground">All buckets</span>;
         },
       },
       {
@@ -279,11 +305,12 @@ export function ConnectionsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Storage connections</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Storage connections</h2>
           <p className="text-xs text-muted-foreground">
-            Credentials are encrypted at rest with AES-256-GCM and never exposed to the browser.
+            Connect cloud storage accounts to browse and share files. Access keys stay encrypted on
+            the server.
           </p>
         </div>
         <Button
@@ -345,8 +372,8 @@ export function ConnectionsPanel({
         description={
           <>
             Remove <span className="font-mono text-foreground">{deleteTarget?.name}</span> along
-            with its stored credentials, RBAC scope rules, and bookmarks? Objects in your bucket
-            will not be affected.
+            with its saved credentials, user access rules, and pinned folders? Files in your storage
+            will not be deleted.
           </>
         }
         confirmLabel="Delete connection"
@@ -549,7 +576,7 @@ function ConnectionFormDialog({
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
             <div className="space-y-1.5">
               <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Provider preset
+                Storage provider
               </div>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {PROVIDER_KINDS.map((kind) => (
@@ -651,10 +678,10 @@ function ConnectionFormDialog({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Allowed buckets
+                  Specific buckets
                 </label>
                 <span className="font-mono text-[10px] text-muted-foreground">
-                  Optional · required for bucket-scoped keys
+                  Optional — required for bucket-limited keys
                 </span>
               </div>
 
@@ -722,17 +749,21 @@ function ConnectionFormDialog({
             </div>
 
             <div className="flex flex-wrap gap-4 pt-1">
-              <label className="flex items-center gap-2 text-xs">
-                <Checkbox
-                  checked={forcePathStyle}
-                  onCheckedChange={(v) => setForcePathStyle(Boolean(v))}
-                />
-                <span>Force path-style URLs</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs">
-                <Checkbox checked={proxyMode} onCheckedChange={(v) => setProxyMode(Boolean(v))} />
-                <span>Proxy fallback (bypass CORS)</span>
-              </label>
+              <HintTooltip content="Needed for some self-hosted servers like MinIO or Garage.">
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox
+                    checked={forcePathStyle}
+                    onCheckedChange={(v) => setForcePathStyle(Boolean(v))}
+                  />
+                  <span>Use path-style URLs</span>
+                </label>
+              </HintTooltip>
+              <HintTooltip content="Use when direct browser uploads are blocked by provider settings.">
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox checked={proxyMode} onCheckedChange={(v) => setProxyMode(Boolean(v))} />
+                  <span>Transfer files through Kova</span>
+                </label>
+              </HintTooltip>
             </div>
 
             {probeResult && (
@@ -746,7 +777,7 @@ function ConnectionFormDialog({
                   <span className="font-medium">
                     {probeResult.ok
                       ? `Connected · ${probeResult.discoveredBuckets.length} bucket${probeResult.discoveredBuckets.length === 1 ? "" : "s"} discovered · ${probeResult.latencyMs}ms`
-                      : (probeResult.error?.message ?? "Probe failed")}
+                      : (probeResult.error?.message ?? "Connection test failed")}
                   </span>
                 </div>
 
@@ -760,8 +791,8 @@ function ConnectionFormDialog({
                           key={b}
                           content={
                             pinned
-                              ? "Click to remove from Allowed buckets"
-                              : "Click to add to Allowed buckets"
+                              ? "Click to remove from Specific buckets"
+                              : "Click to add to Specific buckets"
                           }
                         >
                           <button
