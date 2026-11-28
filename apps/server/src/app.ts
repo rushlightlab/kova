@@ -6,7 +6,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
 import { compress } from "hono/compress";
-import type { KovaAuth } from "./auth/index";
+import { buildTrustedOrigins, type KovaAuth } from "./auth/index";
 import { createSessionMiddleware, type AppVariables } from "./auth/middleware";
 import { StorageCache } from "./cache/storage-cache";
 import { createSecretCrypto, type SecretCrypto } from "./crypto/aes";
@@ -50,16 +50,7 @@ const SIMPLE_CONTENT_TYPE_PREFIXES = [
 ];
 
 function buildAllowedOrigins(env: KovaEnv): Set<string> {
-  const origins = new Set<string>([new URL(env.KOVA_BASE_URL).origin]);
-
-  if (env.NODE_ENV !== "production") {
-    origins.add("http://localhost:5173");
-    origins.add("http://127.0.0.1:5173");
-    origins.add("http://localhost:3000");
-    origins.add("http://127.0.0.1:3000");
-  }
-
-  return origins;
+  return new Set(buildTrustedOrigins(env));
 }
 
 function sizeLimitMiddleware(maxSize: number) {

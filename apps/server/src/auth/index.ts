@@ -14,15 +14,31 @@ function deriveAuthSecret(encryptionKey: string): string {
     .digest("hex");
 }
 
+export function buildTrustedOrigins(env: KovaEnv): string[] {
+  const origins = new Set<string>([new URL(env.KOVA_BASE_URL).origin]);
+
+  if (env.NODE_ENV !== "production") {
+    origins.add("http://localhost:5173");
+    origins.add("http://127.0.0.1:5173");
+    origins.add("http://localhost:3000");
+    origins.add("http://127.0.0.1:3000");
+    origins.add(`http://localhost:${env.KOVA_PORT}`);
+    origins.add(`http://127.0.0.1:${env.KOVA_PORT}`);
+  }
+
+  return Array.from(origins);
+}
+
 export function createAuth(db: KovaDb, env: KovaEnv) {
   const baseUrl = new URL(env.KOVA_BASE_URL);
   const isHttps = baseUrl.protocol === "https:";
+  const trustedOrigins = buildTrustedOrigins(env);
 
   const plugins = [
     passkey({
       rpID: baseUrl.hostname,
       rpName: "Kova",
-      origin: env.KOVA_BASE_URL,
+      origin: trustedOrigins,
     }),
     ...(isOidcEnabled(env)
       ? [
@@ -38,18 +54,6 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
               },
             ],
           }),
-        ]
-      : []),
-  ];
-
-  const trustedOrigins = [
-    env.KOVA_BASE_URL,
-    ...(env.NODE_ENV !== "production"
-      ? [
-          "http://localhost:5173",
-          "http://127.0.0.1:5173",
-          "http://localhost:3000",
-          "http://127.0.0.1:3000",
         ]
       : []),
   ];

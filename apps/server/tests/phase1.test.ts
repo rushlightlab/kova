@@ -8,7 +8,7 @@ import {
   ruleMatchesScope,
 } from "@kova/shared";
 import { createApp } from "../src/app";
-import { createAuth } from "../src/auth/index";
+import { buildTrustedOrigins, createAuth } from "../src/auth/index";
 import { assertNotLastAdmin, LastAdminConflictError } from "../src/auth/last-admin";
 import { createSecretCrypto, maskSecret } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
@@ -364,5 +364,74 @@ describe("Phase 1 server, SQLite FTS5 & Better Auth end-to-end", () => {
     );
 
     expect(ftsMatches.length).toBe(1);
+  });
+
+  it("builds normalized trusted origins for passkeys and auth in dev vs production", async () => {
+    const devEnv = makeTestEnv({
+      NODE_ENV: "development",
+      KOVA_BASE_URL: "http://localhost:3000",
+      KOVA_PORT: "4000",
+    });
+
+    const devOrigins = buildTrustedOrigins(devEnv);
+
+    expect(new Set(devOrigins).size).toBe(devOrigins.length);
+    expect(devOrigins).toContain("http://localhost:3000");
+    expect(devOrigins).toContain("http://localhost:5173");
+    expect(devOrigins).toContain("http://127.0.0.1:5173");
+    expect(devOrigins).toContain("http://127.0.0.1:3000");
+    expect(devOrigins).toContain("http://localhost:4000");
+    expect(devOrigins).toContain("http://127.0.0.1:4000");
+
+    const prodEnv = makeTestEnv({
+      NODE_ENV: "production",
+      KOVA_BASE_URL: "https://kova.example.com/",
+    });
+
+    expect(buildTrustedOrigins(prodEnv)).toEqual(["https://kova.example.com"]);
+
+    const e2eDevEnv = makeTestEnv({
+      NODE_ENV: "development",
+      KOVA_BASE_URL: "http://localhost:3000",
+    });
+
+    dbHandle = createDatabase(e2eDevEnv);
+    await runAutoMigrations(dbHandle);
+
+    const auth = createAuth(dbHandle.db, e2eDevEnv);
+    const app = createApp({ env: e2eDevEnv, dbHandle, auth });
+
+    const setupRes = await app.request("/api/auth/setup", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:5173",
+      },
+      body: JSON.stringify({
+        name: "Abraham",
+        email: "abraham@rushlightlab.com",
+        password: "KovaAdmin#2026!",
+      }),
+    });
+
+    expect(setupRes.status).toBe(201);
+    const adminCookie = setupRes.headers.get("set-cookie")!;
+
+    const regOptsRes = await app.request("/api/auth/passkey/generate-register-options", {
+      headers: {
+        cookie: adminCookie,
+        origin: "http://localhost:5173",
+      },
+    });
+
+    expect(regOptsRes.status).toBe(200);
+
+    const regOpts = await readJson<{
+      challenge: string;
+      rp: { id: string };
+    }>(regOptsRes);
+
+    expect(regOpts.rp.id).toBe("localhost");
+    expect(regOpts.challenge.length).toBeGreaterThan(0);
   });
 });
