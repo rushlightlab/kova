@@ -7,6 +7,7 @@ import { MetadataForm } from "@/components/browser/inspector/metadata-form";
 import { ObjectDetails } from "@/components/browser/inspector/object-details";
 import { ObjectPreview } from "@/components/browser/object-preview";
 import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
+import { InlineError } from "@/components/inline-error";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -223,7 +224,13 @@ export function ObjectInspector({
 
           {/* Both panes stay mounted so switching tabs never drops an unsaved draft. */}
           <div hidden={tab !== "preview"} className="space-y-4">
-            {headQuery.data ? (
+            {headQuery.isError ? (
+              <InlineError
+                error={headQuery.error}
+                fallback="Could not load this file. It may have been moved or deleted."
+                onRetry={() => void headQuery.refetch()}
+              />
+            ) : headQuery.data ? (
               <ObjectPreview
                 connectionId={connection.id}
                 bucket={bucket}

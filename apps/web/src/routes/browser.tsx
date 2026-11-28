@@ -45,6 +45,7 @@ import { KovaShell } from "@/components/kova-shell";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useBrowserPermissions } from "@/hooks/use-browser-permissions";
+import { useBrowserLocation } from "@/hooks/use-browser-location";
 import { useBrowserSelection } from "@/hooks/use-browser-selection";
 import { useBrowserShortcuts } from "@/hooks/use-browser-shortcuts";
 import { useInspectorResize } from "@/hooks/use-inspector-resize";
@@ -100,21 +101,18 @@ function minSpin(): Promise<void> {
 export function BrowserPage() {
   const queryClient = useQueryClient();
 
-  const [selectedConnId, setSelectedConnId] = useState<string | null>(() =>
-    readStorageItem(LAST_CONN_STORAGE_KEY),
-  );
-
-  const [selectedBucket, setSelectedBucket] = useState<string | null>(() =>
-    readStorageItem(LAST_BUCKET_STORAGE_KEY),
-  );
-
-  const [prefix, setPrefix] = useState("");
+  const { location, go } = useBrowserLocation();
+  const [storedConnId] = useState(() => readStorageItem(LAST_CONN_STORAGE_KEY));
+  const [storedBucket] = useState(() => readStorageItem(LAST_BUCKET_STORAGE_KEY));
+  const selectedConnId = location.connectionId ?? storedConnId;
+  const selectedBucket = location.bucket ?? (location.connectionId ? null : storedBucket);
+  const { prefix } = location;
+  const inspectedKey = location.file;
   const [viewMode, setViewMode] = useState<BrowserViewMode>("list");
   const [sortBy, setSortBy] = useState<SortColumn>("name");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [typeFilter, setTypeFilter] = useState<FileCategoryFilter>("all");
   const [quickFilter, setQuickFilter] = useState("");
-  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
   const [reindexing, setReindexing] = useState(false);
   const [refreshingBuckets, setRefreshingBuckets] = useState(false);
   const [refreshingObjects, setRefreshingObjects] = useState(false);
@@ -129,7 +127,7 @@ export function BrowserPage() {
   const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
   const isDesktop = useIsDesktop();
   const inspectorResize = useInspectorResize();
-  const selection = useBrowserSelection();
+  const selection = useBrowserSelection(`${selectedConnId}\n${selectedBucket}\n${prefix}`);
   const { selectedKeys } = selection;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -241,13 +239,18 @@ export function BrowserPage() {
 
   const { startUploads } = uploadsState;
 
-  const navigateToPrefix = useCallback(
-    (next: string) => {
-      setPrefix(next);
-      selection.clear();
-    },
-    [selection],
-  );
+  const setInspectedKey = (file: string | null) => go({ file }, { replace: true });
+
+  const navigateToPrefix = (next: string) => go({ prefix: next });
+
+  // Write the resolved connection/bucket into the URL so it can be shared and reloaded.
+  useEffect(() => {
+    if (!activeConnection || !activeBucket) return;
+
+    if (location.connectionId !== activeConnection.id || location.bucket !== activeBucket) {
+      go({ connectionId: activeConnection.id, bucket: activeBucket }, { replace: true });
+    }
+  }, [activeConnection, activeBucket, location.connectionId, location.bucket, go]);
 
   // Unsaved editor/metadata changes: confirm before switching files or closing.
   const requestInspect = (next: string | null) => {
@@ -657,22 +660,21 @@ export function BrowserPage() {
   };
 
   const handleJumpBookmark = (bm: BookmarkDto) => {
-    setSelectedConnId(bm.connectionId);
-    setSelectedBucket(bm.bucket);
-    navigateToPrefix(bm.prefix);
+    go({ connectionId: bm.connectionId, bucket: bm.bucket, prefix: bm.prefix, file: null });
   };
 
+  // Opens the exact file: its folder in the list and the file in the inspector.
   const handleJumpSearchHit = (hit: SearchHitDto) => {
-    setSelectedConnId(hit.connectionId);
-    setSelectedBucket(hit.bucket);
-    setPrefix(parentPrefixOf(hit.key));
-    selection.selectOnly([hit.key]);
+    go({
+      connectionId: hit.connectionId,
+      bucket: hit.bucket,
+      prefix: parentPrefixOf(hit.key),
+      file: hit.key,
+    });
   };
 
   const handleSelectConnection = (id: string) => {
-    setSelectedConnId(id);
-    setSelectedBucket(null);
-    navigateToPrefix("");
+    go({ connectionId: id, bucket: null, prefix: "", file: null });
   };
 
   const handleOpenItem = (item: BrowserItemRow) => {
@@ -744,10 +746,7 @@ export function BrowserPage() {
           buckets={buckets}
           bucketsLoading={bucketsQuery.isFetching || refreshingBuckets}
           activeBucket={activeBucket}
-          onSelectBucket={(b) => {
-            setSelectedBucket(b);
-            navigateToPrefix("");
-          }}
+          onSelectBucket={(b) => go({ bucket: b, prefix: "", file: null })}
           onRefreshBuckets={handleRefreshBuckets}
           activePrefix={prefix}
           bookmarks={bookmarks}

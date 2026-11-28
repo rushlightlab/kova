@@ -23,3 +23,6 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollIntoView) {
   HTMLElement.prototype.scrollIntoView = () => {};
 }
+
+// jsdom has no scrolling; the router restores scroll positions on navigation.
+window.scrollTo = () => {};
