@@ -1063,3 +1063,64 @@ describe("Phase 8 SEC: presign caps, scope transactions and last-admin safety", 
     expect(guarded).toHaveLength(0);
   });
 });
+
+describe("Phase 8 SEC: proxied multipart and client upload config", () => {
+  it("streams a proxied part to UploadPart and returns its ETag", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    h.state.hook = (name) =>
+      name === "UploadPartCommand" ? Promise.resolve({ ETag: '"part-etag"' }) : null;
+
+    const qs = new URLSearchParams({
+      connectionId,
+      bucket: "assets",
+      key: "big/video.mp4",
+      uploadId: "up-1",
+      partNumber: "3",
+    });
+
+    const res = await h.app.request(`/api/multipart/proxy-part?${qs}`, {
+      method: "PUT",
+      headers: {
+        cookie: adminCookie,
+        "content-type": "application/octet-stream",
+        "content-length": "10",
+      },
+      body: new Uint8Array(10),
+    });
+
+    expect(res.status).toBe(200);
+    expect(await readJson<{ etag: string; partNumber: number }>(res)).toEqual({
+      partNumber: 3,
+      etag: '"part-etag"',
+    });
+
+    const call = h.calls.find((c) => c.name === "UploadPartCommand");
+    expect(call?.input).toMatchObject({ PartNumber: 3, UploadId: "up-1", ContentLength: 10 });
+
+    const tooBig = await h.app.request(`/api/multipart/proxy-part?${qs}`, {
+      method: "PUT",
+      headers: {
+        cookie: adminCookie,
+        "content-type": "application/octet-stream",
+        "content-length": String(200 * 1024 * 1024),
+      },
+      body: new Uint8Array(1),
+    });
+
+    expect(tooBig.status).toBe(413);
+  });
+
+  it("exposes KOVA_MAX_UPLOAD_CONCURRENCY on /api/auth/me", async () => {
+    const h = await bootHarness({ envOverrides: { KOVA_MAX_UPLOAD_CONCURRENCY: "6" } });
+    const { adminCookie } = await setupAdmin(h);
+
+    const me = await readJson<{ uploads: { maxConcurrency: number; proxyPartMaxBytes: number } }>(
+      await h.app.request("/api/auth/me", { headers: { cookie: adminCookie } }),
+    );
+
+    expect(me.uploads.maxConcurrency).toBe(6);
+    expect(me.uploads.proxyPartMaxBytes).toBeGreaterThan(5 * 1024 * 1024);
+  });
+});

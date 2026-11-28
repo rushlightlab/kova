@@ -179,6 +179,7 @@ export function createApp(options: CreateAppOptions) {
     const isNonJsonRoute =
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/multipart/abort" ||
+      reqPath === "/api/multipart/proxy-part" ||
       reqPath.startsWith("/api/auth/") ||
       /^\/api\/connections\/[^/]+\/icon$/.test(reqPath);
 

@@ -60,6 +60,20 @@ const abortMultipartSchema = z.object({
   uploadId: z.string().min(1),
 });
 
+/**
+ * Largest part accepted by the proxied part endpoint. Stays below Bun's 128 MiB
+ * `maxRequestBodySize` so each part is one bounded, streamed request.
+ */
+export const MAX_PROXY_PART_BYTES = 100 * 1024 * 1024;
+
+const proxyPartQuerySchema = z.object({
+  connectionId: z.string().min(1),
+  bucket: z.string().min(1),
+  key: z.string().min(1),
+  uploadId: z.string().min(1),
+  partNumber: z.coerce.number().int().min(1).max(10_000),
+});
+
 function parentPrefixOf(key: string): string {
   const idx = key.lastIndexOf("/");
 
@@ -194,6 +208,93 @@ export function createMultipartRoutes(deps: {
     );
 
     return c.json({ url, partNumber });
+  });
+
+  // Proxied part upload for proxy-mode connections (no bucket CORS): streams one part through
+  // Kova to UploadPart so files larger than a single proxied PUT can still be uploaded
+  app.put("/proxy-part", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+
+    const parsed = proxyPartQuerySchema.safeParse({
+      connectionId: c.req.query("connectionId"),
+      bucket: c.req.query("bucket"),
+      key: c.req.query("key"),
+      uploadId: c.req.query("uploadId"),
+      partNumber: c.req.query("partNumber"),
+    });
+
+    if (!parsed.success) {
+      return c.json({ error: "Invalid part upload request", code: "VALIDATION_ERROR" }, 400);
+    }
+
+    const { connectionId, bucket, key, uploadId, partNumber } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
+    const contentLength = Number(c.req.header("content-length"));
+
+    if (!Number.isInteger(contentLength) || contentLength <= 0) {
+      return c.json({ error: "Content-Length is required", code: "LENGTH_REQUIRED" }, 411);
+    }
+
+    if (contentLength > MAX_PROXY_PART_BYTES) {
+      return c.json(
+        {
+          error: "Part exceeds the proxied part size limit",
+          code: "PAYLOAD_TOO_LARGE",
+          maxPartBytes: MAX_PROXY_PART_BYTES,
+        },
+        413,
+      );
+    }
+
+    const allowed = await hasScopePermission(db, currentUser, {
+      connectionId,
+      bucket,
+      key,
+      permission: "objects:upload",
+    });
+
+    if (!allowed) {
+      return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
+    }
+
+    const conn = await loadConnection(connectionId);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    const body = c.req.raw.body;
+
+    if (!body) {
+      return c.json({ error: "Part body is required", code: "VALIDATION_ERROR" }, 400);
+    }
+
+    try {
+      const res = await clientPool.getClient(conn).send(
+        new UploadPartCommand({
+          Bucket: bucket,
+          Key: key,
+          UploadId: uploadId,
+          PartNumber: partNumber,
+          Body: body,
+          ContentLength: contentLength,
+        }),
+      );
+
+      if (!res.ETag) {
+        return c.json({ error: "Storage did not return a part ETag", code: "S3Error" }, 502);
+      }
+
+      return c.json({ partNumber, etag: res.ETag });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
   });
 
   app.post("/complete", requireAuth(), async (c) => {
