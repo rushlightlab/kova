@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditPolicySchema, ruleMatchesScope, type ScopePermission } from "@kova/shared";
 import { getAuditPolicy, invalidateAuditPolicyCache } from "../audit/policy";
+import type { ActivityWebhookDispatcher } from "../audit/webhook";
 import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAdmin, requireAuth, type AppVariables } from "../auth/middleware";
 import type { KovaDb } from "../db/client";
@@ -14,6 +15,7 @@ import {
   parseCsvFilter,
   parseTableQuery,
 } from "../http/table-query";
+import { validateEndpointUrl } from "../security/ssrf";
 
 export { getAuditPolicy };
 
@@ -406,8 +408,55 @@ export function createActivityRoutes(db: KovaDb) {
   return app;
 }
 
-export function createActivitySettingsRoutes(db: KovaDb) {
+export interface ActivitySettingsRouteOptions {
+  webhook?: ActivityWebhookDispatcher;
+  allowPrivateEndpoints?: boolean;
+}
+
+const webhookTestBodySchema = z.object({ url: z.string().trim().url().optional() });
+
+export function createActivitySettingsRoutes(
+  db: KovaDb,
+  options: ActivitySettingsRouteOptions = {},
+) {
   const app = new Hono<{ Variables: AppVariables }>();
+  const allowPrivateEndpoints = options.allowPrivateEndpoints ?? false;
+
+  // Webhook delivery stats since server start (Admin only)
+  app.get("/webhook", requireAdmin(), async (c) => {
+    const policy = await getAuditPolicy(db);
+
+    return c.json({
+      configured: Boolean(policy.webhookUrl),
+      url: policy.webhookUrl,
+      stats: options.webhook?.stats() ?? null,
+    });
+  });
+
+  // Send one synthetic event to the configured (or a candidate) webhook URL (Admin only)
+  app.post("/webhook/test", requireAdmin(), async (c) => {
+    const actor = c.get("user")!;
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = webhookTestBodySchema.safeParse(body ?? {});
+
+    if (!parsed.success) {
+      return c.json({ error: "Invalid webhook URL", code: "VALIDATION_ERROR" }, 400);
+    }
+
+    const url = parsed.data.url ?? (await getAuditPolicy(db)).webhookUrl;
+
+    if (!url) {
+      return c.json({ error: "No webhook URL is configured", code: "WEBHOOK_NOT_CONFIGURED" }, 400);
+    }
+
+    if (!options.webhook) {
+      return c.json({ error: "Webhook delivery is unavailable", code: "WEBHOOK_DISABLED" }, 503);
+    }
+
+    const result = await options.webhook.sendTest(url, actor);
+
+    return c.json(result);
+  });
 
   // Read-only policy summary for all authenticated users (admins receive webhookUrl)
   app.get("/", requireAuth(), async (c) => {
@@ -452,6 +501,19 @@ export function createActivitySettingsRoutes(db: KovaDb) {
 
     const previous = await getAuditPolicy(db);
     const next = parsed.data;
+
+    if (next.webhookUrl) {
+      // Static check here (no DNS); delivery re-validates with DNS before every POST.
+      const ssrf = await validateEndpointUrl(next.webhookUrl, {
+        allowPrivateEndpoints,
+        skipDnsLookup: true,
+      });
+
+      if (!ssrf.allowed) {
+        return c.json({ error: ssrf.reason, code: "WEBHOOK_BLOCKED" }, 400);
+      }
+    }
+
     const now = Date.now();
 
     const entries: Array<[string, unknown]> = [

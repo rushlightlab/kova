@@ -16,6 +16,8 @@ import { handleGlobalError, normalizeBetterAuthResponse } from "./http/errors";
 import { etagMatches } from "./http/etag";
 import { createActivityRoutes, createActivitySettingsRoutes } from "./routes/activity";
 import { createAuthExtraRoutes } from "./routes/auth-extra";
+import { ActivityWebhookDispatcher } from "./audit/webhook";
+import { setActivityListener } from "./audit/writer";
 import { createBookmarksRoutes } from "./routes/bookmarks";
 import { createBucketsRoutes } from "./routes/buckets";
 import { createConnectionsRoutes } from "./routes/connections";
@@ -39,6 +41,7 @@ export interface CreateAppOptions {
   storageCache?: StorageCache;
   startedAtMs?: number;
   staticDir?: string;
+  activityWebhook?: ActivityWebhookDispatcher;
 }
 
 const CSRF_MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -76,6 +79,15 @@ export function createApp(options: CreateAppOptions) {
 
   const clientPool = options.clientPool ?? new S3ClientPool(crypto);
   const storageCache = options.storageCache ?? new StorageCache();
+
+  const activityWebhook =
+    options.activityWebhook ??
+    new ActivityWebhookDispatcher({
+      db: dbHandle.db,
+      allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+    });
+
+  setActivityListener(dbHandle.db, (row) => activityWebhook.handleActivity(row));
 
   const app = new Hono<{ Variables: AppVariables }>();
 
@@ -299,7 +311,13 @@ export function createApp(options: CreateAppOptions) {
   app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
-  app.route("/api/settings/activity", createActivitySettingsRoutes(dbHandle.db));
+  app.route(
+    "/api/settings/activity",
+    createActivitySettingsRoutes(dbHandle.db, {
+      webhook: activityWebhook,
+      allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+    }),
+  );
 
   // Fallback 404 for unknown API routes
   app.all("/api/*", (c) => {
