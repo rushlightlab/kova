@@ -16,7 +16,13 @@ import {
 } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { eq as eqShare } from "drizzle-orm";
+import {
+  ruleMatchesScope as shareRuleMatchesScope,
+  type ScopePermission as ShareScopePermission,
+} from "@kova/shared";
 import { hasScopePermission } from "../auth/rbac-check";
+import { connectionPermissions as shareConnPermissions } from "../db/schema";
 import type { KovaDb } from "../db/client";
 import { connections, shareLinks, user as userTable } from "../db/schema";
 import type { KovaEnv } from "../env";
@@ -147,26 +153,61 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
     const now = Date.now();
     const baseUrl = env.KOVA_BASE_URL.replace(/\/+$/, "");
 
+    interface ParsedShareRule {
+      connectionId: string;
+      bucket: string | null;
+      prefix: string | null;
+      permissions: ShareScopePermission[];
+    }
+
+    const rulesByConnection = new Map<string, ParsedShareRule[]>();
+
+    if (currentUser.role !== "admin" && rows.length > 0) {
+      const permRows = await db
+        .select()
+        .from(shareConnPermissions)
+        .where(eqShare(shareConnPermissions.userId, currentUser.id));
+
+      for (const permRow of permRows) {
+        // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
+        const permissions = JSON.parse(permRow.permissions) as ShareScopePermission[];
+        const list = rulesByConnection.get(permRow.connectionId) ?? [];
+        list.push({
+          connectionId: permRow.connectionId,
+          bucket: permRow.bucket,
+          prefix: permRow.prefix,
+          permissions,
+        });
+        rulesByConnection.set(permRow.connectionId, list);
+      }
+    }
+
     const visible = [];
 
     for (const row of rows) {
       if (currentUser.role !== "admin") {
-        const canManage = await hasScopePermission(db, currentUser, {
-          connectionId: row.connectionId,
-          bucket: row.bucket,
-          key: row.prefix,
-          permission: "shares:manage",
-        });
+        const rules = rulesByConnection.get(row.connectionId) ?? [];
+
+        const canManage = rules.some((rule) =>
+          shareRuleMatchesScope(rule, {
+            connectionId: row.connectionId,
+            bucket: row.bucket,
+            key: row.prefix,
+            permission: "shares:manage",
+          }),
+        );
 
         if (!canManage) continue;
 
         if (row.createdBy !== currentUser.id) {
-          const canDeleteScope = await hasScopePermission(db, currentUser, {
-            connectionId: row.connectionId,
-            bucket: row.bucket,
-            key: row.prefix,
-            permission: "objects:delete",
-          });
+          const canDeleteScope = rules.some((rule) =>
+            shareRuleMatchesScope(rule, {
+              connectionId: row.connectionId,
+              bucket: row.bucket,
+              key: row.prefix,
+              permission: "objects:delete",
+            }),
+          );
 
           if (!canDeleteScope) continue;
         }

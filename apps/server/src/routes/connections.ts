@@ -67,6 +67,19 @@ function serializeConnection(row: typeof connections.$inferSelect, crypto: Secre
   };
 }
 
+function parseAllowedBucketsForSearch(raw: string | null): string {
+  if (!raw) return "";
+
+  try {
+    // SAFETY: connections.allowed_buckets stores JSON string[] | null.
+    const parsed = JSON.parse(raw) as string[];
+
+    return Array.isArray(parsed) ? parsed.join(" ") : "";
+  } catch {
+    return "";
+  }
+}
+
 export function createConnectionsRoutes(deps: {
   db: KovaDb;
   env: KovaEnv;
@@ -106,28 +119,26 @@ export function createConnectionsRoutes(deps: {
       rows = await db.select().from(connections).where(inArray(connections.id, allowedIds));
     }
 
-    const serialized = [];
+    const filteredRows = [];
 
     for (const row of rows) {
-      const item = serializeConnection(row, crypto);
-
-      if (providerFilter.size > 0 && !providerFilter.has(item.provider.toLowerCase())) {
+      if (providerFilter.size > 0 && !providerFilter.has(row.provider.toLowerCase())) {
         continue;
       }
 
       if (modeFilter.size > 0) {
-        const mode = item.proxyMode ? "proxy" : "direct";
+        const mode = row.proxyMode ? "proxy" : "direct";
 
         if (!modeFilter.has(mode)) continue;
       }
 
       if (tq.q) {
         const haystack = [
-          item.name,
-          item.provider,
-          item.endpoint ?? "",
-          item.region,
-          (item.allowedBuckets ?? []).join(" "),
+          row.name,
+          row.provider,
+          row.endpoint ?? "",
+          row.region,
+          parseAllowedBucketsForSearch(row.allowedBuckets),
         ]
           .join(" ")
           .toLowerCase();
@@ -135,11 +146,11 @@ export function createConnectionsRoutes(deps: {
         if (!haystack.includes(tq.q)) continue;
       }
 
-      serialized.push(item);
+      filteredRows.push(row);
     }
 
     const dir = tq.sortDir === "asc" ? 1 : -1;
-    serialized.sort((a, b) => {
+    filteredRows.sort((a, b) => {
       if (tq.sortBy === "provider") return compareNullableStrings(a.provider, b.provider) * dir;
 
       if (tq.sortBy === "region") return compareNullableStrings(a.region, b.region) * dir;
@@ -154,13 +165,15 @@ export function createConnectionsRoutes(deps: {
     });
 
     const { items, pagination } = paginateRows(
-      serialized,
+      filteredRows,
       tq.page,
-      tq.hasPaginationParams ? tq.pageSize : Math.max(serialized.length, 50),
+      tq.hasPaginationParams ? tq.pageSize : Math.max(filteredRows.length, 50),
     );
 
+    const serialized = items.map((row) => serializeConnection(row, crypto));
+
     return c.json({
-      connections: items,
+      connections: serialized,
       pagination,
     });
   });

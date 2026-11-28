@@ -38,6 +38,43 @@ export function JsonTreeViewer({ raw, fullscreen = false }: { raw: string; fulls
   );
 }
 
+const INITIAL_VISIBLE_CHILDREN = 100;
+const LOAD_MORE_STEP = 200;
+
+function JsonChildrenList({
+  entries,
+  isArray,
+  depth,
+  closeBracket,
+}: {
+  entries: readonly (readonly [string, JsonValue])[];
+  isArray: boolean;
+  depth: number;
+  closeBracket: string | undefined;
+}) {
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_CHILDREN);
+  const shownEntries = entries.length > visibleCount ? entries.slice(0, visibleCount) : entries;
+  const remaining = entries.length - shownEntries.length;
+
+  return (
+    <div className="ml-3 border-l border-border/60 pl-2">
+      {shownEntries.map(([k, v]) => (
+        <JsonNode key={k} name={isArray ? undefined : k} value={v} depth={depth + 1} />
+      ))}
+      {remaining > 0 && (
+        <button
+          type="button"
+          onClick={() => setVisibleCount((c) => c + LOAD_MORE_STEP)}
+          className="my-0.5 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-primary hover:bg-primary/10"
+        >
+          Show {Math.min(LOAD_MORE_STEP, remaining)} more ({remaining} remaining)
+        </button>
+      )}
+      <div className="pl-4 text-muted-foreground">{closeBracket}</div>
+    </div>
+  );
+}
+
 function JsonNode({ name, value, depth }: { name?: string; value: JsonValue; depth: number }) {
   const [open, setOpen] = useState(depth < 2);
 
@@ -80,12 +117,12 @@ function JsonNode({ name, value, depth }: { name?: string; value: JsonValue; dep
       </button>
 
       {open && (
-        <div className="ml-3 border-l border-border/60 pl-2">
-          {entries.map(([k, v]) => (
-            <JsonNode key={k} name={isArray ? undefined : k} value={v} depth={depth + 1} />
-          ))}
-          <div className="pl-4 text-muted-foreground">{brackets[1]}</div>
-        </div>
+        <JsonChildrenList
+          entries={entries}
+          isArray={isArray}
+          depth={depth}
+          closeBracket={brackets[1]}
+        />
       )}
     </div>
   );

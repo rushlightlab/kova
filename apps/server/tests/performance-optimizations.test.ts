@@ -3,13 +3,16 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sql } from "drizzle-orm";
+import { brotliDecompressSync } from "node:zlib";
+import { eq, sql } from "drizzle-orm";
 import { createApp } from "../src/app";
+import { getAuditPolicy } from "../src/audit/policy";
 import { createAuth } from "../src/auth/index";
 import { StorageCache } from "../src/cache/storage-cache";
 import { createSecretCrypto } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
+import { appSettings } from "../src/db/schema";
 import { getEnv } from "../src/env";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, readJson } from "./test-helpers";
@@ -443,5 +446,214 @@ describe("Performance Optimization Suite", () => {
     expect(filteredJson.items.every((item) => item.action === "object.upload")).toBe(true);
     expect(filteredJson.availableActions).toContain("object.upload");
     expect(filteredJson.availableActions).toContain("object.folder_create");
+  });
+
+  it("serves Brotli precompressed SPA/assets with ETag 304, conditional proxy 304, filtered connections pagination, batched member shares, and cached audit policy", async () => {
+    const { app, dbHandle, store, adminCookie, connectionId } = await bootHarness();
+
+    const assetBrRes = await app.request("/assets/index-test.js", {
+      headers: { "accept-encoding": "br, gzip" },
+    });
+
+    expect(assetBrRes.status).toBe(200);
+    expect(assetBrRes.headers.get("content-encoding")).toBe("br");
+    expect(assetBrRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(assetBrRes.headers.get("vary")).toBe("Accept-Encoding");
+
+    const assetBody = brotliDecompressSync(new Uint8Array(await assetBrRes.arrayBuffer()));
+    expect(new TextDecoder().decode(assetBody)).toContain("kovaPayload");
+
+    const htmlBrRes = await app.request("/", {
+      headers: { "accept-encoding": "br, gzip" },
+    });
+
+    expect(htmlBrRes.status).toBe(200);
+    expect(htmlBrRes.headers.get("content-encoding")).toBe("br");
+    expect(htmlBrRes.headers.get("cache-control")).toBe("no-cache, must-revalidate");
+    expect(htmlBrRes.headers.get("vary")).toBe("Accept-Encoding");
+
+    const htmlEtag = htmlBrRes.headers.get("etag");
+    expect(htmlEtag).toBeTruthy();
+
+    const htmlBody = brotliDecompressSync(new Uint8Array(await htmlBrRes.arrayBuffer()));
+    expect(new TextDecoder().decode(htmlBody)).toContain("Kova");
+
+    const htmlNotModifiedRes = await app.request("/", {
+      headers: { "if-none-match": htmlEtag! },
+    });
+
+    expect(htmlNotModifiedRes.status).toBe(304);
+
+    store.set("cached.txt", {
+      body: new TextEncoder().encode("cached-content"),
+      contentType: "text/plain",
+      lastModified: new Date("2026-07-01T00:00:00Z"),
+    });
+
+    const firstProxyRes = await app.request(
+      `/api/objects/proxy?connectionId=${connectionId}&bucket=assets&key=cached.txt`,
+      { headers: { cookie: adminCookie } },
+    );
+
+    expect(firstProxyRes.status).toBe(200);
+    expect(firstProxyRes.headers.get("cache-control")).toBe("private, no-cache");
+    expect(firstProxyRes.headers.get("etag")).toBe('"etag-1"');
+
+    const conditionalProxyRes = await app.request(
+      `/api/objects/proxy?connectionId=${connectionId}&bucket=assets&key=cached.txt`,
+      { headers: { cookie: adminCookie, "if-none-match": '"etag-1"' } },
+    );
+
+    expect(conditionalProxyRes.status).toBe(304);
+    expect(conditionalProxyRes.headers.get("cache-control")).toBe("private, no-cache");
+
+    const secondConnRes = await app.request("/api/connections", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({
+        name: "backup-s3",
+        provider: "aws-s3",
+        region: "us-east-1",
+        proxyMode: false,
+        accessKeyId: "AKIA5678",
+        secretAccessKey: "SECRET5678",
+      }),
+    });
+
+    expect(secondConnRes.status).toBe(201);
+
+    const connPageRes = await app.request(
+      "/api/connections?provider=cloudflare-r2&q=assets&page=1&pageSize=1",
+      { headers: { cookie: adminCookie } },
+    );
+
+    expect(connPageRes.status).toBe(200);
+
+    const connPageJson = await readJson<{
+      connections: Array<{ name: string; provider: string }>;
+      pagination: { total: number; totalPages: number };
+    }>(connPageRes);
+
+    expect(connPageJson.pagination.total).toBe(1);
+    expect(connPageJson.connections).toHaveLength(1);
+    expect(connPageJson.connections[0]?.name).toBe("assets-r2");
+
+    // Batched member GET /api/shares filtering
+    for (const sharePrefix of ["allowed/", "readonly/admin/", "secret/"]) {
+      const created = await app.request("/api/shares", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: adminCookie },
+        body: JSON.stringify({
+          connectionId,
+          bucket: "assets",
+          prefix: sharePrefix,
+          mode: "download",
+        }),
+      });
+
+      expect(created.status).toBe(201);
+    }
+
+    const memberCreate = await app.request("/api/users", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({
+        name: "Member",
+        email: "member@example.com",
+        role: "member",
+        password: "MemberPass#2026!",
+        mustChangePassword: false,
+        scopes: [
+          {
+            connectionId,
+            bucket: "assets",
+            prefix: "allowed/",
+            permissions: ["shares:manage", "objects:delete"],
+          },
+          {
+            connectionId,
+            bucket: "assets",
+            prefix: "readonly/",
+            permissions: ["shares:manage", "objects:read"],
+          },
+        ],
+      }),
+    });
+
+    expect(memberCreate.status).toBe(201);
+
+    const memberLogin = await app.request("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "member@example.com",
+        password: "MemberPass#2026!",
+      }),
+    });
+
+    expect(memberLogin.status).toBe(200);
+    const memberCookie = memberLogin.headers.get("set-cookie")!;
+
+    const memberOwnShare = await app.request("/api/shares", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: memberCookie },
+      body: JSON.stringify({
+        connectionId,
+        bucket: "assets",
+        prefix: "readonly/own/",
+        mode: "download",
+      }),
+    });
+
+    expect(memberOwnShare.status).toBe(201);
+
+    const memberSharesRes = await app.request("/api/shares", {
+      headers: { cookie: memberCookie },
+    });
+
+    expect(memberSharesRes.status).toBe(200);
+
+    const memberSharesJson = await readJson<{
+      shares: Array<{ prefix: string }>;
+    }>(memberSharesRes);
+
+    const visiblePrefixes = memberSharesJson.shares.map((s) => s.prefix).sort();
+    expect(visiblePrefixes).toEqual(["allowed/", "readonly/own/"]);
+
+    // Audit policy cache + PATCH invalidation
+    const patchRes1 = await app.request("/api/settings/activity", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({
+        retentionDays: 45,
+        trackDirectDownloads: true,
+        webhookUrl: null,
+      }),
+    });
+
+    expect(patchRes1.status).toBe(200);
+    expect((await getAuditPolicy(dbHandle.db)).retentionDays).toBe(45);
+
+    const [settingRow] = await dbHandle.db.select().from(appSettings).limit(1);
+    expect(settingRow).toBeDefined();
+
+    await dbHandle.db.delete(appSettings).where(eq(appSettings.key, settingRow!.key));
+    expect((await getAuditPolicy(dbHandle.db)).retentionDays).toBe(45);
+
+    const patchRes2 = await app.request("/api/settings/activity", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({
+        retentionDays: 30,
+        trackDirectDownloads: false,
+        webhookUrl: null,
+      }),
+    });
+
+    expect(patchRes2.status).toBe(200);
+
+    const updatedPolicy = await getAuditPolicy(dbHandle.db);
+    expect(updatedPolicy.retentionDays).toBe(30);
+    expect(updatedPolicy.trackDirectDownloads).toBe(false);
   });
 });

@@ -9,7 +9,33 @@ export const DEFAULT_AUDIT_POLICY: AuditPolicy = {
   webhookUrl: null,
 };
 
+interface CachedAuditPolicy {
+  value: AuditPolicy;
+  expiresAt: number;
+}
+
+const AUDIT_POLICY_TTL_MS = 30_000;
+const auditPolicyCache = new WeakMap<KovaDb, CachedAuditPolicy>();
+
+export function invalidateAuditPolicyCache(db: KovaDb): void {
+  auditPolicyCache.delete(db);
+}
+
 export async function getAuditPolicy(db: KovaDb): Promise<AuditPolicy> {
+  const now = Date.now();
+  const cached = auditPolicyCache.get(db);
+
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+
+  const value = await loadAuditPolicy(db);
+  auditPolicyCache.set(db, { value, expiresAt: now + AUDIT_POLICY_TTL_MS });
+
+  return value;
+}
+
+async function loadAuditPolicy(db: KovaDb): Promise<AuditPolicy> {
   const rows = await db.select().from(appSettings);
   const map = new Map(rows.map((r) => [r.key, r.valueJson]));
   const retentionRaw = map.get("activity.retention_days");

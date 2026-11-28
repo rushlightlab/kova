@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -76,11 +77,20 @@ import {
 } from "@/lib/api";
 import {
   formatBytes,
+  formatShortDate,
   sendAbortMultipartBeacon,
   uploadFileToBucket,
   type UploadTaskState,
 } from "@/lib/uploader";
 import { cn } from "@/lib/utils";
+
+function parseModifiedMs(value: string | null | undefined): number {
+  if (!value) return 0;
+
+  const ms = Date.parse(value);
+
+  return Number.isNaN(ms) ? 0 : ms;
+}
 
 type FileCategoryFilter = "all" | "images" | "media" | "docs" | "code";
 
@@ -455,38 +465,52 @@ export function BrowserPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [prefix]);
 
+  const deferredQuickFilter = useDeferredValue(quickFilter);
+
   const rows = useMemo(() => {
     const data = objectsQuery.data;
 
     if (!data) return [];
-    const q = quickFilter.trim().toLowerCase();
 
-    const folderRows: BrowserItemRow[] = data.prefixes
-      .filter((p) => !q || p.toLowerCase().includes(q))
-      .map((p) => {
-        const stat = data.prefixStats?.[p];
+    const q = deferredQuickFilter.trim().toLowerCase();
+    const folderRows: BrowserItemRow[] = [];
 
-        return {
-          kind: "folder",
-          key: p,
-          name: p.slice(prefix.length).replace(/\/$/, ""),
-          size: stat ? stat.size : null,
-          itemCount: stat ? stat.count : null,
-          lastModified: stat?.lastModified ?? null,
-        };
+    for (const p of data.prefixes) {
+      if (q && !p.toLowerCase().includes(q)) continue;
+
+      const stat = data.prefixStats?.[p];
+      const lastModified = stat?.lastModified ?? null;
+
+      folderRows.push({
+        kind: "folder",
+        key: p,
+        name: p.slice(prefix.length).replace(/\/$/, ""),
+        size: stat ? stat.size : null,
+        itemCount: stat ? stat.count : null,
+        lastModified,
+        modifiedMs: parseModifiedMs(lastModified),
+        modifiedLabel: formatShortDate(lastModified),
       });
+    }
 
-    const fileRows: BrowserItemRow[] = data.objects
-      .filter((o) => matchesCategory(o.key, typeFilter))
-      .filter((o) => !q || o.key.toLowerCase().includes(q))
-      .map((o) => ({
+    const fileRows: BrowserItemRow[] = [];
+
+    for (const o of data.objects) {
+      if (!matchesCategory(o.key, typeFilter)) continue;
+
+      if (q && !o.key.toLowerCase().includes(q)) continue;
+
+      fileRows.push({
         kind: "file",
         key: o.key,
         name: o.key.slice(prefix.length),
         size: o.size,
         itemCount: null,
         lastModified: o.lastModified,
-      }));
+        modifiedMs: parseModifiedMs(o.lastModified),
+        modifiedLabel: formatShortDate(o.lastModified),
+      });
+    }
 
     const dir = sortDir === "asc" ? 1 : -1;
 
@@ -494,10 +518,7 @@ export function BrowserPage() {
       if (sortBy === "size") return ((a.size ?? -1) - (b.size ?? -1)) * dir;
 
       if (sortBy === "modified") {
-        const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
-        const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
-
-        return (ta - tb) * dir;
+        return ((a.modifiedMs ?? 0) - (b.modifiedMs ?? 0)) * dir;
       }
 
       return a.name.localeCompare(b.name) * dir;
@@ -506,17 +527,14 @@ export function BrowserPage() {
       if (sortBy === "size") return ((a.size ?? 0) - (b.size ?? 0)) * dir;
 
       if (sortBy === "modified") {
-        const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
-        const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
-
-        return (ta - tb) * dir;
+        return ((a.modifiedMs ?? 0) - (b.modifiedMs ?? 0)) * dir;
       }
 
       return a.name.localeCompare(b.name) * dir;
     });
 
     return [...folderRows, ...fileRows];
-  }, [objectsQuery.data, prefix, quickFilter, typeFilter, sortBy, sortDir]);
+  }, [objectsQuery.data, prefix, deferredQuickFilter, typeFilter, sortBy, sortDir]);
 
   const toggleSort = (col: "name" | "size" | "modified") => {
     if (sortBy === col) {
@@ -1736,9 +1754,7 @@ export function BrowserPage() {
                             {item.size !== null ? formatBytes(item.size) : "—"}
                           </div>
                           <div className="hidden w-32 text-right font-mono text-[10.5px] text-muted-foreground sm:block">
-                            {item.lastModified
-                              ? new Date(item.lastModified).toLocaleDateString()
-                              : "—"}
+                            {item.modifiedLabel ?? formatShortDate(item.lastModified)}
                           </div>
                           <div className="w-8 text-right">
                             {item.kind === "file" && (

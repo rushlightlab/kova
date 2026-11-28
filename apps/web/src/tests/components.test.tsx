@@ -7,6 +7,7 @@ import {
   type BrowserItemRow,
 } from "@/components/browser/browser-grid";
 import { MarkdownPreview } from "@/components/browser/markdown-preview";
+import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -225,5 +226,20 @@ Share a read-only or upload+read link without exposing S3 credentials.
 
     fireEvent.click(screen.getByRole("button", { name: "examples/" }));
     expect(onOpenItem).toHaveBeenCalledWith(items[0]);
+  });
+
+  it("caps initial JsonTreeViewer children at 100 and reveals more on demand", () => {
+    const items = Array.from({ length: 250 }, (_, idx) => `item-${idx}`);
+    render(<JsonTreeViewer raw={JSON.stringify(items)} />);
+
+    expect(screen.getByText('"item-0"')).toBeInTheDocument();
+    expect(screen.getByText('"item-99"')).toBeInTheDocument();
+    expect(screen.queryByText('"item-100"')).not.toBeInTheDocument();
+
+    const showMoreBtn = screen.getByRole("button", { name: /show 150 more \(150 remaining\)/i });
+    fireEvent.click(showMoreBtn);
+
+    expect(screen.getByText('"item-249"')).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /show .* more/i })).not.toBeInTheDocument();
   });
 });

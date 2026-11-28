@@ -287,6 +287,18 @@ export function sendAbortMultipartBeacon(payload: {
   }
 }
 
+const shortDateFormatter = new Intl.DateTimeFormat();
+
+export function formatShortDate(value: string | null | undefined): string {
+  if (!value) return "—";
+
+  const ms = Date.parse(value);
+
+  if (Number.isNaN(ms)) return "—";
+
+  return shortDateFormatter.format(ms);
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];

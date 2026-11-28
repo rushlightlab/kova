@@ -2,7 +2,7 @@ import { and, desc, eq, gte, inArray, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditPolicySchema, ruleMatchesScope, type ScopePermission } from "@kova/shared";
-import { getAuditPolicy } from "../audit/policy";
+import { getAuditPolicy, invalidateAuditPolicyCache } from "../audit/policy";
 import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAdmin, requireAuth, type AppVariables } from "../auth/middleware";
 import type { KovaDb } from "../db/client";
@@ -478,6 +478,8 @@ export function createActivitySettingsRoutes(db: KovaDb) {
           },
         });
     }
+
+    invalidateAuditPolicyCache(db);
 
     if (next.retentionDays < previous.retentionDays) {
       const cutoff = now - next.retentionDays * 24 * 3600_000;

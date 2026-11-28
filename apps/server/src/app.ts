@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
@@ -11,6 +13,7 @@ import { createSecretCrypto, type SecretCrypto } from "./crypto/aes";
 import type { DatabaseHandle } from "./db/client";
 import type { KovaEnv } from "./env";
 import { handleGlobalError, normalizeBetterAuthResponse } from "./http/errors";
+import { etagMatches } from "./http/etag";
 import { createActivityRoutes, createActivitySettingsRoutes } from "./routes/activity";
 import { createAuthExtraRoutes } from "./routes/auth-extra";
 import { createBookmarksRoutes } from "./routes/bookmarks";
@@ -316,9 +319,165 @@ export function createApp(options: CreateAppOptions) {
 
   if (existsSync(staticDir)) {
     const indexPath = join(staticDir, "index.html");
-    const cachedIndexHtml = existsSync(indexPath) ? readFileSync(indexPath, "utf8") : null;
+    const cachedIndexRaw = existsSync(indexPath) ? readFileSync(indexPath) : null;
+
+    const indexVariants = cachedIndexRaw
+      ? {
+          raw: cachedIndexRaw,
+          br: brotliCompressSync(cachedIndexRaw, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+          }),
+          gz: gzipSync(cachedIndexRaw),
+          etag: `"${createHash("sha256").update(cachedIndexRaw).digest("hex").slice(0, 16)}"`,
+        }
+      : null;
+
+    interface PrecompressedAsset {
+      contentType: string;
+      rawSize: number;
+      br: Buffer;
+      gz: Buffer;
+    }
+
+    const MAX_PRECOMPRESS_BYTES = 2 * 1024 * 1024;
+    const MAX_PRECOMPRESS_ENTRIES = 256;
+
+    const COMPRESSIBLE_CONTENT_TYPES = new Map<string, string>([
+      [".js", "application/javascript; charset=utf-8"],
+      [".mjs", "application/javascript; charset=utf-8"],
+      [".css", "text/css; charset=utf-8"],
+      [".svg", "image/svg+xml"],
+      [".json", "application/json; charset=utf-8"],
+      [".txt", "text/plain; charset=utf-8"],
+      [".html", "text/html; charset=utf-8"],
+      [".xml", "application/xml; charset=utf-8"],
+      [".wasm", "application/wasm"],
+    ]);
+
+    const precompressedAssets = new Map<string, PrecompressedAsset>();
+    const assetsRootPrefix = resolve(staticDir, "assets") + sep;
+
+    const negotiateEncoding = (acceptEncoding: string | undefined): "br" | "gzip" | null => {
+      if (!acceptEncoding) return null;
+
+      let supportsBr = false;
+      let supportsGzip = false;
+
+      for (const rawPart of acceptEncoding.split(",")) {
+        const segments = rawPart.trim().split(";");
+        const name = segments[0]?.trim().toLowerCase();
+
+        if (!name) continue;
+
+        let q = 1;
+
+        for (let i = 1; i < segments.length; i++) {
+          const param = segments[i]?.trim().toLowerCase();
+
+          if (param?.startsWith("q=")) {
+            const parsed = Number.parseFloat(param.slice(2));
+
+            if (!Number.isNaN(parsed)) q = parsed;
+          }
+        }
+
+        if (q <= 0) continue;
+
+        if (name === "br") supportsBr = true;
+        else if (name === "gzip") supportsGzip = true;
+      }
+
+      if (supportsBr) return "br";
+
+      if (supportsGzip) return "gzip";
+
+      return null;
+    };
+
+    const getPrecompressedAsset = (reqPath: string): PrecompressedAsset | null => {
+      let decodedPath: string;
+
+      try {
+        decodedPath = decodeURIComponent(reqPath);
+      } catch {
+        return null;
+      }
+
+      if (!decodedPath.startsWith("/assets/")) return null;
+
+      const filePath = resolve(staticDir, decodedPath.slice(1));
+
+      if (!filePath.startsWith(assetsRootPrefix)) return null;
+
+      const contentType = COMPRESSIBLE_CONTENT_TYPES.get(extname(filePath).toLowerCase());
+
+      if (!contentType) return null;
+
+      const cached = precompressedAssets.get(filePath);
+
+      if (cached) {
+        precompressedAssets.delete(filePath);
+        precompressedAssets.set(filePath, cached);
+
+        return cached;
+      }
+
+      if (!existsSync(filePath)) return null;
+
+      const stat = statSync(filePath);
+
+      if (!stat.isFile() || stat.size > MAX_PRECOMPRESS_BYTES) return null;
+
+      const raw = readFileSync(filePath);
+
+      const entry: PrecompressedAsset = {
+        contentType,
+        rawSize: raw.byteLength,
+        br: brotliCompressSync(raw, {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+        }),
+        gz: gzipSync(raw),
+      };
+
+      if (precompressedAssets.size >= MAX_PRECOMPRESS_ENTRIES) {
+        const oldestKey = precompressedAssets.keys().next().value;
+
+        if (oldestKey !== undefined) {
+          precompressedAssets.delete(oldestKey);
+        }
+      }
+
+      precompressedAssets.set(filePath, entry);
+
+      return entry;
+    };
 
     app.use("/assets/*", async (c, next) => {
+      if (c.req.method === "GET" || c.req.method === "HEAD") {
+        const encoding = negotiateEncoding(c.req.header("accept-encoding"));
+
+        if (encoding) {
+          const asset = getPrecompressedAsset(c.req.path);
+
+          if (asset) {
+            const payload = encoding === "br" ? asset.br : asset.gz;
+
+            const headers = new Headers({
+              "Cache-Control": "public, max-age=31536000, immutable",
+              "Content-Encoding": encoding,
+              "Content-Length": String(payload.byteLength),
+              "Content-Type": asset.contentType,
+              Vary: "Accept-Encoding",
+            });
+
+            return new Response(c.req.method === "HEAD" ? null : payload, {
+              status: 200,
+              headers,
+            });
+          }
+        }
+      }
+
       await next();
 
       if (c.res.status === 200) {
@@ -327,10 +486,40 @@ export function createApp(options: CreateAppOptions) {
     });
 
     const serveIndex = (c: Context) => {
-      if (cachedIndexHtml !== null) {
-        c.header("Cache-Control", "no-cache, must-revalidate");
+      if (indexVariants) {
+        const commonHeaders = {
+          "Cache-Control": "no-cache, must-revalidate",
+          ETag: indexVariants.etag,
+          Vary: "Accept-Encoding",
+        };
 
-        return c.html(cachedIndexHtml);
+        if (etagMatches(c.req.header("if-none-match"), indexVariants.etag)) {
+          return new Response(null, { status: 304, headers: commonHeaders });
+        }
+
+        const encoding = negotiateEncoding(c.req.header("accept-encoding"));
+
+        const payload =
+          encoding === "br"
+            ? indexVariants.br
+            : encoding === "gzip"
+              ? indexVariants.gz
+              : indexVariants.raw;
+
+        const headers = new Headers({
+          ...commonHeaders,
+          "Content-Length": String(payload.byteLength),
+          "Content-Type": "text/html; charset=UTF-8",
+        });
+
+        if (encoding) {
+          headers.set("Content-Encoding", encoding);
+        }
+
+        return new Response(c.req.method === "HEAD" ? null : payload, {
+          status: 200,
+          headers,
+        });
       }
 
       return c.text("Kova frontend not built yet.", 404);

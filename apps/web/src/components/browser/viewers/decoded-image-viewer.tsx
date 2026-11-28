@@ -27,9 +27,10 @@ export default function DecodedImageViewer({
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
+    const controller = new AbortController();
 
     async function decode() {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: controller.signal });
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
@@ -77,6 +78,7 @@ export default function DecodedImageViewer({
 
     return () => {
       cancelled = true;
+      controller.abort();
 
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
@@ -107,6 +109,7 @@ export default function DecodedImageViewer({
       <img
         src={state.src}
         alt={alt}
+        decoding="async"
         onClick={() => !fullscreen && onExpand?.()}
         className={`${
           fullscreen ? "max-h-full" : "max-h-72 cursor-zoom-in"

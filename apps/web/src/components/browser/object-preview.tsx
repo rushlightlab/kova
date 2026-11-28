@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Code2,
@@ -335,11 +335,12 @@ export function ObjectPreview({
     if (!previewUrl || !shouldAutoLoadText) return;
 
     let cancelled = false;
+    const controller = new AbortController();
 
     const headers: HeadersInit =
       kind === "csv" && head.size > 1024 * 1024 ? { Range: "bytes=0-1048575" } : {};
 
-    fetch(previewUrl, { headers })
+    fetch(previewUrl, { headers, signal: controller.signal })
       .then((res) => res.text())
       .then((txt) => {
         if (!cancelled) {
@@ -353,6 +354,7 @@ export function ObjectPreview({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [previewUrl, shouldAutoLoadText, kind, head.size]);
 
@@ -771,15 +773,7 @@ export function ObjectPreview({
       }
 
       if (kind === "json") {
-        return (
-          <pre
-            className={`${
-              expanded ? "" : "max-h-72 rounded-lg border border-border bg-muted/40 p-3"
-            } overflow-auto font-mono text-[11px] leading-relaxed`}
-          >
-            {tryPrettyJson(activeText)}
-          </pre>
-        );
+        return <PrettyJsonPreview raw={activeText} expanded={expanded} />;
       }
 
       return (
@@ -1138,8 +1132,9 @@ function ImageObjectPreview({
     if (!needsProxySvgBlob) return;
     let cancelled = false;
     let createdUrl: string | null = null;
+    const controller = new AbortController();
 
-    fetch(previewUrl, { credentials: "include" })
+    fetch(previewUrl, { credentials: "include", signal: controller.signal })
       .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((buf) => {
         if (cancelled) return;
@@ -1155,6 +1150,7 @@ function ImageObjectPreview({
 
     return () => {
       cancelled = true;
+      controller.abort();
 
       if (createdUrl) {
         URL.revokeObjectURL(createdUrl);
@@ -1182,6 +1178,7 @@ function ImageObjectPreview({
         <img
           src={effectiveUrl}
           alt={objectKey}
+          decoding="async"
           onClick={() => onFullscreenChange(true)}
           className="max-h-72 max-w-full cursor-zoom-in rounded object-contain"
         />
@@ -1204,6 +1201,7 @@ function ImageObjectPreview({
           <img
             src={effectiveUrl}
             alt={objectKey}
+            decoding="async"
             className="max-h-full max-w-full rounded object-contain"
           />
         </div>
@@ -1211,6 +1209,26 @@ function ImageObjectPreview({
     </>
   );
 }
+
+const PrettyJsonPreview = memo(function PrettyJsonPreview({
+  raw,
+  expanded,
+}: {
+  raw: string;
+  expanded: boolean;
+}) {
+  const formatted = useMemo(() => tryPrettyJson(raw), [raw]);
+
+  return (
+    <pre
+      className={`${
+        expanded ? "" : "max-h-72 rounded-lg border border-border bg-muted/40 p-3"
+      } overflow-auto font-mono text-[11px] leading-relaxed`}
+    >
+      {formatted}
+    </pre>
+  );
+});
 
 function tryPrettyJson(raw: string): string {
   try {

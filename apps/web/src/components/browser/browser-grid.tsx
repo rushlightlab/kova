@@ -5,7 +5,7 @@ import { FileTypeIcon } from "@/components/browser/file-icon";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { HintTooltip } from "@/components/ui/tooltip";
-import { formatBytes } from "@/lib/uploader";
+import { formatBytes, formatShortDate } from "@/lib/uploader";
 import { cn } from "@/lib/utils";
 
 export interface BrowserItemRow {
@@ -15,6 +15,8 @@ export interface BrowserItemRow {
   size: number | null;
   itemCount: number | null;
   lastModified: string | null;
+  modifiedMs?: number;
+  modifiedLabel?: string;
 }
 
 export const GRID_CARD_HEIGHT = 120;
@@ -218,7 +220,7 @@ export function VirtualizedBrowserGrid({
                       {item.size !== null ? formatBytes(item.size) : "—"}
                     </span>
                     <span className="shrink-0">
-                      {item.lastModified ? new Date(item.lastModified).toLocaleDateString() : "—"}
+                      {item.modifiedLabel ?? formatShortDate(item.lastModified)}
                     </span>
                   </div>
                 </div>

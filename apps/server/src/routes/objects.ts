@@ -21,8 +21,9 @@ import type { CachedObjectPage, PrefixStat, StorageCache } from "../cache/storag
 import type { KovaDb } from "../db/client";
 import { connections, objectIndex } from "../db/schema";
 import { deleteObjectIndexEntries, upsertObjectIndexEntry } from "../search/indexer";
+import { etagMatches } from "../http/etag";
 import type { S3ClientPool } from "../storage/client-pool";
-import { normalizeS3Error } from "../storage/errors";
+import { extractS3ErrorInfo, normalizeS3Error } from "../storage/errors";
 
 const presignGetSchema = z.object({
   connectionId: z.string().min(1),
@@ -1227,9 +1228,11 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
+    const range = c.req.header("range");
+    const ifNoneMatch = !range ? c.req.header("if-none-match") : undefined;
+
     try {
       const client = clientPool.getClient(conn);
-      const range = c.req.header("range");
 
       const getInput: ConstructorParameters<typeof GetObjectCommand>[0] = {
         Bucket: bucket,
@@ -1240,7 +1243,27 @@ export function createObjectsRoutes(deps: {
         getInput.Range = range;
       }
 
+      if (ifNoneMatch) {
+        getInput.IfNoneMatch = ifNoneMatch;
+      }
+
       const obj = await client.send(new GetObjectCommand(getInput));
+
+      if (ifNoneMatch && obj.ETag && etagMatches(ifNoneMatch, obj.ETag)) {
+        if (obj.Body) {
+          void obj.Body.transformToWebStream()
+            .cancel()
+            .catch(() => {});
+        }
+
+        return new Response(null, {
+          status: 304,
+          headers: {
+            "Cache-Control": "private, no-cache",
+            ETag: obj.ETag,
+          },
+        });
+      }
 
       if (!range || /^bytes=0-/i.test(range)) {
         const policy = await getAuditPolicy(db);
@@ -1294,7 +1317,7 @@ export function createObjectsRoutes(deps: {
       }
 
       headers.set("X-Content-Type-Options", "nosniff");
-      headers.set("Cache-Control", "private, no-store");
+      headers.set("Cache-Control", "private, no-cache");
 
       if (obj.ContentLength !== undefined) {
         headers.set("Content-Length", String(obj.ContentLength));
@@ -1312,6 +1335,16 @@ export function createObjectsRoutes(deps: {
         headers,
       });
     } catch (err) {
+      if (ifNoneMatch && extractS3ErrorInfo(err).status === 304) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            "Cache-Control": "private, no-cache",
+            ETag: ifNoneMatch,
+          },
+        });
+      }
+
       const normalized = normalizeS3Error(err);
 
       return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
