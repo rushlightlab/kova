@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, Link2, Lock, Pencil, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import { CopyLinkMenu } from "@/components/browser/inspector/copy-link-menu";
 import { MetadataForm } from "@/components/browser/inspector/metadata-form";
 import { ObjectDetails } from "@/components/browser/inspector/object-details";
 import { ObjectPreview } from "@/components/browser/object-preview";
@@ -30,6 +31,8 @@ export interface ObjectInspectorProps {
   bucket: string;
   objectKey: string;
   permissions: BrowserPermissions;
+  /** Admins may create 7-day presigned links. */
+  isAdmin?: boolean;
   onClose: () => void;
   onDownload: (key: string) => void;
   onDeleted: () => void;
@@ -47,6 +50,7 @@ export function ObjectInspector({
   bucket,
   objectKey,
   permissions,
+  isAdmin = false,
   onClose,
   onDownload,
   onDeleted,
@@ -91,22 +95,6 @@ export function ObjectInspector({
       }),
     [queryClient, connection.id, bucket, objectKey],
   );
-
-  const handleCopyPresigned = async () => {
-    try {
-      const { url } = await objectsApi.presignGet({
-        connectionId: connection.id,
-        bucket,
-        key: objectKey,
-        expiresIn: 3600,
-      });
-
-      await navigator.clipboard.writeText(url);
-      toast.success("Copied 1h presigned URL");
-    } catch {
-      toast.error("Failed to copy URL");
-    }
-  };
 
   const handleDelete = async () => {
     try {
@@ -181,10 +169,13 @@ export function ObjectInspector({
               <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
               <span>Download</span>
             </Button>
-            <Button variant="outline" size="toolbar" onClick={() => void handleCopyPresigned()}>
-              <Copy strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>1h URL</span>
-            </Button>
+            <CopyLinkMenu
+              connectionId={connection.id}
+              bucket={bucket}
+              objectKey={objectKey}
+              publicBaseUrl={connection.publicBaseUrl}
+              isAdmin={isAdmin}
+            />
             <HintTooltip
               content={permissions.reason("share")}
               wrapDisabled={!permissions.can("share")}

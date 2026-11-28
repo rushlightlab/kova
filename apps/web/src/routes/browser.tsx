@@ -712,6 +712,7 @@ export function BrowserPage() {
           bucket={activeBucket}
           objectKey={inspectedKey}
           permissions={permissions}
+          isAdmin={user.role === "admin"}
           onDirtyChange={setInspectorDirty}
           onClose={() => requestInspect(null)}
           onDownload={(k) => void handleDownloadFile(k)}
