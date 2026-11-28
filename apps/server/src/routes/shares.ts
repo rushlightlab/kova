@@ -127,6 +127,66 @@ export function sanitizeShareSubPath(subPath: string): string | null {
   return trimmed;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
+}
+
+function parseHttpOrigin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+
+  try {
+    const parsed = new URL(raw);
+
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the public origin for `/s/:token` share links.
+ * In non-production setups where `KOVA_BASE_URL` is a loopback address, allows matching
+ * local dev origins (such as Vite on `:5173`) from `Origin` / `Referer`.
+ */
+export function resolveShareBaseUrl(headers: Headers, env: KovaEnv): string {
+  const configuredBase = env.KOVA_BASE_URL.replace(/\/+$/, "");
+  const configuredUrl = new URL(env.KOVA_BASE_URL);
+
+  if (!isLoopbackHostname(configuredUrl.hostname) || env.NODE_ENV === "production") {
+    return configuredBase;
+  }
+
+  const devOrigins = new Set<string>([
+    configuredUrl.origin,
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    `http://localhost:${env.KOVA_PORT}`,
+    `http://127.0.0.1:${env.KOVA_PORT}`,
+  ]);
+
+  const reqOrigin =
+    parseHttpOrigin(headers.get("origin")) ?? parseHttpOrigin(headers.get("referer"));
+
+  if (reqOrigin && devOrigins.has(reqOrigin)) {
+    return reqOrigin;
+  }
+
+  return configuredBase;
+}
+
 function passwordFingerprint(passwordHash: string | null): string {
   return createHash("sha256")
     .update(passwordHash ?? "")
@@ -188,7 +248,7 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
 
     const rows = await db.select().from(shareLinks).orderBy(desc(shareLinks.createdAt));
     const now = Date.now();
-    const baseUrl = env.KOVA_BASE_URL.replace(/\/+$/, "");
+    const baseUrl = resolveShareBaseUrl(c.req.raw.headers, env);
 
     interface ParsedShareRule {
       connectionId: string;
@@ -443,12 +503,14 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       },
     });
 
+    const baseUrl = resolveShareBaseUrl(c.req.raw.headers, env);
+
     return c.json(
       {
         share: {
           id: created!.id,
           token: created!.token,
-          url: `${env.KOVA_BASE_URL.replace(/\/+$/, "")}/s/${created!.token}`,
+          url: `${baseUrl}/s/${created!.token}`,
           targetKind: created!.targetKind,
           mode: created!.mode,
           passwordProtected: Boolean(passwordHash),
@@ -595,7 +657,7 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       },
     });
 
-    const baseUrl = env.KOVA_BASE_URL.replace(/\/+$/, "");
+    const baseUrl = resolveShareBaseUrl(c.req.raw.headers, env);
 
     return c.json({ share: toShareDto(updated, baseUrl) });
   });

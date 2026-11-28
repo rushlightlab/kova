@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, sharesApi, type ShareLinkDto } from "@/lib/api";
+import { resolveShareUrl } from "@/lib/share-url";
 
 const SHARE_FILTERS: FacetedFilterConfig[] = [
   {
@@ -89,6 +90,7 @@ export function SharesPanel() {
         header: ({ column }) => <DataTableColumnHeader column={column} title="Target" />,
         cell: ({ row }) => {
           const s = row.original;
+          const shareUrl = resolveShareUrl(s);
 
           return (
             <div className="min-w-0 space-y-0.5">
@@ -99,7 +101,7 @@ export function SharesPanel() {
                 </span>
               </div>
               <div className="max-w-[280px] truncate font-mono text-[10px] text-muted-foreground">
-                {s.url}
+                {shareUrl}
               </div>
             </div>
           );
@@ -184,7 +186,7 @@ export function SharesPanel() {
                 size="xs"
                 className="h-7 px-2"
                 onClick={() => {
-                  void navigator.clipboard.writeText(s.url);
+                  void navigator.clipboard.writeText(resolveShareUrl(s));
                   toast.success("Copied share link");
                 }}
               >

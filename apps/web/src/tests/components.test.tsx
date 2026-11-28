@@ -22,6 +22,7 @@ import {
   type ShareLinkDto,
 } from "@/lib/api";
 import { toFriendlyError } from "@/lib/errors";
+import { resolveShareUrl } from "@/lib/share-url";
 import { ThemeProvider } from "@/lib/theme";
 import { formatBytes } from "@/lib/uploader";
 
@@ -533,5 +534,39 @@ Share a read-only or upload+read link without exposing S3 credentials.
 
     fireEvent.click(screen.getByRole("button", { name: "Unpin audio" }));
     expect(onDeleteBookmark).toHaveBeenCalledWith("b1");
+  });
+
+  it("resolves share URLs against browser origin only when server returned a loopback URL", () => {
+    expect(
+      resolveShareUrl(
+        { token: "tok123", url: "http://localhost:3000/s/tok123" },
+        "http://localhost:5173",
+      ),
+    ).toBe("http://localhost:5173/s/tok123");
+
+    expect(
+      resolveShareUrl(
+        { token: "tok123", url: "http://localhost:3000/s/tok123" },
+        "https://files.example.com",
+      ),
+    ).toBe("https://files.example.com/s/tok123");
+
+    expect(
+      resolveShareUrl(
+        { token: "tok123", url: "https://files.example.com/s/tok123" },
+        "http://localhost:5173",
+      ),
+    ).toBe("https://files.example.com/s/tok123");
+
+    expect(
+      resolveShareUrl(
+        { token: "tok123", url: "http://localhost:3000/s/tok123" },
+        "http://localhost:3000",
+      ),
+    ).toBe("http://localhost:3000/s/tok123");
+
+    expect(
+      resolveShareUrl({ token: "tok123", url: "not-a-valid-url" }, "https://files.example.com"),
+    ).toBe("https://files.example.com/s/tok123");
   });
 });

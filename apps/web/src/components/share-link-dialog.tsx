@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ApiError, sharesApi, type ShareLinkDto } from "@/lib/api";
+import { resolveShareUrl } from "@/lib/share-url";
 
 type ShareUpdateBody = Parameters<typeof sharesApi.update>[1];
 
@@ -270,9 +271,12 @@ function ShareLinkDialogInner({
         await onChanged();
 
         if (trimmedPasscode) {
-          await navigator.clipboard?.writeText(res.share.url).catch(() => {});
+          const resolvedUrl = resolveShareUrl(res.share);
+
+          await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
+
           setCreatedResult({
-            url: res.share.url,
+            url: resolvedUrl,
             passcode: trimmedPasscode,
             isEdit: true,
           });
@@ -305,9 +309,13 @@ function ShareLinkDialogInner({
         });
 
         await onChanged();
-        await navigator.clipboard?.writeText(res.share.url).catch(() => {});
+
+        const resolvedUrl = resolveShareUrl(res.share);
+
+        await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
+
         setCreatedResult({
-          url: res.share.url,
+          url: resolvedUrl,
           passcode: trimmedPasscode || null,
           isEdit: false,
         });
@@ -440,6 +448,7 @@ function ShareLinkDialogInner({
 
   const fixedTarget = Boolean(existingShare || target);
   const displayTarget = formatTargetDisplay(bucket, prefix, resolvedTargetKind);
+  const existingShareUrl = existingShare ? resolveShareUrl(existingShare) : "";
 
   return (
     <>
@@ -487,14 +496,14 @@ function ShareLinkDialogInner({
                 <div className="space-y-2 border-t border-border/70 pt-2">
                   <div className="flex items-center gap-2">
                     <span className="min-w-0 flex-1 truncate rounded border border-border bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground">
-                      {existingShare.url}
+                      {existingShareUrl}
                     </span>
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
                       onClick={() =>
-                        void copyWithFeedback(existingShare.url, "existing-url", "Copied share URL")
+                        void copyWithFeedback(existingShareUrl, "existing-url", "Copied share URL")
                       }
                     >
                       {copiedKey === "existing-url" ? (

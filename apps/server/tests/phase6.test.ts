@@ -7,7 +7,7 @@ import { createSecretCrypto } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
 import { getEnv } from "../src/env";
-import { sanitizeShareSubPath } from "../src/routes/shares";
+import { resolveShareBaseUrl, sanitizeShareSubPath } from "../src/routes/shares";
 import { S3ClientPool } from "../src/storage/client-pool";
 import { makeMockS3Factory, readJson } from "./test-helpers";
 
@@ -338,5 +338,153 @@ describe("Phase 6 RBAC Users, Scoped Shares & Audit Activity Log", () => {
     const csvText = await csvRes.text();
     expect(csvText).toContain("share.update");
     expect(csvText).toContain("settings.audit_policy");
+  });
+
+  it("resolves share base URL to local dev origin when KOVA_BASE_URL is loopback", () => {
+    const devEnv = getEnv({
+      NODE_ENV: "development",
+      KOVA_ENCRYPTION_KEY: TEST_KEY,
+      KOVA_BASE_URL: "http://localhost:3000",
+      KOVA_DB_PATH: ":memory:",
+    });
+
+    expect(resolveShareBaseUrl(new Headers({ origin: "http://localhost:5173" }), devEnv)).toBe(
+      "http://localhost:5173",
+    );
+
+    expect(
+      resolveShareBaseUrl(
+        new Headers({ referer: "http://127.0.0.1:5173/settings/shares" }),
+        devEnv,
+      ),
+    ).toBe("http://127.0.0.1:5173");
+
+    expect(resolveShareBaseUrl(new Headers({ origin: "https://evil.example" }), devEnv)).toBe(
+      "http://localhost:3000",
+    );
+
+    const explicitDevEnv = getEnv({
+      NODE_ENV: "development",
+      KOVA_ENCRYPTION_KEY: TEST_KEY,
+      KOVA_BASE_URL: "https://kova.example.com",
+      KOVA_DB_PATH: ":memory:",
+    });
+
+    expect(
+      resolveShareBaseUrl(new Headers({ origin: "http://localhost:5173" }), explicitDevEnv),
+    ).toBe("https://kova.example.com");
+
+    const prodEnv = getEnv({
+      NODE_ENV: "production",
+      KOVA_ENCRYPTION_KEY: TEST_KEY,
+      KOVA_BASE_URL: "http://localhost:3000",
+      KOVA_DB_PATH: ":memory:",
+    });
+
+    expect(resolveShareBaseUrl(new Headers({ origin: "http://localhost:5173" }), prodEnv)).toBe(
+      "http://localhost:3000",
+    );
+  });
+
+  it("returns active dev origin share URLs across POST, GET, and PATCH /api/shares", async () => {
+    const devEnv = getEnv({
+      NODE_ENV: "development",
+      KOVA_ENCRYPTION_KEY: TEST_KEY,
+      KOVA_BASE_URL: "http://localhost:3000",
+      KOVA_DB_PATH: ":memory:",
+    });
+
+    dbHandle = createDatabase(devEnv);
+    await runAutoMigrations(dbHandle);
+    const auth = createAuth(dbHandle.db, devEnv);
+    const crypto = createSecretCrypto(TEST_KEY);
+    const storageCache = new StorageCache();
+
+    const clientPool = new S3ClientPool(
+      crypto,
+      makeMockS3Factory(async () => ({})),
+    );
+
+    const app = createApp({ env: devEnv, dbHandle, auth, crypto, clientPool, storageCache });
+
+    const setupRes = await app.request("/api/auth/setup", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost:5173" },
+      body: JSON.stringify({
+        name: "Abraham",
+        email: "abraham@rushlightlab.com",
+        password: "KovaAdmin#2026!",
+      }),
+    });
+
+    expect(setupRes.status).toBe(201);
+    const adminCookie = setupRes.headers.get("set-cookie")!;
+
+    const connRes = await app.request("/api/connections", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: adminCookie,
+        origin: "http://localhost:5173",
+      },
+      body: JSON.stringify({
+        name: "dev-r2",
+        provider: "cloudflare-r2",
+        region: "auto",
+        accessKeyId: "AKIA1234",
+        secretAccessKey: "SECRET1234",
+      }),
+    });
+
+    expect(connRes.status).toBe(201);
+    const { connection } = await readJson<{ connection: { id: string } }>(connRes);
+
+    const createRes = await app.request("/api/shares", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: adminCookie,
+        origin: "http://localhost:5173",
+      },
+      body: JSON.stringify({
+        connectionId: connection.id,
+        bucket: "assets",
+        prefix: "public/",
+        mode: "download",
+      }),
+    });
+
+    expect(createRes.status).toBe(201);
+
+    const createdJson = await readJson<{ share: { id: string; token: string; url: string } }>(
+      createRes,
+    );
+
+    expect(createdJson.share.url).toBe(`http://localhost:5173/s/${createdJson.share.token}`);
+
+    const listRes = await app.request("/api/shares", {
+      headers: {
+        cookie: adminCookie,
+        referer: "http://localhost:5173/settings/shares",
+      },
+    });
+
+    expect(listRes.status).toBe(200);
+    const listJson = await readJson<{ shares: Array<{ id: string; url: string }> }>(listRes);
+    expect(listJson.shares[0]?.url).toBe(`http://localhost:5173/s/${createdJson.share.token}`);
+
+    const patchRes = await app.request(`/api/shares/${createdJson.share.id}`, {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        cookie: adminCookie,
+        origin: "http://localhost:5173",
+      },
+      body: JSON.stringify({ password: "new-pass-2026" }),
+    });
+
+    expect(patchRes.status).toBe(200);
+    const patchedJson = await readJson<{ share: { url: string } }>(patchRes);
+    expect(patchedJson.share.url).toBe(`http://localhost:5173/s/${createdJson.share.token}`);
   });
 });

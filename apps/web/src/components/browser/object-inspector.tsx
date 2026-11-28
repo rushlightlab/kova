@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, objectsApi, sharesApi, type ConnectionDto } from "@/lib/api";
+import { resolveShareUrl } from "@/lib/share-url";
 import { formatBytes } from "@/lib/uploader";
 
 const SHORT_MIME_LABELS = new Map<string, string>(
@@ -89,6 +90,8 @@ export function ObjectInspector({
       (!s.expiresAt || s.expiresAt > mountedAt) &&
       (!s.maxDownloads || s.downloadCount < s.maxDownloads),
   );
+
+  const activeShareUrl = activeShare ? resolveShareUrl(activeShare) : "";
 
   const presignQuery = useQuery({
     queryKey: ["object-preview-url", connection.id, bucket, objectKey],
@@ -410,7 +413,7 @@ export function ObjectInspector({
                     </div>
                   </div>
                   <div className="truncate rounded border border-border bg-background px-2 py-1 font-mono text-[10.5px] text-muted-foreground">
-                    {activeShare.url}
+                    {activeShareUrl}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
                     <span>
@@ -436,7 +439,7 @@ export function ObjectInspector({
                         variant="outline"
                         size="xs"
                         onClick={() => {
-                          void navigator.clipboard.writeText(activeShare.url);
+                          void navigator.clipboard.writeText(activeShareUrl);
                           toast.success("Copied share link");
                         }}
                       >
