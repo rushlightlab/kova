@@ -92,6 +92,7 @@ export function createApp(options: CreateAppOptions) {
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/objects/zip" ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
+      (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/zip")) ||
       (reqPath.startsWith("/api/connections/") && reqPath.endsWith("/icon"));
 
     if (skipCompression) {

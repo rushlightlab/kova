@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
+import { unzipSync } from "fflate";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth/index";
 import { StorageCache } from "../src/cache/storage-cache";
@@ -521,5 +522,90 @@ describe("Phase 8 SEC: share downloads and ownership", () => {
 
     const orphan = await h.app.request(`/api/public/shares/${share.token}`);
     expect(orphan.status).toBe(404);
+  });
+});
+
+describe("Phase 8 SEC: public folder ZIP and pagination", () => {
+  it("streams a ZIP of the shared folder only and counts it as one download", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    const enc = (t: string) => new TextEncoder().encode(t);
+    h.store.set("docs/a.txt", { body: enc("alpha"), contentType: "text/plain", etag: '"a"' });
+    h.store.set("docs/sub/b.txt", { body: enc("beta"), contentType: "text/plain", etag: '"b"' });
+    h.store.set("private/secret.txt", { body: enc("no"), contentType: "text/plain", etag: '"c"' });
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+      maxDownloads: 5,
+    });
+
+    const res = await h.app.request(`/api/public/shares/${share.token}/zip`);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/zip");
+
+    const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
+
+    expect(Object.keys(files).sort()).toEqual(["a.txt", "sub/b.txt"]);
+    expect(new TextDecoder().decode(files["sub/b.txt"])).toBe("beta");
+
+    const [row] = await h.dbHandle.db.select().from(shareLinks).where(eq(shareLinks.id, share.id));
+    expect(row?.downloadCount).toBe(1);
+
+    const subZip = await h.app.request(`/api/public/shares/${share.token}/zip?subPath=sub/`);
+    expect(Object.keys(unzipSync(new Uint8Array(await subZip.arrayBuffer())))).toEqual(["b.txt"]);
+  });
+
+  it("refuses ZIP downloads on upload-only links", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "inbox/",
+      mode: "upload",
+    });
+
+    expect((await h.app.request(`/api/public/shares/${share.token}/zip`)).status).toBe(403);
+  });
+
+  it("pages the public folder listing with a continuation token", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    for (let i = 0; i < 501; i++) {
+      const name = `docs/file-${String(i).padStart(3, "0")}.txt`;
+      h.store.set(name, { body: new Uint8Array([1]), contentType: "text/plain", etag: '"x"' });
+    }
+
+    const share = await createShare(h, adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefix: "docs/",
+      mode: "download",
+    });
+
+    const first = await readJson<{ objects: unknown[]; nextContinuationToken: string | null }>(
+      await h.app.request(`/api/public/shares/${share.token}`),
+    );
+
+    expect(first.objects).toHaveLength(500);
+    expect(first.nextContinuationToken).toBeTruthy();
+
+    const second = await readJson<{
+      objects: Array<{ name: string }>;
+      nextContinuationToken: string | null;
+    }>(
+      await h.app.request(
+        `/api/public/shares/${share.token}?continuationToken=${encodeURIComponent(first.nextContinuationToken!)}`,
+      ),
+    );
+
+    expect(second.objects.map((o) => o.name)).toEqual(["file-500.txt"]);
+    expect(second.nextContinuationToken).toBeNull();
   });
 });

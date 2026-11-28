@@ -41,6 +41,7 @@ import {
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
 import { objectExists } from "../storage/object-exists";
+import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
 import {
   fileExtension,
   MAX_SINGLE_PUT_BYTES,
@@ -129,6 +130,8 @@ const publicUploadSchema = z.object({
 });
 
 const MAX_UNIQUE_NAME_ATTEMPTS = 20;
+const PUBLIC_LIST_PAGE_SIZE = 500;
+const MAX_PUBLIC_ZIP_FILES = 1000;
 
 type ShareRow = typeof shareLinks.$inferSelect;
 
@@ -1033,16 +1036,19 @@ export function createPublicSharesRoutes(deps: {
       const basePrefix = folderBasePrefix(share);
       const fullPrefix = `${basePrefix}${safeSub}`;
 
+      const continuationToken = c.req.query("continuationToken")?.slice(0, 2048) || undefined;
+
       const res = await client.send(
         new ListObjectsV2Command({
           Bucket: share.bucket,
           Prefix: fullPrefix || undefined,
           Delimiter: "/",
-          MaxKeys: 500,
+          MaxKeys: PUBLIC_LIST_PAGE_SIZE,
+          ContinuationToken: continuationToken,
         }),
       );
 
-      const stripBase = (k: string) => (k.startsWith(basePrefix) ? k.slice(basePrefix.length) : k);
+      const stripBase = (k: string) => k.slice(basePrefix.length);
 
       return c.json({
         locked: false,
@@ -1051,9 +1057,10 @@ export function createPublicSharesRoutes(deps: {
         expiresAt: share.expiresAt,
         upload: uploadLimits,
         subPath: safeSub,
+        nextContinuationToken: res.IsTruncated ? (res.NextContinuationToken ?? null) : null,
         prefixes: (res.CommonPrefixes ?? [])
           .map((p) => p.Prefix)
-          .filter((p): p is string => Boolean(p))
+          .filter((p): p is string => Boolean(p?.startsWith(basePrefix)))
           .map(stripBase),
         objects: (res.Contents ?? [])
           .filter((o): o is NonNullable<typeof o> & { Key: string } =>
@@ -1261,6 +1268,110 @@ export function createPublicSharesRoutes(deps: {
     );
 
     return c.redirect(url, 302);
+  });
+
+  // Streamed ZIP of a shared folder (or one of its sub-folders); counts as one download
+  app.get("/:token/zip", async (c) => {
+    const token = c.req.param("token");
+    const { share, unavailable } = await resolveActiveShare(token, "objects:read");
+
+    if (!share) return c.json(unavailable, unavailable.status);
+
+    if (share.mode === "upload" || share.targetKind === "object") {
+      return c.json({ error: "ZIP downloads are not available on this link" }, 403);
+    }
+
+    if (!isUnlocked(c, share)) {
+      return c.json({ error: "Passcode required", code: "LOCKED" }, 401);
+    }
+
+    const safeSub = sanitizeShareSubPath(c.req.query("subPath") ?? "");
+
+    if (safeSub === null || (safeSub !== "" && !safeSub.endsWith("/"))) {
+      return c.json({ error: "Invalid path", code: "INVALID_PATH" }, 400);
+    }
+
+    const [conn] = await db
+      .select()
+      .from(connections)
+      .where(eq(connections.id, share.connectionId))
+      .limit(1);
+
+    if (!conn) {
+      return c.json({ error: "Share target unavailable" }, 404);
+    }
+
+    const client = clientPool.getClient(conn);
+    const zipRoot = `${folderBasePrefix(share)}${safeSub}`;
+    const entries: Array<{ key: string; name: string }> = [];
+    let totalBytes = 0;
+
+    try {
+      let continuationToken: string | undefined;
+
+      do {
+        const res = await client.send(
+          new ListObjectsV2Command({
+            Bucket: share.bucket,
+            Prefix: zipRoot || undefined,
+            MaxKeys: 1000,
+            ContinuationToken: continuationToken,
+          }),
+        );
+
+        for (const obj of res.Contents ?? []) {
+          if (!obj.Key || obj.Key.endsWith("/") || !obj.Key.startsWith(zipRoot)) continue;
+
+          entries.push({ key: obj.Key, name: obj.Key.slice(zipRoot.length) });
+          totalBytes += obj.Size ?? 0;
+        }
+
+        if (entries.length > MAX_PUBLIC_ZIP_FILES || totalBytes > MAX_ZIP_TOTAL_BYTES) {
+          return c.json(
+            {
+              error: `This folder is too large to download as one ZIP (limit ${MAX_PUBLIC_ZIP_FILES} files / 512 MiB).`,
+              code: "PAYLOAD_TOO_LARGE",
+            },
+            413,
+          );
+        }
+
+        continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+      } while (continuationToken);
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (entries.length === 0) {
+      return c.json({ error: "This folder is empty", code: "NOT_FOUND" }, 404);
+    }
+
+    if (!(await reserveDownloadSlot(share.id))) {
+      return c.json(SHARE_LIMIT_REACHED, SHARE_LIMIT_REACHED.status);
+    }
+
+    await recordShareDownload(c, share, conn, zipRoot, "zip", {
+      files_count: entries.length,
+      size_bytes: totalBytes,
+    });
+
+    const folderName = zipRoot.replace(/\/+$/, "").split("/").pop() || share.bucket;
+
+    const filename = sanitizeDispositionFilename(
+      `${folderName}.zip`.replace(/[^A-Za-z0-9._ -]/g, "_"),
+    );
+
+    return new Response(createZipStream({ client, bucket: share.bucket, entries }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   });
 
   // Prefix-jailed public upload presign (for mode: upload | both on folder shares)

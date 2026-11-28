@@ -9,10 +9,9 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
-import { Zip, ZipPassThrough } from "fflate";
 import { Hono } from "hono";
 import { z } from "zod";
-import { isSafeObjectKey, sanitizeDispositionFilename, stripControlChars } from "@kova/shared";
+import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
@@ -24,6 +23,9 @@ import { deleteObjectIndexEntries, upsertObjectIndexEntry } from "../search/inde
 import { etagMatches } from "../http/etag";
 import type { S3ClientPool } from "../storage/client-pool";
 import { extractS3ErrorInfo, normalizeS3Error } from "../storage/errors";
+import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
+
+export { sanitizeZipEntryName } from "../storage/zip-stream";
 
 const presignGetSchema = z.object({
   connectionId: z.string().min(1),
@@ -94,8 +96,6 @@ const updateMetadataSchema = z.object({
   metadata: z.record(z.string(), z.string()).default({}),
 });
 
-const MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024; // 512 MiB aggregate cap per ZIP download
-
 const INLINE_SAFE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -141,57 +141,6 @@ function parentPrefixOf(key: string): string {
 
 function encodeCopySource(bucket: string, key: string): string {
   return `${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
-}
-
-/**
- * Normalizes S3 keys into safe relative archive entry names without `..`,
- * backslashes, leading slashes, Windows drive letters, or duplicates.
- */
-export function sanitizeZipEntryName(key: string, usedNames: Set<string>): string {
-  const parts = key
-    .replace(/\\/g, "/")
-    .split("/")
-    .map((seg) => stripControlChars(seg))
-    .filter((seg) => seg !== "" && seg !== "." && seg !== "..");
-
-  if (parts.length > 0 && /^[A-Za-z]:/.test(parts[0]!)) {
-    const stripped = parts[0]!.replace(/^[A-Za-z]:/, "");
-
-    if (stripped) {
-      parts[0] = stripped;
-    } else {
-      parts.shift();
-    }
-  }
-
-  const base = parts.join("/") || "file";
-
-  if (!usedNames.has(base)) {
-    usedNames.add(base);
-
-    return base;
-  }
-
-  const slashIdx = base.lastIndexOf("/");
-  const dir = slashIdx === -1 ? "" : base.slice(0, slashIdx + 1);
-  const file = slashIdx === -1 ? base : base.slice(slashIdx + 1);
-  const dotIdx = file.lastIndexOf(".");
-  const stem = dotIdx <= 0 ? file : file.slice(0, dotIdx);
-  const ext = dotIdx <= 0 ? "" : file.slice(dotIdx);
-
-  let counter = 2;
-
-  while (true) {
-    const candidate = `${dir}${stem} (${counter})${ext}`;
-
-    if (!usedNames.has(candidate)) {
-      usedNames.add(candidate);
-
-      return candidate;
-    }
-
-    counter++;
-  }
 }
 
 export function createObjectsRoutes(deps: {
@@ -971,111 +920,12 @@ export function createObjectsRoutes(deps: {
     }
 
     const safeFilename = sanitizeDispositionFilename(filename.replace(/[^A-Za-z0-9._-]/g, "_"));
-    const usedNames = new Set<string>();
-    const outChunks: Uint8Array[] = [];
-    const abortController = new AbortController();
-    let zipError: Error | null = null;
-    let zipEnded = false;
 
-    const zip = new Zip((err, data, final) => {
-      if (err) {
-        zipError = err;
-
-        return;
-      }
-
-      if (data && data.length > 0) {
-        outChunks.push(data);
-      }
-
-      if (final) {
-        zipEnded = true;
-      }
+    const stream = createZipStream({
+      client,
+      bucket,
+      entries: uniqueKeys.map((key) => ({ key, name: key })),
     });
-
-    let keyIndex = 0;
-    let currentEntry: ZipPassThrough | null = null;
-
-    let currentReader: {
-      read: () => Promise<{ done: boolean; value?: Uint8Array }>;
-      cancel: () => Promise<void>;
-    } | null = null;
-
-    const stream = new ReadableStream<Uint8Array>(
-      {
-        async pull(controller) {
-          try {
-            while (outChunks.length === 0 && !zipEnded && !zipError) {
-              if (!currentReader) {
-                if (keyIndex >= uniqueKeys.length) {
-                  zip.end();
-                  break;
-                }
-
-                const key = uniqueKeys[keyIndex++]!;
-
-                const obj = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
-                  abortSignal: abortController.signal,
-                });
-
-                const entry = new ZipPassThrough(sanitizeZipEntryName(key, usedNames));
-                zip.add(entry);
-
-                if (obj.Body) {
-                  currentEntry = entry;
-                  currentReader = obj.Body.transformToWebStream().getReader();
-                } else {
-                  entry.push(new Uint8Array(0), true);
-                }
-              } else {
-                const { done, value } = await currentReader.read();
-
-                if (done) {
-                  currentEntry?.push(new Uint8Array(0), true);
-                  currentReader = null;
-                  currentEntry = null;
-                } else if (value && value.byteLength > 0) {
-                  currentEntry?.push(value, false);
-                }
-              }
-            }
-
-            if (zipError) {
-              controller.error(zipError);
-
-              return;
-            }
-
-            if (outChunks.length > 0) {
-              controller.enqueue(outChunks.shift()!);
-
-              return;
-            }
-
-            if (zipEnded) {
-              controller.close();
-            }
-          } catch (err) {
-            abortController.abort();
-            controller.error(err);
-          }
-        },
-        async cancel() {
-          abortController.abort();
-
-          if (currentReader) {
-            try {
-              await currentReader.cancel();
-            } catch {
-              // Ignore stream cancel error during client disconnect
-            }
-
-            currentReader = null;
-          }
-        },
-      },
-      { highWaterMark: 1 },
-    );
 
     return new Response(stream, {
       status: 200,
