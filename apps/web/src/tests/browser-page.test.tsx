@@ -19,6 +19,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 interface RecordedRequest {
   method: string;
   path: string;
+  search: string;
   body: string | null;
 }
 
@@ -42,7 +43,7 @@ function json(body: Record<string, JsonValue>, status = 200): Response {
 }
 
 /** Fake Kova API: answers the browser's reads and records every request. */
-function installFakeApi() {
+function installFakeApi(listObjects: (url: URL) => Response = () => json(objectPage)) {
   const requests: RecordedRequest[] = [];
 
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -50,7 +51,7 @@ function installFakeApi() {
     const method = init?.method ?? "GET";
     const body = init?.body ? String(init.body) : null;
 
-    requests.push({ method, path: url.pathname, body });
+    requests.push({ method, path: url.pathname, body, search: url.search });
 
     switch (url.pathname) {
       case "/api/auth/me":
@@ -90,7 +91,7 @@ function installFakeApi() {
       case "/api/buckets":
         return json({ buckets: [{ name: "media" }] });
       case "/api/objects":
-        return json(objectPage);
+        return listObjects(url);
       case "/api/objects/delete":
         return json({ deleted: 2, failed: 0, errors: [] });
       case "/api/bookmarks":
@@ -268,5 +269,24 @@ describe("browser page", () => {
     renderBrowser();
 
     expect(await screen.findByText("login page")).toBeInTheDocument();
+  });
+
+  it("loads the next page with the continuation token near the end of the list", async () => {
+    const requests = installFakeApi((url) =>
+      url.searchParams.get("continuationToken") === "page-2"
+        ? json({
+            prefixes: [],
+            objects: [{ key: "z-last.txt", size: 5, etag: null, lastModified: null }],
+            nextContinuationToken: null,
+            isTruncated: false,
+          })
+        : json({ ...objectPage, nextContinuationToken: "page-2", isTruncated: true }),
+    );
+
+    renderBrowser();
+
+    expect(await screen.findByRole("button", { name: "z-last.txt" })).toBeInTheDocument();
+    expect(requests.some((r) => r.search.includes("continuationToken=page-2"))).toBe(true);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 });
