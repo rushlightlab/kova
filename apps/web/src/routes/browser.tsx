@@ -44,8 +44,11 @@ import {
   TypeFilterGroup,
 } from "@/components/browser/folder-summary";
 import { InspectorPanel } from "@/components/browser/inspector-panel";
+import { JobsTray } from "@/components/browser/jobs-tray";
 import { PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
-import { TransferTray } from "@/components/browser/transfer-tray";
+import { RenameFolderDialog } from "@/components/browser/rename-folder-dialog";
+import { RenameObjectDialog } from "@/components/browser/rename-object-dialog";
+import { TransferTray, TrayStack } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
 import { isSignedOutError, SessionErrorScreen } from "@/components/session-error";
@@ -58,15 +61,21 @@ import { useBrowserSelection } from "@/hooks/use-browser-selection";
 import { useBrowserShortcuts } from "@/hooks/use-browser-shortcuts";
 import { useInspectorResize } from "@/hooks/use-inspector-resize";
 import { useIsDesktop, useIsMobile } from "@/hooks/use-mobile";
+import { useObjectJobs } from "@/hooks/use-object-jobs";
+import { usePrefixPreview } from "@/hooks/use-prefix-preview";
 import { useUploads } from "@/hooks/use-uploads";
 import {
   ApiError,
   bookmarksApi,
   bucketsApi,
+  objectJobsApi,
   objectsApi,
   type BookmarkDto,
+  type JobDto,
+  type PrefixPreviewDto,
   type SearchHitDto,
 } from "@/lib/api";
+import { parseObjectJobParams } from "@kova/shared/object-jobs";
 import {
   buildBrowserRows,
   countByCategory,
@@ -79,6 +88,7 @@ import {
 import { collectDroppedFiles } from "@/lib/drop-files";
 import { downloadZip } from "@/lib/zip-download";
 import { isFileDrag, moveDestination } from "@/lib/move-drag";
+import { describePreviewCount } from "@/lib/object-jobs";
 import { createPasteNamer, shouldIgnoreGlobalKeys } from "@/lib/keyboard";
 import {
   bookmarksQueryOptions,
@@ -108,8 +118,51 @@ const LazyCommandPalette = lazy(() =>
 
 interface PendingMove {
   target: string;
+  /** Files, moved one by one with the synchronous rename API. */
   keys: string[];
-  skippedFolders: number;
+  /** Folders, moved by one background job. */
+  folders: string[];
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function describeMove(move: PendingMove): string {
+  const parts: string[] = [];
+
+  if (move.keys.length > 0) parts.push(plural(move.keys.length, "file"));
+
+  if (move.folders.length > 0) parts.push(plural(move.folders.length, "folder"));
+
+  return parts.join(" and ");
+}
+
+/** Object count for the folders in a drag-to-move confirmation. */
+function MoveFolderCount({
+  connectionId,
+  bucket,
+  folders,
+}: {
+  connectionId: string | null;
+  bucket: string | null;
+  folders: string[];
+}) {
+  const preview = usePrefixPreview(connectionId, bucket, folders, folders.length > 0);
+
+  if (folders.length === 0) return null;
+
+  const counted = preview.data ? describePreviewCount(preview.data) : null;
+
+  return (
+    <span className="mt-2 block text-xs" aria-live="polite">
+      {counted
+        ? `The ${folders.length === 1 ? "folder holds" : "folders hold"} ${counted.detail}, moved in the background.`
+        : preview.isError
+          ? "Everything inside the folders moves in the background."
+          : "Counting objects in the folders…"}
+    </span>
+  );
 }
 
 function minSpin(): Promise<void> {
@@ -146,6 +199,7 @@ export function BrowserPage() {
   const [gridColumns, setGridColumns] = useState(1);
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [pendingInspect, setPendingInspect] = useState<{ next: string | null } | null>(null);
+  const [renameKey, setRenameKey] = useState<string | null>(null);
   const isDesktop = useIsDesktop();
   const isMobile = useIsMobile();
   const inspectorResize = useInspectorResize();
@@ -280,6 +334,37 @@ export function BrowserPage() {
   });
 
   const { startUploads } = uploadsState;
+
+  // Folder deletes/moves, bulk renames and copies run as jobs; refresh listings when one ends.
+  const handleObjectJobFinished = (job: JobDto) => {
+    const params = parseObjectJobParams(job.params);
+
+    const gone = [
+      ...(job.type === "prefix-delete" ? params.prefixes : []),
+      ...params.moves.map((m) => m.from),
+    ];
+
+    const jobBucket = params.bucket || params.sourceBucket;
+
+    if (jobBucket === location.bucket) {
+      if (inspectedKey && gone.some((root) => inspectedKey.startsWith(root))) {
+        go({ file: null }, { replace: true });
+      }
+
+      const enclosing = gone.find((root) => prefix.startsWith(root));
+
+      if (enclosing) go({ prefix: parentPrefixOf(enclosing), file: null });
+    }
+
+    void queryClient.invalidateQueries({ queryKey: ["objects"] });
+    void queryClient.invalidateQueries({ queryKey: ["index-status"] });
+    void queryClient.invalidateQueries({ queryKey: ["object-jobs", "preview"] });
+  };
+
+  const objectJobs = useObjectJobs({
+    userId: meQuery.data?.user.id ?? null,
+    onFinished: handleObjectJobFinished,
+  });
 
   const setInspectedKey = (file: string | null) => go({ file }, { replace: true });
 
@@ -640,7 +725,7 @@ export function BrowserPage() {
     });
   };
 
-  const handleDeleteSelected = async () => {
+  const handleDeleteSelected = async (preview: PrefixPreviewDto | null) => {
     if (!activeConnection || !activeBucket || visibleSelectedKeys.size === 0) return;
 
     const keys: string[] = [];
@@ -649,6 +734,27 @@ export function BrowserPage() {
     for (const k of visibleSelectedKeys) {
       if (k.endsWith("/")) prefixes.push(k);
       else keys.push(k);
+    }
+
+    // Folders can hold any number of objects: delete them (and the files) as one background job.
+    if (prefixes.length > 0) {
+      try {
+        const { job } = await objectJobsApi.deleteFolders({
+          connectionId: activeConnection.id,
+          bucket: activeBucket,
+          prefixes,
+          keys,
+          estimatedTotal: preview && !preview.truncated ? preview.objects + keys.length : null,
+        });
+
+        objectJobs.track(job);
+        selection.clear();
+        toast.success(`Deleting ${plural(prefixes.length, "folder")} in the background`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Delete failed");
+      }
+
+      return;
     }
 
     try {
@@ -829,36 +935,57 @@ export function BrowserPage() {
     }
   };
 
-  // Dragging a selected row drags the whole visible selection; folders can't be moved yet.
+  // Dragging a selected row drags the whole visible selection (files and folders).
   const getDragKeys = permissions.can("rename")
-    ? (item: BrowserItemRow) => {
-        if (visibleSelectedKeys.has(item.key)) return [...visibleSelectedKeys];
-
-        return item.kind === "file" ? [item.key] : null;
-      }
+    ? (item: BrowserItemRow) =>
+        visibleSelectedKeys.has(item.key) ? [...visibleSelectedKeys] : [item.key]
     : undefined;
 
   const handleMoveDrop = (target: string, keys: string[]) => {
     const files = keys.filter((k) => !k.endsWith("/") && parentPrefixOf(k) !== target);
-    const skippedFolders = keys.filter((k) => k.endsWith("/")).length;
 
-    if (files.length === 0) {
+    // A folder can't move into itself, a subfolder of itself, or where it already is.
+    const folders = keys.filter(
+      (k) => k.endsWith("/") && !target.startsWith(k) && parentPrefixOf(k) !== target,
+    );
+
+    if (files.length === 0 && folders.length === 0) {
       toast.info(
-        skippedFolders > 0 ? "Moving folders isn't supported yet" : "Already in that folder",
+        keys.some((k) => k.endsWith("/") && target.startsWith(k))
+          ? "A folder can't be moved into itself"
+          : "Already in that folder",
       );
 
       return;
     }
 
-    setPendingMove({ target, keys: files, skippedFolders });
+    setPendingMove({ target, keys: files, folders });
   };
 
   const performMove = async () => {
     if (!activeConnection || !activeBucket || !pendingMove) return;
 
-    const { target, keys } = pendingMove;
+    const { target, keys, folders } = pendingMove;
     let moved = 0;
     const failures: string[] = [];
+
+    if (folders.length > 0) {
+      try {
+        const { job } = await objectJobsApi.moveFolders({
+          connectionId: activeConnection.id,
+          sourceBucket: activeBucket,
+          destBucket: activeBucket,
+          moves: folders.map((from) => ({ from, to: moveDestination(from, target) })),
+        });
+
+        objectJobs.track(job);
+        toast.success(`Moving ${plural(folders.length, "folder")} in the background`);
+      } catch (err) {
+        failures.push(
+          `${plural(folders.length, "folder")}: ${err instanceof ApiError ? err.message : "move failed"}`,
+        );
+      }
+    }
 
     for (const key of keys) {
       const destKey = moveDestination(key, target);
@@ -1075,6 +1202,13 @@ export function BrowserPage() {
                 permissions={permissions}
                 onDownloadZip={() => void handleDownloadZip()}
                 onDeleteSelected={() => setConfirmDeleteOpen(true)}
+                onRename={() => {
+                  if (visibleSelectedKeys.size === 1) setRenameKey([...visibleSelectedKeys][0]!);
+                }}
+                renameDisabledReason={
+                  permissions.reason("rename") ??
+                  (visibleSelectedKeys.size === 1 ? null : "Select one file or folder to rename")
+                }
                 indexedCount={indexStatusQuery.data?.indexedCount ?? 0}
                 reindexing={reindexing}
                 onReindex={() => void handleReindexBucket()}
@@ -1199,20 +1333,34 @@ export function BrowserPage() {
                 </Button>
               )}
 
-              <TransferTray
-                uploads={uploadsState.uploads}
-                isPaused={uploadsState.isPaused}
-                onTogglePause={uploadsState.togglePause}
-                onCancel={uploadsState.cancel}
-                onRetry={uploadsState.retry}
-                onResolveConflict={uploadsState.resolveConflict}
-                replaceDeniedReason={
-                  permissions.can("edit")
-                    ? null
-                    : "Replacing an existing file needs edit access to this folder"
-                }
-                onClearFinished={uploadsState.clearFinished}
-              />
+              <TrayStack>
+                <JobsTray
+                  jobs={objectJobs.jobs}
+                  onCancel={(id) => {
+                    objectJobs.cancel(id).catch((err: Error) => {
+                      toast.error(
+                        err instanceof ApiError ? err.message : "Could not cancel the job",
+                      );
+                    });
+                  }}
+                  onDismiss={objectJobs.dismiss}
+                  onClearFinished={objectJobs.clearFinished}
+                />
+                <TransferTray
+                  uploads={uploadsState.uploads}
+                  isPaused={uploadsState.isPaused}
+                  onTogglePause={uploadsState.togglePause}
+                  onCancel={uploadsState.cancel}
+                  onRetry={uploadsState.retry}
+                  onResolveConflict={uploadsState.resolveConflict}
+                  replaceDeniedReason={
+                    permissions.can("edit")
+                      ? null
+                      : "Replacing an existing file needs edit access to this folder"
+                  }
+                  onClearFinished={uploadsState.clearFinished}
+                />
+              </TrayStack>
             </>
           )}
         </div>
@@ -1254,21 +1402,20 @@ export function BrowserPage() {
           if (!open) setPendingMove(null);
         }}
         variant="default"
-        title={
-          pendingMove
-            ? `Move ${pendingMove.keys.length} file${pendingMove.keys.length === 1 ? "" : "s"}?`
-            : "Move files?"
-        }
+        title={pendingMove ? `Move ${describeMove(pendingMove)}?` : "Move items?"}
         description={
           pendingMove && (
             <>
-              Move {pendingMove.keys.length === 1 ? "this file" : "these files"} to{" "}
+              Move {describeMove(pendingMove)} to{" "}
               <span className="font-mono text-foreground">
                 {activeBucket}/{pendingMove.target}
               </span>
               ?
-              {pendingMove.skippedFolders > 0 &&
-                ` ${pendingMove.skippedFolders} selected folder${pendingMove.skippedFolders === 1 ? "" : "s"} will stay where ${pendingMove.skippedFolders === 1 ? "it is" : "they are"}: moving folders isn't supported yet.`}
+              <MoveFolderCount
+                connectionId={activeConnection?.id ?? null}
+                bucket={activeBucket}
+                folders={pendingMove.folders}
+              />
             </>
           )
         }
@@ -1286,9 +1433,48 @@ export function BrowserPage() {
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
         keys={[...visibleSelectedKeys]}
+        connectionId={activeConnection?.id ?? null}
         bucket={activeBucket}
         onConfirm={handleDeleteSelected}
       />
+
+      {activeConnection && activeBucket && renameKey?.endsWith("/") && (
+        <RenameFolderDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRenameKey(null);
+          }}
+          connection={activeConnection}
+          bucket={activeBucket}
+          folderPrefix={renameKey}
+          canOverwrite={permissions.can("edit")}
+          onStarted={(job) => {
+            objectJobs.track(job);
+            selection.clear();
+          }}
+        />
+      )}
+
+      {activeConnection && activeBucket && renameKey && !renameKey.endsWith("/") && (
+        <RenameObjectDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRenameKey(null);
+          }}
+          connectionId={activeConnection.id}
+          bucket={activeBucket}
+          objectKey={renameKey}
+          onRenamed={(newKey) => {
+            if (inspectedKey === renameKey) setInspectedKey(newKey);
+
+            selection.clear();
+            refreshIndexStatus(activeConnection.id, activeBucket);
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.objectsInBucket(activeConnection.id, activeBucket),
+            });
+          }}
+        />
+      )}
 
       {cmdOpen && (
         <Suspense fallback={null}>

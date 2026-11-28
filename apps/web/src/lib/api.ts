@@ -1042,6 +1042,48 @@ export const jobsApi = {
   },
 };
 
+/** Object count/bytes under folders; `truncated` means "at least `objects`". */
+export interface PrefixPreviewDto {
+  objects: number;
+  bytes: number;
+  truncated: boolean;
+  limit: number;
+}
+
+export type FolderMoveConflictDto = "skip" | "overwrite";
+
+/** Long-running object operations that run as background jobs. */
+export const objectJobsApi = {
+  preview: (body: { connectionId: string; bucket: string; prefixes: string[] }) =>
+    apiFetch<PrefixPreviewDto>("/api/object-jobs/preview", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteFolders: (body: {
+    connectionId: string;
+    bucket: string;
+    prefixes: string[];
+    keys?: string[];
+    estimatedTotal?: number | null;
+  }) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/delete", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  moveFolders: (body: {
+    connectionId: string;
+    sourceBucket: string;
+    destBucket: string;
+    moves: Array<{ from: string; to: string }>;
+    onConflict?: FolderMoveConflictDto;
+    estimatedTotal?: number | null;
+  }) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/move", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+};
+
 export const userAccessApi = {
   disable: (id: string) =>
     apiFetch<{ ok: boolean; revokedSessions: number }>(

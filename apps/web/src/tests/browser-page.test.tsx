@@ -42,8 +42,19 @@ function json(body: Record<string, JsonValue>, status = 200): Response {
   });
 }
 
+type RouteHandler = (url: URL, body: string | null) => Response;
+
+/** Extra fake endpoints by path, checked before the built-in ones. */
+type FakeRoutes = Record<string, RouteHandler>;
+
+/** A job row as `/api/jobs` returns it. */
+type FakeJob = Record<string, JsonValue>;
+
 /** Fake Kova API: answers the browser's reads and records every request. */
-function installFakeApi(listObjects: (url: URL) => Response = () => json(objectPage)) {
+function installFakeApi(
+  listObjects: (url: URL) => Response = () => json(objectPage),
+  routes: FakeRoutes = {},
+) {
   const requests: RecordedRequest[] = [];
 
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -52,6 +63,10 @@ function installFakeApi(listObjects: (url: URL) => Response = () => json(objectP
     const body = init?.body ? String(init.body) : null;
 
     requests.push({ method, path: url.pathname, body, search: url.search });
+
+    const route = routes[url.pathname];
+
+    if (route) return route(url, body);
 
     switch (url.pathname) {
       case "/api/auth/me":
@@ -98,6 +113,8 @@ function installFakeApi(listObjects: (url: URL) => Response = () => json(objectP
         return json({ bookmarks: [] });
       case "/api/shares":
         return json({ shares: [] });
+      case "/api/jobs":
+        return json({ jobs: [], active: 0, queued: 0 });
       default:
         if (url.pathname.endsWith("/index-status")) {
           return json({ indexedCount: 0, lastIndexedAt: null });
@@ -108,6 +125,55 @@ function installFakeApi(listObjects: (url: URL) => Response = () => json(objectP
   });
 
   return requests;
+}
+
+function jobJson(overrides: FakeJob) {
+  return {
+    id: "job-1",
+    type: "prefix-delete",
+    status: "queued",
+    lockKey: null,
+    progressCurrent: 0,
+    progressTotal: null,
+    params: { connectionId: "c1", bucket: "media", prefixes: ["docs/"] },
+    result: null,
+    error: null,
+    createdBy: "u1",
+    createdByName: "Admin",
+    createdAt: 0,
+    startedAt: null,
+    finishedAt: null,
+    updatedAt: 0,
+    cancelRequested: false,
+    ...overrides,
+  };
+}
+
+/** Preview, folder delete/move and job polling endpoints for the folder job flows. */
+function folderJobRoutes() {
+  return {
+    "/api/object-jobs/preview": () =>
+      json({ objects: 1284, bytes: 3_200_000, truncated: false, limit: 10_000 }),
+    "/api/object-jobs/delete": () => json({ job: jobJson({}) }, 202),
+    "/api/object-jobs/move": () =>
+      json({ job: jobJson({ id: "job-2", type: "prefix-move", params: {} }) }, 202),
+    "/api/jobs/job-1": () =>
+      json({
+        job: jobJson({
+          status: "succeeded",
+          progressCurrent: 1284,
+          progressTotal: 1284,
+          result: {
+            deleted: 1283,
+            failed: 1,
+            failures: [{ key: "docs/locked.txt", message: "Access Denied" }],
+            failuresTruncated: false,
+          },
+        }),
+      }),
+    "/api/jobs/job-2": () =>
+      json({ job: jobJson({ id: "job-2", type: "prefix-move", status: "running" }) }),
+  } satisfies FakeRoutes;
 }
 
 function renderBrowser() {
@@ -192,7 +258,7 @@ describe("browser page", () => {
   });
 
   it("selects all with Ctrl+A and deletes only the rows the filter shows", async () => {
-    const requests = installFakeApi();
+    const requests = installFakeApi(undefined, folderJobRoutes());
     renderBrowser();
 
     expect(await screen.findByRole("button", { name: "a.png" })).toBeInTheDocument();
@@ -210,13 +276,15 @@ describe("browser page", () => {
 
     const dialog = await screen.findByRole("alertdialog");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: /delete 3 items/i }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: /delete 1,286 objects/i }));
 
-    await waitFor(() => expect(requests.some((r) => r.path === "/api/objects/delete")).toBe(true));
+    await waitFor(() =>
+      expect(requests.some((r) => r.path === "/api/object-jobs/delete")).toBe(true),
+    );
 
-    const deleteRequest = requests.find((r) => r.path === "/api/objects/delete")!;
+    const deleteRequest = requests.find((r) => r.path === "/api/object-jobs/delete")!;
 
-    // SAFETY: the delete request body is the JSON payload built by objectsApi.remove.
+    // SAFETY: the delete request body is the JSON payload built by objectJobsApi.deleteFolders.
     const payload = JSON.parse(deleteRequest.body ?? "{}") as {
       keys: string[];
       prefixes: string[];
@@ -224,6 +292,65 @@ describe("browser page", () => {
 
     expect(payload.keys.sort()).toEqual(["a.png", "c.png"]);
     expect(payload.prefixes).toEqual(["docs/"]);
+    expect(requests.some((r) => r.path === "/api/objects/delete")).toBe(false);
+  });
+
+  it("shows the total object count before deleting a folder and follows the job in the tray", async () => {
+    const requests = installFakeApi(undefined, folderJobRoutes());
+    renderBrowser();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select docs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+
+    expect(await within(dialog).findByText(/1,284 objects \(/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /delete 1,284 objects/i }));
+
+    const tray = await screen.findByRole("region", { name: "Background jobs" });
+
+    expect(await within(tray).findByText("Delete folder")).toBeInTheDocument();
+    expect(await within(tray).findByText(/1,283 deleted · 1 failed/)).toBeInTheDocument();
+
+    fireEvent.click(within(tray).getByRole("button", { name: /show failed items \(1\)/i }));
+    expect(within(tray).getByText("docs/locked.txt")).toBeInTheDocument();
+
+    const deleteRequest = requests.find((r) => r.path === "/api/object-jobs/delete")!;
+
+    // SAFETY: the delete request body is the JSON payload built by objectJobsApi.deleteFolders.
+    expect(JSON.parse(deleteRequest.body ?? "{}") as { estimatedTotal: number }).toMatchObject({
+      prefixes: ["docs/"],
+      estimatedTotal: 1284,
+    });
+  });
+
+  it("renames a folder through a background move job", async () => {
+    const requests = installFakeApi(undefined, folderJobRoutes());
+    renderBrowser();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select docs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+    const dialog = await screen.findByRole("dialog");
+    const path = within(dialog).getByLabelText("Folder path");
+
+    expect(path).toHaveValue("docs");
+    fireEvent.change(path, { target: { value: "manuals" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rename folder" }));
+
+    await waitFor(() =>
+      expect(requests.some((r) => r.path === "/api/object-jobs/move")).toBe(true),
+    );
+
+    const moveRequest = requests.find((r) => r.path === "/api/object-jobs/move")!;
+
+    // SAFETY: the move request body is the JSON payload built by objectJobsApi.moveFolders.
+    expect(JSON.parse(moveRequest.body ?? "{}") as { moves: unknown }).toMatchObject({
+      sourceBucket: "media",
+      destBucket: "media",
+      moves: [{ from: "docs/", to: "manuals/" }],
+      onConflict: "skip",
+    });
   });
 
   it("focuses the filter with / and ignores page shortcuts while a dialog is open", async () => {

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -9,6 +10,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { usePrefixPreview } from "@/hooks/use-prefix-preview";
+import type { PrefixPreviewDto } from "@/lib/api";
+import { describePreviewCount } from "@/lib/object-jobs";
 
 export function NewFolderDialog({
   open,
@@ -81,16 +85,41 @@ export function DeleteSelectionDialog({
   open,
   onOpenChange,
   keys,
+  connectionId,
   bucket,
   onConfirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   keys: readonly string[];
+  connectionId: string | null;
   bucket: string | null;
-  onConfirm: () => void | Promise<void>;
+  /** Receives the folder preview so a folder delete job can show a progress total. */
+  onConfirm: (preview: PrefixPreviewDto | null) => void | Promise<void>;
 }) {
-  const { folderCount, summary } = describeSelection(keys);
+  const { fileCount, folderCount, summary } = describeSelection(keys);
+  const prefixes = keys.filter((k) => k.endsWith("/"));
+  const preview = usePrefixPreview(connectionId, bucket, prefixes, open && folderCount > 0);
+  const counted = preview.data ? describePreviewCount(preview.data, fileCount) : null;
+
+  const folderDetail =
+    folderCount === 0 ? null : preview.isError ? (
+      <span className="mt-2 block text-xs">
+        Couldn&apos;t count the objects inside: everything under the selected folders will be
+        deleted.
+      </span>
+    ) : counted ? (
+      <span className="mt-2 block text-xs">
+        This deletes <strong className="font-semibold text-foreground">{counted.detail}</strong>,
+        including everything inside the selected folders. It runs in the background and you can
+        follow it in the jobs tray.
+      </span>
+    ) : (
+      <span className="mt-2 flex items-center gap-1.5 text-xs" aria-live="polite">
+        <Loader2 className="h-3 w-3 animate-spin" />
+        Counting objects in the selected folders…
+      </span>
+    );
 
   return (
     <ConfirmDialog
@@ -103,10 +132,15 @@ export function DeleteSelectionDialog({
           <span className="font-mono text-foreground">{bucket}</span>
           {folderCount > 0 ? ", including all nested objects inside the selected folders" : ""}?
           This cannot be undone.
+          {folderDetail}
         </>
       }
-      confirmLabel={`Delete ${keys.length === 1 ? "item" : `${keys.length} items`}`}
-      onConfirm={onConfirm}
+      confirmLabel={
+        counted
+          ? `Delete ${counted.count} ${counted.count === "1" ? "object" : "objects"}`
+          : `Delete ${keys.length === 1 ? "item" : `${keys.length} items`}`
+      }
+      onConfirm={() => onConfirm(preview.data ?? null)}
     />
   );
 }

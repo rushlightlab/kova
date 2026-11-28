@@ -5,6 +5,7 @@ import {
   Link2,
   List,
   MoreHorizontal,
+  PencilLine,
   RefreshCw,
   Search,
   Trash2,
@@ -39,6 +40,9 @@ export interface BrowserToolbarProps {
   permissions: BrowserPermissions;
   onDownloadZip: () => void;
   onDeleteSelected: () => void;
+  /** Rename/move the selection; disabled with this reason when not available. */
+  onRename?: () => void;
+  renameDisabledReason?: string | null;
   indexedCount: number;
   reindexing: boolean;
   onReindex: () => void;
@@ -65,6 +69,8 @@ export function BrowserToolbar({
   permissions,
   onDownloadZip,
   onDeleteSelected,
+  onRename,
+  renameDisabledReason = null,
   indexedCount,
   reindexing,
   onReindex,
@@ -107,6 +113,24 @@ export function BrowserToolbar({
               <Download strokeWidth={1.5} className="h-3 w-3" />
               <span>ZIP</span>
             </Button>
+            {onRename && (
+              <HintTooltip
+                content={renameDisabledReason ?? "Rename or move"}
+                wrapDisabled={Boolean(renameDisabledReason)}
+              >
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="h-7 px-2.5"
+                  aria-label="Rename"
+                  disabled={selectedCount === 0 || Boolean(renameDisabledReason)}
+                  onClick={onRename}
+                >
+                  <PencilLine strokeWidth={1.5} className="h-3 w-3" />
+                  <span className="hidden sm:inline">Rename</span>
+                </Button>
+              </HintTooltip>
+            )}
             <HintTooltip
               content={permissions.reason("delete")}
               wrapDisabled={!permissions.can("delete")}
