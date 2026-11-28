@@ -1,6 +1,7 @@
-import { and, desc, eq, inArray, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { ulid } from "ulidx";
 import type { z } from "zod";
+import { JOB_TYPE_LABELS, type JobSortKey } from "@kova/shared/jobs";
 import type { KovaDb } from "../db/client";
 import { jobs, user as userTable } from "../db/schema";
 
@@ -113,8 +114,58 @@ interface RunningJob {
 export interface JobListFilter {
   createdBy?: string;
   statuses?: JobStatus[];
+  /** One exact type (kept for older callers); combined with `types` when both are set. */
   type?: string;
+  types?: string[];
+  /** Case-insensitive match on type and its label, target params, backup name and creator. */
+  search?: string;
+}
+
+export interface JobPageOptions {
   limit?: number;
+  offset?: number;
+  sortBy?: JobSortKey;
+  sortDir?: "asc" | "desc";
+}
+
+/** `CASE type WHEN 'prefix-delete' THEN 'folder delete' ... END`: searchable, sortable labels. */
+const JOB_TYPE_LABEL_SQL = sql`CASE ${jobs.type} ${sql.join(
+  Object.entries(JOB_TYPE_LABELS).map(
+    ([type, label]) => sql`WHEN ${type} THEN ${label.toLowerCase()}`,
+  ),
+  sql` `,
+)} ELSE lower(${jobs.type}) END`;
+
+const JOB_SORT_COLUMNS = {
+  createdAt: jobs.createdAt,
+  status: jobs.status,
+  type: JOB_TYPE_LABEL_SQL,
+} as const;
+
+function jobConditions(filter: JobListFilter & { ids?: string[] }): SQL[] {
+  const conditions: SQL[] = [];
+
+  if (filter.ids) conditions.push(inArray(jobs.id, filter.ids));
+
+  if (filter.createdBy) conditions.push(eq(jobs.createdBy, filter.createdBy));
+
+  if (filter.statuses && filter.statuses.length > 0) {
+    conditions.push(inArray(jobs.status, filter.statuses));
+  }
+
+  if (filter.type) conditions.push(eq(jobs.type, filter.type));
+
+  if (filter.types && filter.types.length > 0) conditions.push(inArray(jobs.type, filter.types));
+
+  const search = filter.search?.trim().toLowerCase();
+
+  if (search) {
+    conditions.push(
+      sql`instr(lower(${jobs.type} || ' ' || ${JOB_TYPE_LABEL_SQL} || ' ' || ${jobs.paramsJson} || ' ' || coalesce(json_extract(${jobs.resultJson}, '$.name'), '') || ' ' || coalesce(${userTable.name}, 'scheduled') || ' ' || coalesce(${userTable.email}, '')), ${search}) > 0`,
+    );
+  }
+
+  return conditions;
 }
 
 export interface JobRunnerOptions {
@@ -256,26 +307,22 @@ export class JobRunner {
     return row ?? null;
   }
 
-  async list(filter: JobListFilter & { ids?: string[] } = {}): Promise<JobRecord[]> {
-    const conditions: SQL[] = [];
-
-    if (filter.ids) conditions.push(inArray(jobs.id, filter.ids));
-
-    if (filter.createdBy) conditions.push(eq(jobs.createdBy, filter.createdBy));
-
-    if (filter.statuses && filter.statuses.length > 0) {
-      conditions.push(inArray(jobs.status, filter.statuses));
-    }
-
-    if (filter.type) conditions.push(eq(jobs.type, filter.type));
+  /** Matching jobs, newest first unless `sortBy` is set (ties break on id in the same direction). */
+  async list(
+    filter: JobListFilter & JobPageOptions & { ids?: string[] } = {},
+  ): Promise<JobRecord[]> {
+    const conditions = jobConditions(filter);
+    const direction = filter.sortDir === "asc" ? asc : desc;
+    const sortColumn = filter.sortBy ? JOB_SORT_COLUMNS[filter.sortBy] : null;
 
     const rows = await this.db
       .select({ job: jobs, createdByName: userTable.name })
       .from(jobs)
       .leftJoin(userTable, eq(userTable.id, jobs.createdBy))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(jobs.id))
-      .limit(Math.min(Math.max(filter.limit ?? 50, 1), 200));
+      .orderBy(...(sortColumn ? [direction(sortColumn), direction(jobs.id)] : [desc(jobs.id)]))
+      .limit(Math.min(Math.max(filter.limit ?? 50, 1), 200))
+      .offset(Math.max(0, filter.offset ?? 0));
 
     return rows.map(({ job, createdByName }) => ({
       id: job.id,
@@ -295,6 +342,19 @@ export class JobRunner {
       updatedAt: job.updatedAt,
       cancelRequested: this.running.get(job.id)?.controller.signal.aborted ?? false,
     }));
+  }
+
+  /** Number of jobs matching `filter` (for table pagination). */
+  async count(filter: JobListFilter = {}): Promise<number> {
+    const conditions = jobConditions(filter);
+
+    const [row] = await this.db
+      .select({ total: count() })
+      .from(jobs)
+      .leftJoin(userTable, eq(userTable.id, jobs.createdBy))
+      .where(conditions.length > 0 ? and(...conditions) : undefined);
+
+    return row?.total ?? 0;
   }
 
   /** Cancels a queued job immediately or signals a running one to stop. */

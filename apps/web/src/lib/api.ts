@@ -1014,8 +1014,22 @@ export function isJobFinished(job: Pick<JobDto, "status">): boolean {
   return job.status === "succeeded" || job.status === "failed" || job.status === "cancelled";
 }
 
+export interface JobListParams {
+  /** CSV of statuses, e.g. `queued,running`. */
+  status?: string;
+  /** CSV of job types, e.g. `prefix-delete,prefix-move`. */
+  type?: string;
+  /** Newest-N mode (no pagination); ignored when `page`/`pageSize` are set. */
+  limit?: number;
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+}
+
 export const jobsApi = {
-  list: (params?: { status?: string; type?: string; limit?: number }) => {
+  list: (params?: JobListParams) => {
     const qs = new URLSearchParams();
 
     if (params?.status) qs.set("status", params.status);
@@ -1023,9 +1037,25 @@ export const jobsApi = {
     if (params?.type) qs.set("type", params.type);
 
     if (params?.limit) qs.set("limit", String(params.limit));
+
+    if (params?.page) qs.set("page", String(params.page));
+
+    if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+
+    if (params?.q) qs.set("q", params.q);
+
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
+
+    if (params?.sortDir) qs.set("sortDir", params.sortDir);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
 
-    return apiFetch<{ jobs: JobDto[]; active: number; queued: number }>(`/api/jobs${suffix}`);
+    return apiFetch<{
+      jobs: JobDto[];
+      active: number;
+      queued: number;
+      /** Present when called with `page`/`pageSize`. */
+      pagination?: TablePaginationDto;
+    }>(`/api/jobs${suffix}`);
   },
   get: (id: string) => apiFetch<{ job: JobDto }>(`/api/jobs/${encodeURIComponent(id)}`),
   cancel: (id: string) =>
