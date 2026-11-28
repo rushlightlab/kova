@@ -32,8 +32,12 @@ export interface JobContext<P> {
   params: P;
   actor: JobActor | null;
   signal: AbortSignal;
-  /** Records progress; persisted at most every `progressIntervalMs` plus once at the end. */
-  reportProgress: (current: number, total?: number | null) => void;
+  /**
+   * Records progress; persisted at most every `progressIntervalMs` plus once at the end.
+   * `detail` (e.g. running deleted/failed counts) is stored as the job's interim result and
+   * kept as the result when the job is cancelled or fails.
+   */
+  reportProgress: (current: number, total?: number | null, detail?: JobJsonObject) => void;
 }
 
 /**
@@ -372,6 +376,7 @@ export class JobRunner {
     const startedAt = Date.now();
     let latestCurrent = 0;
     let latestTotal: number | null = null;
+    let latestDetail: JobJsonObject | undefined;
     let lastWriteAt = 0;
     let progressWrite: Promise<void> = Promise.resolve();
 
@@ -379,13 +384,19 @@ export class JobRunner {
       lastWriteAt = Date.now();
       const current = latestCurrent;
       const total = latestTotal;
+      const detailJson = latestDetail ? JSON.stringify(latestDetail) : undefined;
 
       progressWrite = progressWrite
         .then(async () => {
-          await this.db
-            .update(jobs)
-            .set({ progressCurrent: current, progressTotal: total, updatedAt: Date.now() })
-            .where(eq(jobs.id, job.id));
+          const values: Partial<typeof jobs.$inferInsert> = {
+            progressCurrent: current,
+            progressTotal: total,
+            updatedAt: Date.now(),
+          };
+
+          if (detailJson !== undefined) values.resultJson = detailJson;
+
+          await this.db.update(jobs).set(values).where(eq(jobs.id, job.id));
         })
         .catch((err) => {
           console.error(`[kova] Job ${job.id} progress write failed:`, err);
@@ -402,10 +413,12 @@ export class JobRunner {
         jobId: job.id,
         actor: job.actor,
         signal: controller.signal,
-        reportProgress: (current, total) => {
+        reportProgress: (current, total, detail) => {
           latestCurrent = current;
 
           if (total !== undefined) latestTotal = total;
+
+          if (detail !== undefined) latestDetail = detail;
 
           if (Date.now() - lastWriteAt >= this.progressIntervalMs) writeProgress();
         },
@@ -416,6 +429,7 @@ export class JobRunner {
       if (controller.signal.aborted) {
         await this.finish(job.id, this.abortStatus(), {
           error: this.abortReason(controller),
+          result: latestDetail,
           progress: [latestCurrent, latestTotal],
         });
       } else {
@@ -432,6 +446,7 @@ export class JobRunner {
 
       await this.finish(job.id, controller.signal.aborted ? this.abortStatus() : "failed", {
         error: message,
+        result: latestDetail,
         progress: [latestCurrent, latestTotal],
       });
     } finally {

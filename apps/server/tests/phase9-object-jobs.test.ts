@@ -1,0 +1,353 @@
+import { describe, expect, it } from "bun:test";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { objectIndex } from "../src/db/schema";
+import type { JobRecord } from "../src/jobs/runner";
+import { FakeS3, fakeS3World } from "./fake-s3";
+import { createOpsHarness, type JsonBody } from "./ops-harness";
+import { readJson, type MockS3Record } from "./test-helpers";
+
+const KEY_A = "AKIA-TEST-1234";
+
+function deferred() {
+  let release: () => void = () => undefined;
+
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  return { promise, release };
+}
+
+async function setup(accounts: Record<string, FakeS3> = { [KEY_A]: new FakeS3() }) {
+  const h = await createOpsHarness({ s3Handler: fakeS3World(accounts) });
+  const connectionId = await h.createConnection("primary", KEY_A);
+
+  const start = async (path: string, body: JsonBody, cookie = h.adminCookie) => {
+    const res = await h.jsonRequest(`/api/object-jobs/${path}`, "POST", cookie, body);
+
+    return { status: res.status, body: await readJson<{ job: JobRecord; error?: string }>(res) };
+  };
+
+  const startJob = async (path: string, body: JsonBody, cookie = h.adminCookie) => {
+    const res = await start(path, body, cookie);
+
+    expect(res.status).toBe(202);
+
+    return res.body.job;
+  };
+
+  const finish = async (job: JobRecord) => (await h.jobRunner.waitFor(job.id, 10_000))!;
+
+  const indexedKeys = async (bucket: string) =>
+    (
+      await h.dbHandle.db
+        .select({ key: objectIndex.key })
+        .from(objectIndex)
+        .where(and(eq(objectIndex.connectionId, connectionId), eq(objectIndex.bucket, bucket)))
+    )
+      .map((row) => row.key)
+      .sort();
+
+  const index = async (bucket: string, keys: string[]) => {
+    await h.dbHandle.db
+      .insert(objectIndex)
+      .values(
+        keys.map((key) => ({ connectionId, bucket, key, size: 1, lastModified: 1, indexedAt: 1 })),
+      );
+  };
+
+  return { h, connectionId, start, startJob, finish, indexedKeys, index };
+}
+
+function seed(s3: FakeS3, bucket: string, prefix: string, count: number) {
+  for (let i = 0; i < count; i++) {
+    s3.put(bucket, `${prefix}${String(i).padStart(5, "0")}.log`, { body: "x" });
+  }
+}
+
+describe("folder delete preview", () => {
+  it("counts objects and bytes under the selected folders", async () => {
+    const s3 = new FakeS3();
+    s3.put("media", "docs/a.txt", { body: "hello" });
+    s3.put("media", "docs/sub/b.txt", { body: "hi" });
+    s3.put("media", "other/c.txt", { body: "nope" });
+    const t = await setup({ [KEY_A]: s3 });
+
+    const res = await t.h.jsonRequest("/api/object-jobs/preview", "POST", t.h.adminCookie, {
+      connectionId: t.connectionId,
+      bucket: "media",
+      prefixes: ["docs/"],
+    });
+
+    expect(await readJson<JsonBody>(res)).toMatchObject({ objects: 2, bytes: 7, truncated: false });
+  });
+
+  it("stops counting at the cap and reports the result as truncated", async () => {
+    const s3 = new FakeS3();
+    seed(s3, "media", "big/", 10_050);
+    const t = await setup({ [KEY_A]: s3 });
+
+    const res = await t.h.jsonRequest("/api/object-jobs/preview", "POST", t.h.adminCookie, {
+      connectionId: t.connectionId,
+      bucket: "media",
+      prefixes: ["big/"],
+    });
+
+    expect(await readJson<JsonBody>(res)).toMatchObject({
+      objects: 10_000,
+      truncated: true,
+      limit: 10_000,
+    });
+  });
+});
+
+describe("prefix-delete job", () => {
+  it("deletes every object under the folder in 1,000-key batches and updates the index", async () => {
+    const s3 = new FakeS3();
+    seed(s3, "media", "logs/", 2_500);
+    s3.put("media", "keep/me.txt");
+    s3.put("media", "loose.txt");
+    const t = await setup({ [KEY_A]: s3 });
+    await t.index("media", ["logs/00001.log", "keep/me.txt", "loose.txt"]);
+
+    const job = await t.startJob("delete", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      prefixes: ["logs/"],
+      keys: ["loose.txt"],
+      estimatedTotal: 2_501,
+    });
+
+    const done = await t.finish(job);
+
+    expect(done).toMatchObject({
+      status: "succeeded",
+      progressCurrent: 2_501,
+      progressTotal: 2_501,
+      result: { deleted: 2_501, failed: 0 },
+    });
+    expect(s3.keys("media")).toEqual(["keep/me.txt"]);
+
+    const batchSizes = s3.calls
+      .filter((call) => call.name === "DeleteObjectsCommand")
+      .map((call) => deleteCount(call.input));
+
+    expect(batchSizes).toEqual([1, 1000, 1000, 500]);
+    expect(await t.indexedKeys("media")).toEqual(["keep/me.txt"]);
+
+    const [audit] = await t.h.activity("object.delete");
+    expect(audit?.actorId).toBe(t.h.adminId);
+    expect(JSON.parse(audit?.metadata ?? "{}")).toMatchObject({
+      deleted_count: 2_501,
+      job_id: job.id,
+    });
+  });
+
+  it("reports partial failures with exact counts and a capped key list", async () => {
+    const s3 = new FakeS3();
+    seed(s3, "media", "logs/", 300);
+
+    for (let i = 0; i < 150; i++) s3.deleteErrors.add(`logs/${String(i).padStart(5, "0")}.log`);
+
+    const t = await setup({ [KEY_A]: s3 });
+
+    const job = await t.startJob("delete", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      prefixes: ["logs/"],
+    });
+
+    const done = await t.finish(job);
+
+    expect(done.status).toBe("succeeded");
+    expect(done.result).toMatchObject({ deleted: 150, failed: 150, failuresTruncated: true });
+    expect(failuresOf(done)).toHaveLength(100);
+    expect(failuresOf(done)[0]).toEqual({ key: "logs/00000.log", message: "Access Denied" });
+    expect(s3.keys("media")).toHaveLength(150);
+  });
+
+  it("stops between batches when cancelled and keeps the partial result", async () => {
+    const s3 = new FakeS3();
+    seed(s3, "media", "logs/", 2_500);
+    const gate = deferred();
+    let lists = 0;
+
+    s3.beforeCommand = async (name) => {
+      if (name === "ListObjectsV2Command" && ++lists === 2) await gate.promise;
+    };
+
+    const t = await setup({ [KEY_A]: s3 });
+
+    const job = await t.startJob("delete", {
+      connectionId: t.connectionId,
+      bucket: "media",
+      prefixes: ["logs/"],
+    });
+
+    while (s3.count("DeleteObjectsCommand") < 1 || lists < 2) await Bun.sleep(2);
+
+    const cancel = await t.h.jsonRequest(`/api/jobs/${job.id}/cancel`, "POST", t.h.adminCookie);
+    expect(cancel.status).toBe(200);
+    gate.release();
+
+    const done = await t.finish(job);
+
+    expect(done.status).toBe("cancelled");
+    expect(done.result).toMatchObject({ deleted: 1000, failed: 0 });
+    expect(s3.keys("media")).toHaveLength(1_500);
+    expect(s3.count("DeleteObjectsCommand")).toBe(1);
+  });
+
+  it("needs delete access to every selected folder", async () => {
+    const s3 = new FakeS3();
+    seed(s3, "media", "team/", 3);
+    seed(s3, "media", "private/", 3);
+    const t = await setup({ [KEY_A]: s3 });
+
+    const member = await t.h.createMember("dee@example.com", [
+      {
+        connectionId: t.connectionId,
+        bucket: "media",
+        prefix: "team/",
+        permissions: ["objects:read", "objects:delete"],
+      },
+    ]);
+
+    const denied = await t.start(
+      "delete",
+      { connectionId: t.connectionId, bucket: "media", prefixes: ["team/", "private/"] },
+      member.cookie,
+    );
+
+    expect(denied.status).toBe(403);
+    expect(s3.count("DeleteObjectsCommand")).toBe(0);
+
+    const job = await t.startJob(
+      "delete",
+      { connectionId: t.connectionId, bucket: "media", prefixes: ["team/"] },
+      member.cookie,
+    );
+
+    expect((await t.finish(job)).result).toMatchObject({ deleted: 3 });
+    expect(s3.keys("media")).toHaveLength(3);
+  });
+});
+
+describe("prefix-move job", () => {
+  it("moves a folder to another bucket, keeping metadata and updating the index", async () => {
+    const s3 = new FakeS3();
+    seed(s3, "media", "photos/", 1_200);
+
+    s3.put("media", "photos/cover.png", {
+      body: "png",
+      contentType: "image/png",
+      cacheControl: "max-age=60",
+      metadata: { owner: "ada" },
+    });
+
+    const t = await setup({ [KEY_A]: s3 });
+    await t.index("media", ["photos/cover.png"]);
+
+    const job = await t.startJob("move", {
+      connectionId: t.connectionId,
+      sourceBucket: "media",
+      destBucket: "archive",
+      moves: [{ from: "photos/", to: "2026/photos/" }],
+    });
+
+    const done = await t.finish(job);
+
+    expect(done).toMatchObject({ status: "succeeded", result: { moved: 1_201, failed: 0 } });
+    expect(s3.keys("media")).toEqual([]);
+    expect(s3.keys("archive")).toHaveLength(1_201);
+    expect(s3.get("archive", "2026/photos/cover.png")).toMatchObject({
+      contentType: "image/png",
+      cacheControl: "max-age=60",
+      metadata: { owner: "ada" },
+    });
+    expect(await t.indexedKeys("media")).toEqual([]);
+    expect((await t.indexedKeys("archive")).length).toBe(1_201);
+    expect((await t.h.activity("object.move"))[0]?.bucket).toBe("media");
+  });
+
+  it("keeps the original when its copy fails or the destination exists", async () => {
+    const s3 = new FakeS3();
+    s3.put("media", "a/one.txt");
+    s3.put("media", "a/two.txt");
+    s3.put("media", "a/three.txt");
+    s3.put("media", "b/two.txt", { body: "already here" });
+    s3.copyErrors.add("b/three.txt");
+    const t = await setup({ [KEY_A]: s3 });
+
+    const job = await t.startJob("move", {
+      connectionId: t.connectionId,
+      sourceBucket: "media",
+      destBucket: "media",
+      moves: [{ from: "a/", to: "b/" }],
+      onConflict: "skip",
+    });
+
+    const done = await t.finish(job);
+
+    expect(done.result).toMatchObject({ moved: 1, skipped: 1, failed: 1 });
+    expect(failuresOf(done)[0]?.key).toBe("a/three.txt");
+    expect(s3.keys("media")).toEqual(["a/three.txt", "a/two.txt", "b/one.txt", "b/two.txt"]);
+    expect(new TextDecoder().decode(s3.get("media", "b/two.txt")?.body)).toBe("already here");
+  });
+
+  it("refuses to move a folder into itself", async () => {
+    const t = await setup();
+
+    const res = await t.start("move", {
+      connectionId: t.connectionId,
+      sourceBucket: "media",
+      destBucket: "media",
+      moves: [{ from: "a/", to: "a/b/" }],
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("into itself");
+  });
+
+  it("requires edit access on the destination to overwrite", async () => {
+    const t = await setup();
+
+    const member = await t.h.createMember("mo@example.com", [
+      {
+        connectionId: t.connectionId,
+        bucket: "media",
+        prefix: null,
+        permissions: ["objects:read", "objects:upload", "objects:delete"],
+      },
+    ]);
+
+    const body = {
+      connectionId: t.connectionId,
+      sourceBucket: "media",
+      destBucket: "media",
+      moves: [{ from: "a/", to: "b/" }],
+    };
+
+    expect(
+      (await t.start("move", { ...body, onConflict: "overwrite" }, member.cookie)).status,
+    ).toBe(403);
+    expect((await t.start("move", { ...body, onConflict: "skip" }, member.cookie)).status).toBe(
+      202,
+    );
+  });
+});
+
+const deleteInputSchema = z.object({
+  Delete: z.object({ Objects: z.array(z.object({ Key: z.string() })) }),
+});
+
+const failuresSchema = z.array(z.object({ key: z.string(), message: z.string() }));
+
+function deleteCount(input: MockS3Record): number {
+  return deleteInputSchema.parse(input).Delete.Objects.length;
+}
+
+function failuresOf(job: JobRecord): Array<{ key: string; message: string }> {
+  return failuresSchema.parse(job.result?.["failures"] ?? []);
+}

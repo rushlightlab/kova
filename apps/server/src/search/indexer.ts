@@ -271,6 +271,34 @@ async function upsertIndexPage(
   }
 }
 
+/** Batched upsert of several objects in one bucket (used by move/copy/rename jobs). */
+export async function upsertObjectIndexEntries(
+  db: KovaDb,
+  connectionId: string,
+  bucket: string,
+  entries: ReadonlyArray<{
+    key: string;
+    size: number;
+    etag?: string | null;
+    lastModified?: number;
+  }>,
+): Promise<void> {
+  const now = Date.now();
+
+  await upsertIndexPage(
+    db,
+    entries.map((entry) => ({
+      connectionId,
+      bucket,
+      key: entry.key,
+      size: entry.size,
+      etag: entry.etag ?? null,
+      lastModified: entry.lastModified ?? now,
+      indexedAt: now,
+    })),
+  );
+}
+
 /**
  * Full bucket FTS5 reindex that streams `ListObjectsV2` pages straight into
  * SQLite (one transaction per page) instead of buffering every key.
