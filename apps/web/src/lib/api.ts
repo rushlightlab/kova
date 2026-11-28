@@ -617,6 +617,11 @@ export const bookmarksApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  update: (id: string, body: { label: string }) =>
+    apiFetch<{ bookmark: BookmarkDto }>(`/api/bookmarks/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   remove: (id: string) => apiFetch<{ ok: boolean }>(`/api/bookmarks/${id}`, { method: "DELETE" }),
 };
 

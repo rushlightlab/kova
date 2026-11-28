@@ -31,6 +31,7 @@ export function CommandPalette({
   onJumpBookmark,
   onJumpSearchHit,
   onTriggerUpload,
+  onManagePins,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,6 +42,7 @@ export function CommandPalette({
   onJumpBookmark: (bm: BookmarkDto) => void;
   onJumpSearchHit: (hit: SearchHitDto) => void;
   onTriggerUpload: () => void;
+  onManagePins?: () => void;
 }) {
   const navigate = useNavigate();
   const { resolved, toggleTheme } = useTheme();
@@ -53,6 +55,7 @@ export function CommandPalette({
   });
 
   const hits = searchQuery.data?.hits ?? [];
+  const connectionNames = new Map(connections.map((c) => [c.id, c.name]));
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
@@ -91,22 +94,31 @@ export function CommandPalette({
 
         {bookmarks.length > 0 && (
           <CommandGroup heading="Pinned Folders">
-            {bookmarks.map((bm) => (
-              <CommandItem
-                key={bm.id}
-                value={`pin ${bm.label} ${bm.bucket} ${bm.prefix}`}
-                onSelect={() => {
-                  onOpenChange(false);
-                  onJumpBookmark(bm);
-                }}
-              >
-                <Star strokeWidth={1.5} className="h-3.5 w-3.5 text-primary" />
-                <span className="font-mono text-xs">{bm.label}</span>
-                <span className="ml-auto font-mono text-[10px] text-muted-foreground">
-                  {bm.bucket}/{bm.prefix}
-                </span>
-              </CommandItem>
-            ))}
+            {bookmarks.map((bm) => {
+              const connName = connectionNames.get(bm.connectionId);
+
+              const locationLabel =
+                connections.length > 1 && connName
+                  ? `${connName} · ${bm.bucket}/${bm.prefix}`
+                  : `${bm.bucket}/${bm.prefix}`;
+
+              return (
+                <CommandItem
+                  key={bm.id}
+                  value={`pin ${bm.label} ${connName ?? ""} ${bm.bucket} ${bm.prefix}`}
+                  onSelect={() => {
+                    onOpenChange(false);
+                    onJumpBookmark(bm);
+                  }}
+                >
+                  <Star strokeWidth={1.5} className="h-3.5 w-3.5 text-primary" />
+                  <span className="font-mono text-xs">{bm.label}</span>
+                  <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+                    {locationLabel}
+                  </span>
+                </CommandItem>
+              );
+            })}
           </CommandGroup>
         )}
 
@@ -139,6 +151,17 @@ export function CommandPalette({
             <Upload strokeWidth={1.5} className="h-3.5 w-3.5" />
             <span>Upload files to current folder</span>
           </CommandItem>
+          {bookmarks.length > 0 && onManagePins && (
+            <CommandItem
+              onSelect={() => {
+                onOpenChange(false);
+                onManagePins();
+              }}
+            >
+              <Star strokeWidth={1.5} className="h-3.5 w-3.5" />
+              <span>Manage pinned folders</span>
+            </CommandItem>
+          )}
           <CommandItem
             onSelect={() => {
               onOpenChange(false);

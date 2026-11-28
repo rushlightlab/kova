@@ -264,11 +264,55 @@ describe("Phase 4 Objects, Multipart, Batched Delete, Bookmarks & FTS5 Search", 
     expect(bmCreate.status).toBe(201);
     const { bookmark } = await readJson<{ bookmark: { id: string } }>(bmCreate);
 
+    // Duplicate POST updates label idempotently instead of inserting a second row
+    const bmDuplicate = await app.request("/api/bookmarks", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        connectionId: connection.id,
+        bucket: "assets",
+        prefix: "invoices/",
+        label: "Client Invoices",
+      }),
+    });
+
+    expect(bmDuplicate.status).toBe(200);
+    const bmDupJson = await readJson<{ bookmark: { id: string; label: string } }>(bmDuplicate);
+    expect(bmDupJson.bookmark.id).toBe(bookmark.id);
+    expect(bmDupJson.bookmark.label).toBe("Client Invoices");
+
     const bmList = await readJson<{ bookmarks: Array<{ id: string }> }>(
       await app.request("/api/bookmarks", { headers: { cookie } }),
     );
 
     expect(bmList.bookmarks.length).toBe(1);
+
+    // PATCH /api/bookmarks/:id renames and validates label
+    const bmRenameEmpty = await app.request(`/api/bookmarks/${bookmark.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ label: "   " }),
+    });
+
+    expect(bmRenameEmpty.status).toBe(400);
+
+    const bmRename = await app.request(`/api/bookmarks/${bookmark.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ label: "Invoices 2026" }),
+    });
+
+    expect(bmRename.status).toBe(200);
+    const bmRenamedJson = await readJson<{ bookmark: { label: string } }>(bmRename);
+    expect(bmRenamedJson.bookmark.label).toBe("Invoices 2026");
+
+    const bmMissingPatch = await app.request("/api/bookmarks/nonexistent-id", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ label: "Nope" }),
+    });
+
+    expect(bmMissingPatch.status).toBe(404);
 
     await app.request(`/api/bookmarks/${bookmark.id}`, {
       method: "DELETE",

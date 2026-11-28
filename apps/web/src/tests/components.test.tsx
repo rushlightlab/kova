@@ -7,13 +7,20 @@ import {
   type BrowserItemRow,
 } from "@/components/browser/browser-grid";
 import { MarkdownPreview } from "@/components/browser/markdown-preview";
+import { formatBookmarkContext, PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
 import { JsonTreeViewer } from "@/components/browser/viewers/json-tree-viewer";
 import { InlineError } from "@/components/inline-error";
 import { KovaMark } from "@/components/kova-mark";
 import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError, sharesApi, type ShareLinkDto } from "@/lib/api";
+import {
+  ApiError,
+  sharesApi,
+  type BookmarkDto,
+  type ConnectionDto,
+  type ShareLinkDto,
+} from "@/lib/api";
 import { toFriendlyError } from "@/lib/errors";
 import { ThemeProvider } from "@/lib/theme";
 import { formatBytes } from "@/lib/uploader";
@@ -357,5 +364,174 @@ Share a read-only or upload+read link without exposing S3 credentials.
     } finally {
       updateSpy.mockRestore();
     }
+  });
+
+  it("formats bookmark bucket and parent-path context accurately", () => {
+    const baseBm: BookmarkDto = {
+      id: "bm_1",
+      userId: "u1",
+      connectionId: "c1",
+      bucket: "kova",
+      prefix: "",
+      label: "kova",
+    };
+
+    expect(formatBookmarkContext(baseBm)).toEqual({
+      subtitle: "bucket root",
+      fullPath: "kova/",
+    });
+
+    expect(
+      formatBookmarkContext({ ...baseBm, prefix: "elaboraciones/", label: "elaboraciones" }),
+    ).toEqual({
+      subtitle: "kova",
+      fullPath: "kova/elaboraciones/",
+    });
+
+    expect(formatBookmarkContext({ ...baseBm, prefix: "examples/audio/", label: "audio" })).toEqual(
+      {
+        subtitle: "kova / examples",
+        fullPath: "kova/examples/audio/",
+      },
+    );
+
+    expect(
+      formatBookmarkContext({ ...baseBm, prefix: "clients/347/", label: "Acme Client" }),
+    ).toEqual({
+      subtitle: "kova / clients/347",
+      fullPath: "kova/clients/347/",
+    });
+
+    expect(
+      formatBookmarkContext(
+        {
+          id: "bm_2",
+          userId: "u1",
+          connectionId: "c2",
+          bucket: "db-snapshots",
+          prefix: "2026/monthly/",
+          label: "monthly",
+        },
+        "backups-aws",
+        true,
+      ),
+    ).toEqual({
+      subtitle: "backups-aws · db-snapshots / 2026",
+      fullPath: "backups-aws · db-snapshots/2026/monthly/",
+    });
+  });
+
+  it("groups, filters, and renames pinned folders in PinsManagerDialog", async () => {
+    const conns: ConnectionDto[] = [
+      {
+        id: "c1",
+        name: "kova-r2",
+        provider: "cloudflare-r2",
+        iconKind: "monogram",
+        iconValue: "KR",
+        iconColor: "signal",
+        endpoint: "https://r2.example.com",
+        region: "auto",
+        forcePathStyle: false,
+        proxyMode: false,
+        publicBaseUrl: null,
+        allowedBuckets: null,
+        capabilities: null,
+        lastTestedAt: null,
+        accessKeyPreview: "AKIA...0001",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: "c2",
+        name: "backups-aws",
+        provider: "aws-s3",
+        iconKind: "monogram",
+        iconValue: "BA",
+        iconColor: "concrete",
+        endpoint: "https://s3.us-east-1.amazonaws.com",
+        region: "us-east-1",
+        forcePathStyle: false,
+        proxyMode: false,
+        publicBaseUrl: null,
+        allowedBuckets: null,
+        capabilities: null,
+        lastTestedAt: null,
+        accessKeyPreview: "AKIA...0002",
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ];
+
+    const pins: BookmarkDto[] = [
+      {
+        id: "b1",
+        userId: "u1",
+        connectionId: "c1",
+        bucket: "media-bucket",
+        prefix: "examples/audio/",
+        label: "audio",
+      },
+      {
+        id: "b2",
+        userId: "u1",
+        connectionId: "c2",
+        bucket: "cold-archive",
+        prefix: "2026/",
+        label: "2026",
+      },
+    ];
+
+    const onOpenChange = vi.fn();
+    const onJumpBookmark = vi.fn();
+    const onRenameBookmark = vi.fn().mockResolvedValue(undefined);
+    const onDeleteBookmark = vi.fn();
+
+    render(
+      <TooltipProvider>
+        <PinsManagerDialog
+          open
+          onOpenChange={onOpenChange}
+          bookmarks={pins}
+          connections={conns}
+          activeConnectionId="c1"
+          activeBucket="media-bucket"
+          activePrefix="examples/audio/"
+          onJumpBookmark={onJumpBookmark}
+          onRenameBookmark={onRenameBookmark}
+          onDeleteBookmark={onDeleteBookmark}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByText("kova-r2")).toBeInTheDocument();
+    expect(screen.getByText("media-bucket")).toBeInTheDocument();
+    expect(screen.getByText("backups-aws")).toBeInTheDocument();
+    expect(screen.getByText("cold-archive")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter pinned folders"), {
+      target: { value: "cold-archive" },
+    });
+
+    expect(screen.queryByText("media-bucket")).not.toBeInTheDocument();
+    expect(screen.getByText("cold-archive")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename 2026" }));
+    fireEvent.change(screen.getByLabelText("Pin label"), {
+      target: { value: "Archive 2026" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save pin name" }));
+
+    await vi.waitFor(() => expect(onRenameBookmark).toHaveBeenCalledWith("b2", "Archive 2026"));
+    await vi.waitFor(() => expect(screen.queryByLabelText("Pin label")).not.toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Filter pinned folders"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Open" })[0]!);
+    expect(onJumpBookmark).toHaveBeenCalledWith(pins[0]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Unpin audio" }));
+    expect(onDeleteBookmark).toHaveBeenCalledWith("b1");
   });
 });

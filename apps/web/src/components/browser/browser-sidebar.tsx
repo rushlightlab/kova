@@ -6,13 +6,16 @@ import {
   Folder,
   HardDrive,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Star,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PROVIDER_PRESETS, validateBucketName } from "@kova/shared/providers";
+import { formatBookmarkContext } from "@/components/browser/pins-manager-dialog";
 import { ProviderLogo } from "@/components/provider-logo";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -54,11 +57,14 @@ export function BrowserSidebar({
   buckets,
   bucketsLoading,
   activeBucket,
+  activePrefix,
   onSelectBucket,
   onRefreshBuckets,
   bookmarks,
   onJumpBookmark,
+  onRenameBookmark,
   onDeleteBookmark,
+  onOpenManagePins,
   createBucketOpen,
   onCreateBucketOpenChange,
 }: {
@@ -69,11 +75,14 @@ export function BrowserSidebar({
   buckets: BucketDto[];
   bucketsLoading: boolean;
   activeBucket: string | null;
+  activePrefix: string;
   onSelectBucket: (bucket: string) => void;
   onRefreshBuckets: () => void;
   bookmarks: BookmarkDto[];
   onJumpBookmark: (bm: BookmarkDto) => void;
+  onRenameBookmark: (id: string, label: string) => Promise<void> | void;
   onDeleteBookmark: (id: string) => void;
+  onOpenManagePins: () => void;
   createBucketOpen: boolean;
   onCreateBucketOpenChange: (open: boolean) => void;
 }) {
@@ -82,6 +91,29 @@ export function BrowserSidebar({
   const [bucketFilter, setBucketFilter] = useState("");
   const [newBucketName, setNewBucketName] = useState("");
   const [creatingBucket, setCreatingBucket] = useState(false);
+  const [pinScope, setPinScope] = useState<"all" | "current">("all");
+  const [editingPinId, setEditingPinId] = useState<string | null>(null);
+  const [editingPinLabel, setEditingPinLabel] = useState("");
+  const [savingPin, setSavingPin] = useState(false);
+
+  const connectionMap = new Map<string, ConnectionDto>();
+
+  for (const c of connections) {
+    connectionMap.set(c.id, c);
+  }
+
+  const hasMultipleConnections = new Set(bookmarks.map((b) => b.connectionId)).size > 1;
+  const effectivePinScope = hasMultipleConnections ? pinScope : "all";
+
+  const visibleBookmarks =
+    effectivePinScope === "current" && activeConnection
+      ? bookmarks.filter((b) => b.connectionId === activeConnection.id)
+      : [...bookmarks].sort((a, b) => {
+          const aActive = a.connectionId === activeConnection?.id ? 0 : 1;
+          const bActive = b.connectionId === activeConnection?.id ? 0 : 1;
+
+          return aActive - bActive;
+        });
 
   const supportsBucketCorsApi = activeConnection
     ? (PROVIDER_PRESETS[activeConnection.provider]?.supportsBucketCorsApi ?? true)
@@ -258,35 +290,196 @@ export function BrowserSidebar({
       {/* Pinned Folders */}
       {bookmarks.length > 0 && (
         <div className="space-y-1">
-          <div className="flex items-center justify-between px-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            <span>Pinned</span>
-          </div>
-          <div className="space-y-0.5">
-            {bookmarks.map((bm) => (
-              <div
-                key={bm.id}
-                className="group flex items-center justify-between rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-              >
-                <button
-                  type="button"
-                  onClick={() => onJumpBookmark(bm)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                >
-                  <Star strokeWidth={1.5} className="h-3 w-3 shrink-0 fill-primary text-primary" />
-                  <span className="truncate font-mono text-[11px]">{bm.label}</span>
-                </button>
-                <HintTooltip content="Unpin">
+          <div className="flex items-center justify-between gap-1.5 px-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            <span>Pinned ({bookmarks.length})</span>
+            <div className="flex items-center gap-1">
+              {hasMultipleConnections && (
+                <div className="flex items-center rounded border border-sidebar-border bg-background/60 p-0.5 text-[9px] font-medium normal-case tracking-normal">
                   <button
                     type="button"
-                    onClick={() => onDeleteBookmark(bm.id)}
-                    aria-label="Unpin"
-                    className="opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                    onClick={() => setPinScope("current")}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 transition-colors",
+                      effectivePinScope === "current"
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
                   >
-                    <X strokeWidth={1.5} className="h-3 w-3" />
+                    Here
                   </button>
-                </HintTooltip>
+                  <button
+                    type="button"
+                    onClick={() => setPinScope("all")}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 transition-colors",
+                      effectivePinScope === "all"
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    All
+                  </button>
+                </div>
+              )}
+              <HintTooltip content="Manage pinned folders">
+                <button
+                  type="button"
+                  onClick={onOpenManagePins}
+                  aria-label="Manage pinned folders"
+                  className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+                >
+                  <SlidersHorizontal strokeWidth={1.5} className="h-3 w-3" />
+                </button>
+              </HintTooltip>
+            </div>
+          </div>
+
+          <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
+            {visibleBookmarks.map((bm) => {
+              const conn = connectionMap.get(bm.connectionId);
+
+              const { subtitle, fullPath } = formatBookmarkContext(
+                bm,
+                conn?.name,
+                effectivePinScope === "all" && hasMultipleConnections,
+              );
+
+              const isActivePin =
+                bm.connectionId === activeConnection?.id &&
+                bm.bucket === activeBucket &&
+                bm.prefix === activePrefix;
+
+              if (editingPinId === bm.id) {
+                return (
+                  <form
+                    key={bm.id}
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = editingPinLabel.trim();
+
+                      if (!trimmed) return;
+                      setSavingPin(true);
+
+                      try {
+                        await onRenameBookmark(bm.id, trimmed);
+                        setEditingPinId(null);
+                        setEditingPinLabel("");
+                      } finally {
+                        setSavingPin(false);
+                      }
+                    }}
+                    className="flex items-center gap-1 rounded-md bg-sidebar-accent/70 px-1.5 py-1"
+                  >
+                    <Input
+                      mono
+                      autoFocus
+                      value={editingPinLabel}
+                      onChange={(e) => setEditingPinLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setEditingPinId(null);
+                          setEditingPinLabel("");
+                        }
+                      }}
+                      maxLength={80}
+                      aria-label="Rename pinned folder"
+                      className="h-6 flex-1 bg-background px-1.5 text-[11px]"
+                    />
+                    <Button
+                      type="submit"
+                      variant="signal"
+                      size="icon-xs"
+                      disabled={savingPin || !editingPinLabel.trim()}
+                      aria-label="Save pin name"
+                      className="h-6 w-6 shrink-0"
+                    >
+                      <Check className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => {
+                        setEditingPinId(null);
+                        setEditingPinLabel("");
+                      }}
+                      aria-label="Cancel rename"
+                      className="h-6 w-6 shrink-0"
+                    >
+                      <X className="h-3 w-3" />
+                    </Button>
+                  </form>
+                );
+              }
+
+              return (
+                <div
+                  key={bm.id}
+                  className={cn(
+                    "group flex items-start justify-between gap-1 rounded-md px-2 py-1.5 text-xs transition-colors",
+                    isActivePin
+                      ? "bg-sidebar-accent text-foreground"
+                      : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
+                  )}
+                >
+                  <HintTooltip side="right" content={fullPath}>
+                    <button
+                      type="button"
+                      onClick={() => onJumpBookmark(bm)}
+                      className="flex min-w-0 flex-1 flex-col text-left"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Star
+                          strokeWidth={1.5}
+                          className="h-3 w-3 shrink-0 fill-primary text-primary"
+                        />
+                        <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                          {bm.label}
+                        </span>
+                      </span>
+                      <span className="truncate pl-4.5 font-mono text-[9.5px] text-muted-foreground/85">
+                        {subtitle}
+                      </span>
+                    </button>
+                  </HintTooltip>
+                  <div className="flex shrink-0 items-center gap-0.5 pt-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                    <HintTooltip content="Rename pin">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingPinId(bm.id);
+                          setEditingPinLabel(bm.label);
+                        }}
+                        aria-label="Rename pin"
+                        className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                      >
+                        <Pencil strokeWidth={1.5} className="h-2.5 w-2.5" />
+                      </button>
+                    </HintTooltip>
+                    <HintTooltip content="Unpin">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteBookmark(bm.id);
+                        }}
+                        aria-label="Unpin"
+                        className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+                      >
+                        <X strokeWidth={1.5} className="h-3 w-3" />
+                      </button>
+                    </HintTooltip>
+                  </div>
+                </div>
+              );
+            })}
+            {effectivePinScope === "current" && visibleBookmarks.length === 0 && (
+              <div className="px-2 py-2 font-mono text-[10.5px] text-muted-foreground">
+                No pins in this connection.
               </div>
-            ))}
+            )}
           </div>
         </div>
       )}

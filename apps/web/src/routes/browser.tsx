@@ -38,6 +38,7 @@ import { toast } from "sonner";
 import { BrowserSidebar } from "@/components/browser/browser-sidebar";
 import { VirtualizedBrowserGrid, type BrowserItemRow } from "@/components/browser/browser-grid";
 import { FileTypeIcon } from "@/components/browser/file-icon";
+import { PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
 import { TransferTray } from "@/components/browser/transfer-tray";
 import { InlineError } from "@/components/inline-error";
 import { KovaShell } from "@/components/kova-shell";
@@ -214,6 +215,7 @@ export function BrowserPage() {
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [shareDialogPrefix, setShareDialogPrefix] = useState<string | null>(null);
+  const [managePinsOpen, setManagePinsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [uploads, setUploads] = useState<UploadTaskState[]>([]);
@@ -759,6 +761,16 @@ export function BrowserPage() {
     await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
   };
 
+  const handleRenameBookmark = async (id: string, label: string) => {
+    try {
+      await bookmarksApi.update(id, { label });
+      await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
+      toast.success("Renamed pin");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to rename pin");
+    }
+  };
+
   const handleCreateFolder = async (e: FormEvent) => {
     e.preventDefault();
 
@@ -1037,12 +1049,15 @@ export function BrowserPage() {
               .catch(() => {})
               .finally(() => setRefreshingBuckets(false));
           }}
+          activePrefix={prefix}
           bookmarks={bookmarks}
           onJumpBookmark={handleJumpBookmark}
+          onRenameBookmark={handleRenameBookmark}
           onDeleteBookmark={async (id) => {
             await bookmarksApi.remove(id);
             await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
           }}
+          onOpenManagePins={() => setManagePinsOpen(true)}
           createBucketOpen={createBucketOpen}
           onCreateBucketOpenChange={setCreateBucketOpen}
         />
@@ -2072,9 +2087,27 @@ export function BrowserPage() {
             onJumpBookmark={handleJumpBookmark}
             onJumpSearchHit={handleJumpSearchHit}
             onTriggerUpload={() => fileInputRef.current?.click()}
+            onManagePins={() => setManagePinsOpen(true)}
           />
         </Suspense>
       )}
+
+      <PinsManagerDialog
+        open={managePinsOpen}
+        onOpenChange={setManagePinsOpen}
+        bookmarks={bookmarks}
+        connections={connections}
+        activeConnectionId={activeConnection?.id ?? null}
+        activeBucket={activeBucket}
+        activePrefix={prefix}
+        onJumpBookmark={handleJumpBookmark}
+        onRenameBookmark={handleRenameBookmark}
+        onDeleteBookmark={async (id) => {
+          await bookmarksApi.remove(id);
+          await queryClient.invalidateQueries({ queryKey: ["bookmarks"] });
+          toast.success("Unpinned folder");
+        }}
+      />
 
       {activeConnection && activeBucket && (
         <ShareLinkDialog
