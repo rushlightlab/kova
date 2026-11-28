@@ -26,10 +26,10 @@ function at(minutes: number): Date {
 function versionedBucket(handler?: S3Handler) {
   const calls: Array<{ name: string; input: MockS3Record }> = [];
 
-  const s3Handler: S3Handler = async (name, input) => {
+  const s3Handler: S3Handler = async (name, input, config) => {
     calls.push({ name, input });
 
-    const custom = handler ? await handler(name, input) : null;
+    const custom = handler ? await handler(name, input, config) : null;
 
     if (custom && Object.keys(custom).length > 0) return custom;
 

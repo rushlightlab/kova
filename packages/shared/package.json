@@ -5,9 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./object-jobs": "./src/object-jobs.ts",
     "./password": "./src/password.ts",
     "./providers": "./src/providers.ts",
     "./rbac": "./src/rbac.ts",
+    "./rename-plan": "./src/rename-plan.ts",
     "./schemas": "./src/schemas.ts"
   },
   "scripts": {

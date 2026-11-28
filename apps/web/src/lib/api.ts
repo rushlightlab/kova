@@ -1042,6 +1042,112 @@ export const jobsApi = {
   },
 };
 
+/** Object count/bytes under folders; `truncated` means "at least `objects`". */
+export interface PrefixPreviewDto {
+  objects: number;
+  bytes: number;
+  truncated: boolean;
+  limit: number;
+}
+
+export type FolderMoveConflictDto = "skip" | "overwrite";
+
+export type CopyModeDto = "skip-existing" | "overwrite" | "newer-or-different";
+
+/** Copy files/folders (relative to `sourceBase`) to a bucket on any connection. */
+export interface CopyRequestDto {
+  sourceConnectionId: string;
+  sourceBucket: string;
+  sourceBase: string;
+  keys: string[];
+  prefixes: string[];
+  destConnectionId: string;
+  destBucket: string;
+  destPrefix: string;
+  mode: CopyModeDto;
+  estimatedTotal?: number | null;
+}
+
+export interface CopyPlanTotalsDto {
+  objects: number;
+  bytes: number;
+}
+
+export interface CopyPlanDto {
+  copy: CopyPlanTotalsDto;
+  /** Part of `copy` that replaces existing objects. */
+  overwrite: CopyPlanTotalsDto;
+  skip: CopyPlanTotalsDto;
+  scanned: number;
+  truncated: boolean;
+}
+
+/** Existing target: skip that file, stop before renaming anything, or replace it. */
+export type BulkRenameConflictDto = "skip" | "fail" | "overwrite";
+
+/** Long-running object operations that run as background jobs. */
+export const objectJobsApi = {
+  preview: (body: { connectionId: string; bucket: string; prefixes: string[] }) =>
+    apiFetch<PrefixPreviewDto>("/api/object-jobs/preview", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteFolders: (body: {
+    connectionId: string;
+    bucket: string;
+    prefixes: string[];
+    keys?: string[];
+    estimatedTotal?: number | null;
+  }) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/delete", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  moveFolders: (body: {
+    connectionId: string;
+    sourceBucket: string;
+    destBucket: string;
+    moves: Array<{ from: string; to: string }>;
+    onConflict?: FolderMoveConflictDto;
+    estimatedTotal?: number | null;
+  }) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/move", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** Every file under folders (capped at `limit`), for bulk renaming folder contents. */
+  listFiles: (body: { connectionId: string; bucket: string; prefixes: string[] }) =>
+    apiFetch<{
+      objects: Array<{ key: string; size: number; lastModified: string | null }>;
+      truncated: boolean;
+      limit: number;
+    }>("/api/object-jobs/list", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  bulkRename: (body: {
+    connectionId: string;
+    bucket: string;
+    items: Array<{ sourceKey: string; destKey: string }>;
+    onConflict: BulkRenameConflictDto;
+  }) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/rename", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** Dry run: what a copy would copy, overwrite and skip (scans a capped number of objects). */
+  copyPlan: (body: CopyRequestDto) =>
+    apiFetch<{ plan: CopyPlanDto; limit: number }>("/api/object-jobs/copy/plan", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  copy: (body: CopyRequestDto) =>
+    apiFetch<{ job: JobDto }>("/api/object-jobs/copy", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+};
+
 export const userAccessApi = {
   disable: (id: string) =>
     apiFetch<{ ok: boolean; revokedSessions: number }>(

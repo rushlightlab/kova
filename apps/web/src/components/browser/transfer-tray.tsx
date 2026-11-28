@@ -87,6 +87,15 @@ const MODE_LABELS: Record<UploadTaskState["mode"], string> = {
   proxy: "via Kova",
 };
 
+/** Bottom-right stack for the uploads and background-jobs trays. */
+export function TrayStack({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="pointer-events-none fixed right-4 bottom-20 left-4 z-40 flex flex-col gap-2 sm:left-auto sm:w-96 md:bottom-4">
+      {children}
+    </div>
+  );
+}
+
 export interface TransferTrayProps {
   uploads: UploadTaskState[];
   isPaused: (taskId: string) => boolean;
@@ -153,7 +162,7 @@ export function TransferTray({
       onMouseLeave={() => setHovered(false)}
       role="region"
       aria-label="Uploads"
-      className="fixed right-4 bottom-20 left-4 z-40 overflow-hidden rounded-xl border border-border bg-card shadow-xl sm:left-auto sm:w-96 md:bottom-4"
+      className="pointer-events-auto w-full overflow-hidden rounded-xl border border-border bg-card shadow-xl"
     >
       <div className="flex items-center justify-between gap-2 px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">

@@ -1,4 +1,5 @@
 import { afterEach } from "bun:test";
+import type { S3ClientConfig } from "@aws-sdk/client-s3";
 import { randomBytes } from "node:crypto";
 import { desc } from "drizzle-orm";
 import { createApp, type CreateAppOptions } from "../src/app";
@@ -17,7 +18,11 @@ export const TEST_KEY = randomBytes(32).toString("hex");
 export const ADMIN_PASSWORD = "KovaAdmin#2026!";
 export const MEMBER_PASSWORD = "MemberPass#2026!";
 
-export type S3Handler = (commandName: string, input: MockS3Record) => Promise<MockS3Record>;
+export type S3Handler = (
+  commandName: string,
+  input: MockS3Record,
+  config: S3ClientConfig,
+) => Promise<MockS3Record>;
 
 export type JsonValue =
   | string
@@ -93,7 +98,9 @@ export async function createOpsHarness(options: OpsHarnessOptions = {}) {
 
   const clientPool = new S3ClientPool(
     crypto,
-    makeMockS3Factory(async (name, input) => (s3Handler ? s3Handler(name, input) : {})),
+    makeMockS3Factory(async (name, input, config) =>
+      s3Handler ? s3Handler(name, input, config) : {},
+    ),
   );
 
   const jobRunner = options.app?.jobRunner ?? new JobRunner(dbHandle.db, { progressIntervalMs: 0 });
@@ -126,12 +133,12 @@ export async function createOpsHarness(options: OpsHarnessOptions = {}) {
       body: body ? JSON.stringify(body) : undefined,
     });
 
-  const createConnection = async (name = "prod-r2") => {
+  const createConnection = async (name = "prod-r2", accessKeyId = "AKIA-TEST-1234") => {
     const res = await jsonRequest("/api/connections", "POST", adminCookie, {
       name,
       provider: "cloudflare-r2",
       region: "auto",
-      accessKeyId: "AKIA-TEST-1234",
+      accessKeyId,
       secretAccessKey: "SECRET-TEST-5678",
     });
 

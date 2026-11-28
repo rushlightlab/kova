@@ -25,6 +25,10 @@ import { createHealthRoute } from "./routes/health";
 import { createJobsRoutes } from "./routes/jobs";
 import { createBackupJobHandler } from "./jobs/backup-job";
 import { createReindexJobHandler } from "./jobs/reindex-job";
+import { createBulkRenameJobHandler } from "./jobs/bulk-rename-job";
+import { createCrossCopyJobHandler } from "./jobs/cross-copy-job";
+import { createPrefixDeleteJobHandler } from "./jobs/prefix-delete-job";
+import { createPrefixMoveJobHandler } from "./jobs/prefix-move-job";
 import { createSystemRoutes } from "./routes/system";
 import {
   createMetricsRoute,
@@ -35,6 +39,7 @@ import { metrics } from "./observability/metrics";
 import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
+import { createObjectJobsRoutes } from "./routes/object-jobs";
 import { createPermissionsRoutes } from "./routes/permissions";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
@@ -120,6 +125,12 @@ export function createApp(options: CreateAppOptions) {
   const jobRunner = options.jobRunner ?? new JobRunner(dbHandle.db);
   jobRunner.register(createReindexJobHandler({ dbHandle, clientPool, cache: storageCache }));
   jobRunner.register(createBackupJobHandler({ dbHandle, env, clientPool }));
+
+  const objectJobDeps = { db: dbHandle.db, clientPool, cache: storageCache };
+  jobRunner.register(createPrefixDeleteJobHandler(objectJobDeps));
+  jobRunner.register(createPrefixMoveJobHandler(objectJobDeps));
+  jobRunner.register(createBulkRenameJobHandler(objectJobDeps));
+  jobRunner.register(createCrossCopyJobHandler(objectJobDeps));
 
   const app = new Hono<{ Variables: AppVariables }>();
   const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
@@ -310,6 +321,7 @@ export function createApp(options: CreateAppOptions) {
     app.use("/api/buckets/:connectionId/:bucket/reindex", heavyLimiter("reindex", 5, 10 * 60_000));
     app.use("/api/objects/zip", heavyLimiter("zip", 20));
     app.use("/api/objects/zip-link", heavyLimiter("zip-link", 20));
+    app.use("/api/object-jobs/*", heavyLimiter("object-jobs", 60));
     app.use("/api/search", heavyLimiter("search", 120));
     app.use("/api/activity/export", heavyLimiter("activity-export", 10));
   }
@@ -431,6 +443,7 @@ export function createApp(options: CreateAppOptions) {
     "/api/versions",
     createVersionsRoutes({ db: dbHandle.db, clientPool, cache: storageCache }),
   );
+  app.route("/api/object-jobs", createObjectJobsRoutes({ db: dbHandle.db, clientPool, jobRunner }));
   app.route(
     "/api/multipart",
     createMultipartRoutes({
