@@ -17,7 +17,24 @@ export const FILE_CATEGORIES: readonly FileCategoryFilter[] = [
 ];
 
 const CATEGORY_EXTENSIONS: ReadonlyMap<FileCategoryFilter, ReadonlySet<string>> = new Map([
-  ["images", new Set(["png", "jpg", "jpeg", "webp", "avif", "gif", "svg", "ico", "bmp"])],
+  [
+    "images",
+    new Set([
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "avif",
+      "gif",
+      "svg",
+      "ico",
+      "bmp",
+      "tif",
+      "tiff",
+      "heic",
+      "heif",
+    ]),
+  ],
   ["media", new Set(["mp4", "webm", "mov", "mp3", "wav", "ogg", "flac", "m4a", "aac"])],
   ["docs", new Set(["pdf", "md", "mdx", "txt", "csv", "tsv", "doc", "docx"])],
   [

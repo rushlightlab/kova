@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ObjectPageDto } from "@/lib/api";
-import { buildBrowserRows, countByCategory, summarizeFolder } from "@/lib/browser-rows";
+import {
+  buildBrowserRows,
+  countByCategory,
+  matchesCategory,
+  summarizeFolder,
+} from "@/lib/browser-rows";
 import { objectsInfiniteQueryOptions } from "@/lib/queries";
 
 function page(keys: string[], next: string | null, prefixes: string[] = []): ObjectPageDto {
@@ -64,5 +69,15 @@ describe("paged listings", () => {
       docs: 0,
       code: 1,
     });
+  });
+});
+
+describe("matchesCategory", () => {
+  it("counts browser-decoded TIFF and HEIC files as images", () => {
+    for (const key of ["scan.tif", "scan.TIFF", "photo.heic", "photo.heif", "logo.svg"]) {
+      expect(matchesCategory(key, "images")).toBe(true);
+    }
+
+    expect(matchesCategory("clip.mp4", "images")).toBe(false);
   });
 });
