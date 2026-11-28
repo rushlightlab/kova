@@ -153,3 +153,56 @@ export function buildBrowserRows(
 
   return [...folderRows, ...fileRows];
 }
+
+export interface FolderSummary {
+  folderCount: number;
+  fileCount: number;
+  /** Bytes in loaded files plus the indexed totals of loaded subfolders. */
+  loadedBytes: number;
+  /** Objects accounted for so far: loaded files plus indexed counts of loaded subfolders. */
+  loadedObjects: number;
+  /** Recursive totals for this folder from the search index, when known. */
+  totalObjects: number | null;
+  totalBytes: number | null;
+  hasMore: boolean;
+}
+
+/** Folder totals for the summary bar, from the loaded pages and the folder's own index stats. */
+export function summarizeFolder(
+  pages: readonly ObjectPageDto[],
+  currentStat: { count: number; size: number } | null,
+): FolderSummary {
+  let folderCount = 0;
+  let fileCount = 0;
+  let loadedBytes = 0;
+  let loadedObjects = 0;
+
+  for (const page of pages) {
+    folderCount += page.prefixes.length;
+    fileCount += page.objects.length;
+    loadedObjects += page.objects.length;
+
+    for (const o of page.objects) loadedBytes += o.size;
+
+    for (const p of page.prefixes) {
+      const stat = page.prefixStats?.[p];
+
+      if (stat) {
+        loadedBytes += stat.size;
+        loadedObjects += stat.count;
+      }
+    }
+  }
+
+  const last = pages.at(-1);
+
+  return {
+    folderCount,
+    fileCount,
+    loadedBytes,
+    loadedObjects,
+    totalObjects: currentStat?.count ?? null,
+    totalBytes: currentStat?.size ?? null,
+    hasMore: Boolean(last?.isTruncated && last.nextContinuationToken),
+  };
+}

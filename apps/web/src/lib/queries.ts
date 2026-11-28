@@ -1,4 +1,9 @@
-import { queryOptions } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  type InfiniteData,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   authApi,
   bookmarksApi,
@@ -6,6 +11,8 @@ import {
   connectionsApi,
   objectsApi,
   sharesApi,
+  type ObjectPageDto,
+  type PrefixStatDto,
 } from "@/lib/api";
 
 /**
@@ -54,17 +61,57 @@ export function bucketsQueryOptions(connectionId: string | null) {
   });
 }
 
-export function objectsQueryOptions(
+/**
+ * Paged folder listing. Each page is one `ListObjectsV2` call (up to 1,000 keys);
+ * the next page is requested with the previous page's continuation token.
+ */
+export function objectsInfiniteQueryOptions(
   connectionId: string | null,
   bucket: string | null,
   prefix: string,
 ) {
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: queryKeys.objects(connectionId, bucket, prefix),
-    queryFn: () =>
-      objectsApi.list({ connectionId: connectionId ?? "", bucket: bucket ?? "", prefix }),
+    queryFn: ({ pageParam }) =>
+      objectsApi.list({
+        connectionId: connectionId ?? "",
+        bucket: bucket ?? "",
+        prefix,
+        continuationToken: pageParam || undefined,
+      }),
+    initialPageParam: "",
+    getNextPageParam: (lastPage: ObjectPageDto) =>
+      lastPage.isTruncated && lastPage.nextContinuationToken
+        ? lastPage.nextContinuationToken
+        : undefined,
     enabled: Boolean(connectionId && bucket),
   });
+}
+
+/**
+ * Looks up a folder's recursive totals (from the search index) in its parent's
+ * cached listing, if the parent has been loaded.
+ */
+export function findCachedPrefixStat(
+  queryClient: QueryClient,
+  connectionId: string,
+  bucket: string,
+  prefix: string,
+  parentPrefix: string,
+): PrefixStatDto | null {
+  if (!prefix) return null;
+
+  const parent = queryClient.getQueryData<InfiniteData<ObjectPageDto>>(
+    queryKeys.objects(connectionId, bucket, parentPrefix),
+  );
+
+  for (const page of parent?.pages ?? []) {
+    const stat = page.prefixStats?.[prefix];
+
+    if (stat) return stat;
+  }
+
+  return null;
 }
 
 export function bookmarksQueryOptions() {

@@ -55,6 +55,8 @@ export interface VirtualizedBrowserGridProps {
   onOpenItem: (item: BrowserItemRow) => void;
   onDownloadFile: (key: string) => void;
   onShareFolder?: (key: string) => void;
+  /** Called while the last rendered card row is close to the end of the loaded rows. */
+  onNearEnd?: () => void;
   initialRect?: { width: number; height: number };
 }
 
@@ -72,6 +74,7 @@ export function VirtualizedBrowserGrid({
   onOpenItem,
   onDownloadFile,
   onShareFolder,
+  onNearEnd,
   initialRect,
 }: VirtualizedBrowserGridProps) {
   const [containerWidth, setContainerWidth] = useState<number>(
@@ -116,6 +119,11 @@ export function VirtualizedBrowserGrid({
   });
 
   const virtualRows = gridVirtualizer.getVirtualItems();
+  const lastRenderedRow = virtualRows.at(-1)?.index ?? -1;
+
+  useEffect(() => {
+    if (onNearEnd && rowCount > 0 && lastRenderedRow >= rowCount - 8) onNearEnd();
+  }, [onNearEnd, lastRenderedRow, rowCount]);
 
   return (
     <div

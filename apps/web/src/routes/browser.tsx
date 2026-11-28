@@ -9,7 +9,7 @@ import {
   useState,
   type DragEvent,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { DeleteSelectionDialog, NewFolderDialog } from "@/components/browser/browser-dialogs";
@@ -36,6 +36,7 @@ import {
   NoConnectionsState,
 } from "@/components/browser/browser-states";
 import { BrowserToolbar } from "@/components/browser/browser-toolbar";
+import { FolderSummaryBar, LoadMoreFooter } from "@/components/browser/folder-summary";
 import { InspectorPanel } from "@/components/browser/inspector-panel";
 import { PinsManagerDialog } from "@/components/browser/pins-manager-dialog";
 import { TransferTray } from "@/components/browser/transfer-tray";
@@ -58,6 +59,7 @@ import {
 import {
   buildBrowserRows,
   parentPrefixOf,
+  summarizeFolder,
   type FileCategoryFilter,
   type SortColumn,
   type SortDirection,
@@ -67,9 +69,10 @@ import {
   bookmarksQueryOptions,
   bucketsQueryOptions,
   connectionsQueryOptions,
+  findCachedPrefixStat,
   indexStatusQueryOptions,
   meQueryOptions,
-  objectsQueryOptions,
+  objectsInfiniteQueryOptions,
   queryKeys,
   sharesQueryOptions,
 } from "@/lib/queries";
@@ -160,11 +163,18 @@ export function BrowserPage() {
   const effectiveBucket =
     activeBucket ?? (canSpeculateBucket && !bucketsQuery.isFetched ? selectedBucket : null);
 
-  const objectsQuery = useQuery({
-    ...objectsQueryOptions(effectiveConnId, effectiveBucket, prefix),
+  const objectsQuery = useInfiniteQuery({
+    ...objectsInfiniteQueryOptions(effectiveConnId, effectiveBucket, prefix),
     enabled: isAuthed && Boolean(effectiveConnId && effectiveBucket),
     retry: activeConnection && activeBucket ? 1 : false,
   });
+
+  const objectPages = useMemo(() => objectsQuery.data?.pages ?? [], [objectsQuery.data]);
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = objectsQuery;
+
+  const loadNextPage = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   const bookmarksQuery = useQuery({ ...bookmarksQueryOptions(), enabled: isAuthed });
   const bookmarks = bookmarksQuery.data?.bookmarks ?? [];
@@ -242,15 +252,30 @@ export function BrowserPage() {
 
   const rows = useMemo(
     () =>
-      buildBrowserRows(objectsQuery.data ? [objectsQuery.data] : [], {
+      buildBrowserRows(objectPages, {
         prefix,
         filterText: deferredQuickFilter,
         typeFilter,
         sortBy,
         sortDir,
       }),
-    [objectsQuery.data, prefix, deferredQuickFilter, typeFilter, sortBy, sortDir],
+    [objectPages, prefix, deferredQuickFilter, typeFilter, sortBy, sortDir],
   );
+
+  const folderSummary = useMemo(() => {
+    const currentStat =
+      effectiveConnId && effectiveBucket
+        ? findCachedPrefixStat(
+            queryClient,
+            effectiveConnId,
+            effectiveBucket,
+            prefix,
+            parentPrefixOf(prefix),
+          )
+        : null;
+
+    return summarizeFolder(objectPages, currentStat);
+  }, [objectPages, queryClient, effectiveConnId, effectiveBucket, prefix]);
 
   const sort: SortState = {
     sortBy,
@@ -409,14 +434,23 @@ export function BrowserPage() {
       setInspectedKey(null);
     }
 
-    const data = objectsQuery.data;
-    const remainingFiles = data ? data.objects.filter((o) => !deletedKeySet.has(o.key)).length : 0;
+    const remainingFiles = objectPages.reduce(
+      (sum, page) => sum + page.objects.filter((o) => !deletedKeySet.has(o.key)).length,
+      0,
+    );
 
-    const remainingFolders = data
-      ? data.prefixes.filter((p) => !deletedPrefixSet.has(p)).length
-      : 0;
+    const remainingFolders = objectPages.reduce(
+      (sum, page) => sum + page.prefixes.filter((p) => !deletedPrefixSet.has(p)).length,
+      0,
+    );
 
-    if (prefix && data && !data.isTruncated && remainingFiles === 0 && remainingFolders === 0) {
+    if (
+      prefix &&
+      objectPages.length > 0 &&
+      !hasNextPage &&
+      remainingFiles === 0 &&
+      remainingFolders === 0
+    ) {
       navigateToPrefix(parentPrefixOf(prefix));
     }
 
@@ -515,19 +549,18 @@ export function BrowserPage() {
     if (!activeConnection || !activeBucket || refreshingObjects) return;
 
     setRefreshingObjects(true);
-    void Promise.all([
-      queryClient.fetchQuery({
-        queryKey: queryKeys.objects(activeConnection.id, activeBucket, prefix),
-        queryFn: () =>
-          objectsApi.list({
-            connectionId: activeConnection.id,
-            bucket: activeBucket,
-            prefix,
-            refresh: true,
-          }),
-      }),
-      minSpin(),
-    ])
+
+    // Bypass the server listing cache for the first page, then refetch the loaded pages.
+    const refreshFirstPage = objectsApi
+      .list({ connectionId: activeConnection.id, bucket: activeBucket, prefix, refresh: true })
+      .then(() =>
+        queryClient.refetchQueries({
+          queryKey: queryKeys.objects(activeConnection.id, activeBucket, prefix),
+          exact: true,
+        }),
+      );
+
+    void Promise.all([refreshFirstPage, minSpin()])
       .catch(() => {})
       .finally(() => setRefreshingObjects(false));
   };
@@ -739,6 +772,10 @@ export function BrowserPage() {
                 onRefresh={handleRefreshObjects}
               />
 
+              {!objectsQuery.isError && objectPages.length > 0 && (
+                <FolderSummaryBar summary={folderSummary} />
+              )}
+
               {!objectsQuery.isError &&
                 rows.length > 0 &&
                 (viewMode === "list" ? (
@@ -776,6 +813,7 @@ export function BrowserPage() {
                     onOpenItem={handleOpenItem}
                     onDownloadFile={(key) => void handleDownloadFile(key)}
                     onShareFolder={setShareDialogPrefix}
+                    onNearEnd={loadNextPage}
                   />
                 ) : (
                   <VirtualizedBrowserGrid
@@ -788,6 +826,14 @@ export function BrowserPage() {
                     onOpenItem={handleOpenItem}
                     onDownloadFile={(key) => void handleDownloadFile(key)}
                     onShareFolder={setShareDialogPrefix}
+                    onNearEnd={loadNextPage}
+                  />
+                )}
+                {!objectsQuery.isError && (
+                  <LoadMoreFooter
+                    summary={folderSummary}
+                    loading={isFetchingNextPage}
+                    onLoadMore={loadNextPage}
                   />
                 )}
               </div>

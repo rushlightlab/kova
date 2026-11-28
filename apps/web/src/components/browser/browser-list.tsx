@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Download, Folder, Link2 } from "lucide-react";
 import type { BrowserItemRow } from "@/components/browser/browser-grid";
@@ -10,6 +11,9 @@ import { formatBytes, formatShortDate } from "@/lib/uploader";
 import { cn } from "@/lib/utils";
 
 export const LIST_ROW_HEIGHT = 38;
+
+/** Start loading the next page when the viewport is this many rows from the end. */
+export const NEAR_END_ROWS = 40;
 
 const SORT_LABELS: Record<SortColumn, string> = {
   name: "Name",
@@ -104,6 +108,8 @@ export interface BrowserListViewProps {
   onOpenItem: (item: BrowserItemRow) => void;
   onDownloadFile: (key: string) => void;
   onShareFolder: (key: string) => void;
+  /** Called while the last rendered row is close to the end of the loaded rows. */
+  onNearEnd?: () => void;
 }
 
 /** Virtualized list view of folders and files. */
@@ -117,6 +123,7 @@ export function BrowserListView({
   onOpenItem,
   onDownloadFile,
   onShareFolder,
+  onNearEnd,
 }: BrowserListViewProps) {
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -124,6 +131,14 @@ export function BrowserListView({
     estimateSize: () => LIST_ROW_HEIGHT,
     overscan: 12,
   });
+
+  const lastRenderedIndex = rowVirtualizer.getVirtualItems().at(-1)?.index ?? -1;
+
+  useEffect(() => {
+    if (onNearEnd && rows.length > 0 && lastRenderedIndex >= rows.length - NEAR_END_ROWS) {
+      onNearEnd();
+    }
+  }, [onNearEnd, lastRenderedIndex, rows.length]);
 
   return (
     <div
