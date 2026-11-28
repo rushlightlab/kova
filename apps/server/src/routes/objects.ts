@@ -6,6 +6,7 @@ import {
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
+  type HeadObjectCommandOutput,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
@@ -15,6 +16,7 @@ import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { checkOverwriteAllowed } from "../auth/overwrite-guard";
 import { hasScopePermission, loadScopeEvaluator } from "../auth/rbac-check";
 import type { CachedObjectPage, PrefixStat, StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
@@ -22,7 +24,7 @@ import { connections, objectIndex } from "../db/schema";
 import { deleteObjectIndexEntries, upsertObjectIndexEntry } from "../search/indexer";
 import { etagMatches } from "../http/etag";
 import type { S3ClientPool } from "../storage/client-pool";
-import { extractS3ErrorInfo, normalizeS3Error } from "../storage/errors";
+import { extractS3ErrorInfo, isNotFoundError, normalizeS3Error } from "../storage/errors";
 import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
 
 export { sanitizeZipEntryName } from "../storage/zip-stream";
@@ -46,7 +48,8 @@ const confirmUploadSchema = z.object({
   connectionId: z.string().min(1),
   bucket: z.string().min(1),
   key: z.string().min(1),
-  size: z.number().int().min(0),
+  // Accepted for older clients but ignored: the server HEADs the object instead
+  size: z.number().int().min(0).optional(),
   etag: z.string().nullable().optional(),
 });
 
@@ -425,6 +428,19 @@ export function createObjectsRoutes(deps: {
 
     const client = clientPool.getClient(conn);
 
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({
@@ -448,7 +464,7 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Invalid confirm payload", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, key, size, etag } = parsed.data;
+    const { connectionId, bucket, key } = parsed.data;
 
     if (!isSafeObjectKey(key)) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
@@ -466,12 +482,38 @@ export function createObjectsRoutes(deps: {
     }
 
     const conn = await loadConnection(connectionId);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    // Index and audit what the provider actually stored, never client-reported size/ETag
+    let head: HeadObjectCommandOutput;
+
+    try {
+      head = await clientPool
+        .getClient(conn)
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return c.json({ error: "Uploaded object not found", code: "NOT_FOUND" }, 404);
+      }
+
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    const size = head.ContentLength ?? 0;
+    const etag = head.ETag ?? null;
+
     await upsertObjectIndexEntry(db, {
       connectionId,
       bucket,
       key,
       size,
-      etag: etag ?? null,
+      etag,
+      lastModified: head.LastModified?.getTime(),
     });
     cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(key));
 
@@ -483,18 +525,18 @@ export function createObjectsRoutes(deps: {
       actorName: currentUser.name,
       actorEmail: currentUser.email,
       connectionId,
-      connectionName: conn?.name ?? null,
+      connectionName: conn.name,
       bucket,
       key,
       ipAddress: c.get("clientIp"),
       metadata: {
         size_bytes: size,
-        etag: etag ?? null,
+        etag,
         upload_mode: "presigned-put",
       },
     });
 
-    return c.json({ ok: true });
+    return c.json({ ok: true, size, etag });
   });
 
   // Create zero-byte trailing-'/' folder marker
@@ -974,6 +1016,21 @@ export function createObjectsRoutes(deps: {
     const shouldStream =
       knownLen !== null && knownLen > PROXY_STREAM_THRESHOLD_BYTES && rawBodyStream !== null;
 
+    const client = clientPool.getClient(conn);
+
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
     let uploadBody: ReadableStream<Uint8Array> | Uint8Array;
     let uploadSize: number;
 
@@ -987,8 +1044,6 @@ export function createObjectsRoutes(deps: {
     }
 
     try {
-      const client = clientPool.getClient(conn);
-
       const res = await client.send(
         new PutObjectCommand({
           Bucket: bucket,

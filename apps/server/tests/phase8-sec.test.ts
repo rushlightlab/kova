@@ -8,7 +8,7 @@ import { StorageCache } from "../src/cache/storage-cache";
 import { createSecretCrypto } from "../src/crypto/aes";
 import { createDatabase, type DatabaseHandle } from "../src/db/client";
 import { runAutoMigrations } from "../src/db/migrate";
-import { shareLinks, user as userTable } from "../src/db/schema";
+import { activityLogs, objectIndex, shareLinks, user as userTable } from "../src/db/schema";
 import { loadScopeEvaluator } from "../src/auth/rbac-check";
 import { upsertObjectIndexEntry } from "../src/search/indexer";
 import { getEnv } from "../src/env";
@@ -697,5 +697,133 @@ describe("Phase 8 SEC: batched RBAC and scoped search", () => {
     );
 
     expect((await readJson<{ deleted: number }>(ok)).deleted).toBe(2);
+  });
+});
+
+describe("Phase 8 SEC: overwrite protection and server-verified uploads", () => {
+  const existing = { body: new Uint8Array([1, 2, 3]), contentType: "text/plain", etag: '"real"' };
+
+  it("lets upload-only members create new keys but not replace existing ones", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("team/taken.txt", existing);
+
+    const uploader = await createMember(h, adminCookie, "uploader@example.com", [
+      { connectionId, bucket: "assets", permissions: ["objects:read", "objects:upload"] },
+    ]);
+
+    const editor = await createMember(h, adminCookie, "editor@example.com", [
+      {
+        connectionId,
+        bucket: "assets",
+        permissions: ["objects:read", "objects:upload", "objects:edit"],
+      },
+    ]);
+
+    const presign = (cookie: string, key: string) =>
+      h.app.request(
+        "/api/objects/presign-put",
+        jsonRequest(cookie, "POST", { connectionId, bucket: "assets", key }),
+      );
+
+    expect((await presign(uploader, "team/new.txt")).status).toBe(200);
+
+    const denied = await presign(uploader, "team/taken.txt");
+    expect(denied.status).toBe(403);
+    expect((await readJson<{ code: string }>(denied)).code).toBe("OVERWRITE_FORBIDDEN");
+    expect((await presign(editor, "team/taken.txt")).status).toBe(200);
+
+    const proxy = await h.app.request(
+      `/api/objects/proxy?connectionId=${connectionId}&bucket=assets&key=team/taken.txt`,
+      { method: "PUT", headers: { cookie: uploader }, body: new Uint8Array([9]) },
+    );
+
+    expect(proxy.status).toBe(403);
+
+    const multipart = await h.app.request(
+      "/api/multipart/create",
+      jsonRequest(uploader, "POST", { connectionId, bucket: "assets", key: "team/taken.txt" }),
+    );
+
+    expect(multipart.status).toBe(403);
+  });
+
+  it("indexes and audits the HEADed size and ETag on /confirm, not the client's", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+    h.store.set("team/up.txt", existing);
+
+    const res = await h.app.request(
+      "/api/objects/confirm",
+      jsonRequest(adminCookie, "POST", {
+        connectionId,
+        bucket: "assets",
+        key: "team/up.txt",
+        size: 999_999,
+        etag: '"forged"',
+      }),
+    );
+
+    expect(res.status).toBe(200);
+
+    const [indexed] = await h.dbHandle.db
+      .select()
+      .from(objectIndex)
+      .where(eq(objectIndex.key, "team/up.txt"));
+
+    expect(indexed?.size).toBe(3);
+    expect(indexed?.etag).toBe('"real"');
+
+    const [audit] = await h.dbHandle.db
+      .select()
+      .from(activityLogs)
+      .where(eq(activityLogs.action, "object.upload"));
+
+    expect(JSON.parse(audit!.metadata)).toMatchObject({ size_bytes: 3, etag: '"real"' });
+
+    const missing = await h.app.request(
+      "/api/objects/confirm",
+      jsonRequest(adminCookie, "POST", { connectionId, bucket: "assets", key: "team/none.txt" }),
+    );
+
+    expect(missing.status).toBe(404);
+  });
+
+  it("indexes the HEADed size after /multipart/complete", async () => {
+    const h = await bootHarness();
+    const { adminCookie, connectionId } = await setupAdmin(h);
+
+    h.state.hook = (name, input) => {
+      if (name !== "CompleteMultipartUploadCommand") return null;
+
+      h.store.set(String(input["Key"]), {
+        body: new Uint8Array(10),
+        contentType: "application/octet-stream",
+        etag: '"mp-2"',
+      });
+
+      return Promise.resolve({ ETag: '"mp-2"' });
+    };
+
+    const res = await h.app.request(
+      "/api/multipart/complete",
+      jsonRequest(adminCookie, "POST", {
+        connectionId,
+        bucket: "assets",
+        key: "big/file.bin",
+        uploadId: "u-1",
+        size: 5,
+        parts: [{ partNumber: 1, etag: '"p1"' }],
+      }),
+    );
+
+    expect((await readJson<{ size: number }>(res)).size).toBe(10);
+
+    const [indexed] = await h.dbHandle.db
+      .select()
+      .from(objectIndex)
+      .where(eq(objectIndex.key, "big/file.bin"));
+
+    expect(indexed?.size).toBe(10);
   });
 });

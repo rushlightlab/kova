@@ -2,6 +2,7 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
+  HeadObjectCommand,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -11,6 +12,7 @@ import { z } from "zod";
 import { isSafeObjectKey } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { checkOverwriteAllowed } from "../auth/overwrite-guard";
 import { hasScopePermission } from "../auth/rbac-check";
 import type { StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
@@ -39,7 +41,8 @@ const completeMultipartSchema = z.object({
   bucket: z.string().min(1),
   key: z.string().min(1),
   uploadId: z.string().min(1),
-  size: z.number().int().min(0).default(0),
+  // Accepted for older clients but ignored: the server HEADs the completed object instead
+  size: z.number().int().min(0).optional(),
   parts: z
     .array(
       z.object({
@@ -113,9 +116,22 @@ export function createMultipartRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    try {
-      const client = clientPool.getClient(conn);
+    const client = clientPool.getClient(conn);
 
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
+    try {
       const res = await client.send(
         new CreateMultipartUploadCommand({
           Bucket: bucket,
@@ -189,7 +205,7 @@ export function createMultipartRoutes(deps: {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, key, uploadId, parts, size } = parsed.data;
+    const { connectionId, bucket, key, uploadId, parts } = parsed.data;
 
     if (!isSafeObjectKey(key)) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
@@ -212,9 +228,23 @@ export function createMultipartRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    try {
-      const client = clientPool.getClient(conn);
+    const client = clientPool.getClient(conn);
 
+    // Re-check at completion: the key may have been created since the upload started
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
+    try {
       const sortedParts = [...parts]
         .sort((a, b) => a.partNumber - b.partNumber)
         .map((p) => ({ PartNumber: p.partNumber, ETag: p.etag }));
@@ -228,13 +258,25 @@ export function createMultipartRoutes(deps: {
         }),
       );
 
-      await upsertObjectIndexEntry(db, {
-        connectionId,
-        bucket,
-        key,
-        size,
-        etag: res.ETag ?? null,
-      });
+      // Index/audit the provider's view of the object, not client-reported values
+      const head = await client
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+        .catch(() => null);
+
+      const size = head?.ContentLength ?? null;
+      const etag = head?.ETag ?? res.ETag ?? null;
+
+      if (size !== null) {
+        await upsertObjectIndexEntry(db, {
+          connectionId,
+          bucket,
+          key,
+          size,
+          etag,
+          lastModified: head?.LastModified?.getTime(),
+        });
+      }
+
       cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(key));
 
       await recordActivity(db, {
@@ -251,13 +293,13 @@ export function createMultipartRoutes(deps: {
         ipAddress: c.get("clientIp"),
         metadata: {
           size_bytes: size,
-          etag: res.ETag ?? null,
+          etag,
           parts_count: sortedParts.length,
           upload_mode: "multipart",
         },
       });
 
-      return c.json({ ok: true, etag: res.ETag ?? null, key });
+      return c.json({ ok: true, etag, key, size });
     } catch (err) {
       const normalized = normalizeS3Error(err);
 
