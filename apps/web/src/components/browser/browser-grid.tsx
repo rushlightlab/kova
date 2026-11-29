@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Download, Folder, Link2 } from "lucide-react";
+import { BreakableText } from "@/components/breakable-text";
 import { FileTypeIcon } from "@/components/browser/file-icon";
 import type { BrowserItemRow, BrowserRowHandlers } from "@/components/browser/row-types";
 import { Badge } from "@/components/ui/badge";
@@ -298,7 +299,10 @@ function GridCard({
       )}
 
       <div className="mt-2 flex min-w-0 shrink-0 items-baseline gap-1.5">
-        <OverflowTooltip content={displayName} className="max-w-sm font-mono text-wrap break-all">
+        <OverflowTooltip
+          content={<BreakableText text={displayName} />}
+          className="max-w-sm font-mono"
+        >
           <button
             type="button"
             data-row-open
