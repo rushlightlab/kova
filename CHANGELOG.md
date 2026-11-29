@@ -2,11 +2,9 @@
 
 All notable changes to Kova are documented in this file.
 
-## [Unreleased]
-
 ## [0.2.0] — 2026-11-29
 
-Phase 8 hardening and the v0.2 power features, from the 2026-11-28 project review.
+Version history, background jobs for folder operations, bulk rename, copying between providers, and a System tab for backups and maintenance, plus security, reliability and browser improvements.
 
 ### Upgrading from 0.1
 
@@ -65,7 +63,6 @@ Phase 8 hardening and the v0.2 power features, from the 2026-11-28 project revie
 - Folder item counts no longer include the folder's placeholder object.
 - Activity log labels folder moves, folder deletes and bulk renames correctly; backups and other system events have their own System category.
 - Copy to defaults to the current bucket; files opened from ⌘K or a deep link are highlighted in the list; the jobs tray no longer covers the inspector.
-- Dev server (`bun run dev`) recovers on its own after a branch switch or large merge.
 - Pin rename/unpin buttons appear only for the hovered pin instead of for every pin while the sidebar is hovered.
 
 ## [0.1.0] — Initial Release
