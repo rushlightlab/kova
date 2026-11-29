@@ -4,7 +4,16 @@ All notable changes to Kova are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-11-29
+
 Phase 8 hardening and the v0.2 power features, from the 2026-11-28 project review.
+
+### Upgrading from 0.1
+
+- Back up the `/data` volume, then change the image tag from `:0.1` to `:0.2` (`:0.1` only receives 0.1.x patches). Keep the same `KOVA_ENCRYPTION_KEY` and volume.
+- Database migrations run automatically on start. Existing sessions, share links and saved credentials keep working.
+- Behaviour changes for Members: overwriting an existing file now needs `objects:edit` (not just `objects:upload`), and their temporary links last at most 24 hours.
+- Optional: set `KOVA_AUTH_SECRET` (32+ characters) so a future `KOVA_ENCRYPTION_KEY` rotation doesn't sign everyone out.
 
 ### Added
 

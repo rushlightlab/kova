@@ -28,7 +28,7 @@ docker run -d --name kova \
   --env-file kova.env \
   -p 127.0.0.1:3000:3000 \
   -v kova_data:/data \
-  ghcr.io/rushlightlab/kova:0.1
+  ghcr.io/rushlightlab/kova:0.2
 ```
 
 Keep `kova.env` somewhere safe, such as a password manager. To upgrade, pull the new image and re-run the same command with the same `kova.env` and `kova_data` volume.

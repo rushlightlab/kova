@@ -6,7 +6,8 @@ Security fixes are released for the latest minor release on `main`:
 
 | Version | Supported |
 | :------ | :-------- |
-| `0.1.x` | Yes       |
+| `0.2.x` | Yes       |
+| `0.1.x` | No        |
 
 ## Reporting a Vulnerability
 

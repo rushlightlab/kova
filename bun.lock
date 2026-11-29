@@ -15,7 +15,7 @@
     },
     "apps/server": {
       "name": "@kova/server",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@aws-sdk/client-s3": "^3.1178.0",
         "@aws-sdk/lib-storage": "^3.1178.0",
@@ -37,7 +37,7 @@
     },
     "apps/web": {
       "name": "@kova/web",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-css": "^6.3.1",
@@ -116,7 +116,7 @@
     },
     "packages/shared": {
       "name": "@kova/shared",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "zod": "^4.6.7",
       },
