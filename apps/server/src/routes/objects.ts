@@ -213,7 +213,8 @@ export function createObjectsRoutes(deps: {
     const grouped = await db
       .select({
         folderPrefix: folderExpr,
-        count: sql<number>`count(*)`,
+        // A "New folder" marker (`folder/`) is the folder itself, not one of its items
+        count: sql<number>`sum(case when ${objectIndex.key} = ${folderExpr} then 0 else 1 end)`,
         totalSize: sql<number>`coalesce(sum(${objectIndex.size}), 0)`,
         maxMod: sql<number | null>`max(${objectIndex.lastModified})`,
       })

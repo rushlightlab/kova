@@ -143,11 +143,26 @@ export class FakeS3 {
         const prefix = str(input["Prefix"]);
         const after = str(input["ContinuationToken"]);
         const max = Math.min(Number(input["MaxKeys"] ?? 1000), this.pageSize);
-        const matching = this.keys(bucket).filter((k) => k.startsWith(prefix) && k > after);
+        const delimiter = str(input["Delimiter"]);
+        const commonPrefixes = new Set<string>();
+
+        const matching = this.keys(bucket).filter((k) => {
+          if (!k.startsWith(prefix) || k <= after) return false;
+
+          const cut = delimiter ? k.indexOf(delimiter, prefix.length) : -1;
+
+          if (cut === -1) return true;
+
+          commonPrefixes.add(k.slice(0, cut + delimiter.length));
+
+          return false;
+        });
+
         const page = matching.slice(0, max);
         const truncated = matching.length > page.length;
 
         return {
+          CommonPrefixes: [...commonPrefixes].map((Prefix) => ({ Prefix })),
           Contents: page.map((k) => {
             const obj = this.get(bucket, k)!;
 
