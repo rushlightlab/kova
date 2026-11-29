@@ -48,6 +48,12 @@ Phase 8 hardening and the v0.2 power features, from the 2026-11-28 project revie
 - Metadata edits can no longer be applied to the wrong file; unsaved edits prompt before being discarded.
 - Selection is limited to visible rows, so bulk actions never touch items hidden by a filter.
 - Admin-created users no longer leave a stray session.
+- Share links follow files and folders when they are moved or renamed (single rename, folder move, bulk rename).
+- Version history shows a clear notice when the key can't read bucket versioning instead of an Access Denied error.
+- Folder item counts no longer include the folder's placeholder object.
+- Activity log labels folder moves, folder deletes and bulk renames correctly; backups and other system events have their own System category.
+- Copy to defaults to the current bucket; files opened from ⌘K or a deep link are highlighted in the list; the jobs tray no longer covers the inspector.
+- Dev server (`bun run dev`) recovers on its own after a branch switch or large merge.
 
 ## [0.1.0] — Initial Release
 
