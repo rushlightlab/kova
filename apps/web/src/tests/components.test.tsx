@@ -727,6 +727,16 @@ Share a read-only or upload+read link without exposing S3 credentials.
     expect(formatActivityAction("multipart.cleanup")).toBe("Uploads cleaned up");
   });
 
+  it("labels folder jobs and bulk renames by what they touched", () => {
+    expect(formatActivityAction("object.move", { dest_key: "b/a.txt" })).toBe("File moved");
+    expect(formatActivityAction("object.move", { mode: "folder-job" })).toBe("Folder moved");
+    expect(formatActivityAction("object.delete", { mode: "folder-job" })).toBe("Folder deleted");
+    expect(formatActivityAction("object.delete", { prefixes_count: 1 })).toBe("Folder deleted");
+    expect(formatActivityAction("object.delete", { prefixes_count: 0 })).toBe("File deleted");
+    expect(formatActivityAction("object.rename", { mode: "bulk-rename" })).toBe("Files renamed");
+    expect(formatActivityAction("object.rename")).toBe("File renamed");
+  });
+
   it("filters, selects, and accepts custom values in Combobox", async () => {
     const options = [
       { value: "c1", label: "Cloudflare R2" },

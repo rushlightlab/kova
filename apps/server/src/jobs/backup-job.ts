@@ -77,7 +77,7 @@ export function createBackupJobHandler(deps: {
       }
 
       await recordActivity(db, {
-        category: "connection",
+        category: "system",
         action: "system.backup",
         status: copyError ? "failed" : "ok",
         actorType: actor ? "user" : "system",

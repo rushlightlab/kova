@@ -18,7 +18,7 @@ import { validateEndpointUrl } from "../security/ssrf";
 
 export { getAuditPolicy };
 
-type ActivityCategoryValue = "object" | "share" | "connection" | "user" | "auth";
+type ActivityCategoryValue = "object" | "share" | "connection" | "user" | "auth" | "system";
 
 type ActivityStatusValue = "ok" | "failed";
 
@@ -29,6 +29,7 @@ function toValidActivityCategory(v: string): ActivityCategoryValue | null {
     case "connection":
     case "user":
     case "auth":
+    case "system":
       return v;
     default:
       return null;
@@ -620,7 +621,7 @@ export function createActivitySettingsRoutes(
     }
 
     await recordActivity(db, {
-      category: "connection",
+      category: "system",
       action: "settings.audit_policy",
       actorType: "user",
       actorId: actor.id,

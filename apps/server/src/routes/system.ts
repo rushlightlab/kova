@@ -107,7 +107,7 @@ export function createSystemRoutes(deps: SystemRouteDeps) {
     await writeAppSetting(db, BACKUP_SETTINGS_KEY, JSON.stringify(settings), actor.id);
 
     await recordActivity(db, {
-      category: "connection",
+      category: "system",
       action: "settings.backups",
       actorType: "user",
       actorId: actor.id,
@@ -183,7 +183,7 @@ export function createSystemRoutes(deps: SystemRouteDeps) {
     }
 
     await recordActivity(db, {
-      category: "connection",
+      category: "system",
       action: "system.backup_download",
       actorType: "user",
       actorId: actor.id,
