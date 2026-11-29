@@ -32,6 +32,9 @@ Phase 8 hardening and the v0.2 power features, from the 2026-11-28 project revie
 - Member presigned links are capped at 24 hours.
 - `KOVA_OIDC_ALLOW_IMPLICIT_LINKING` defaults to `true` so pre-created users can sign in with OIDC (the IdP must assert `email_verified`).
 - Versioned database migrations (`schema_migrations`).
+- Pinned folders can be reordered by dragging in **Manage pinned folders** (mouse, touch or keyboard); the sidebar follows that order.
+- The docked inspector slides open and closed; in grid view it slides over the cards so they re-lay out only once.
+- Truncated file names in grid view show the full name in a tooltip; long URLs and names wrap inside tooltips.
 
 ### Security
 
@@ -54,6 +57,7 @@ Phase 8 hardening and the v0.2 power features, from the 2026-11-28 project revie
 - Activity log labels folder moves, folder deletes and bulk renames correctly; backups and other system events have their own System category.
 - Copy to defaults to the current bucket; files opened from ⌘K or a deep link are highlighted in the list; the jobs tray no longer covers the inspector.
 - Dev server (`bun run dev`) recovers on its own after a branch switch or large merge.
+- Pin rename/unpin buttons appear only for the hovered pin instead of for every pin while the sidebar is hovered.
 
 ## [0.1.0] — Initial Release
 
