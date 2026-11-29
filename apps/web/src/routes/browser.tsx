@@ -1451,11 +1451,12 @@ export function BrowserPage() {
           )}
         </div>
 
-        {inspector && inspectedKey && (
+        {activeConnection && activeBucket && (
           <InspectorPanel
+            open={Boolean(inspector && inspectedKey)}
             docked={isDesktop}
             mobile={isMobile}
-            objectKey={inspectedKey}
+            objectKey={inspectedKey ?? ""}
             width={inspectorResize.width}
             resizing={inspectorResize.resizing}
             onStartResize={inspectorResize.startResize}

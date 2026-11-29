@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { HintTooltip } from "@/components/ui/tooltip";
 import {
   Sheet,
@@ -9,7 +9,16 @@ import {
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
+/** Open/close slide for the docked panel; matches the drawer's feel without dragging on. */
+export const INSPECTOR_SLIDE_MS = 220;
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
 export interface InspectorPanelProps {
+  /** Whether a file is being inspected. The panel stays mounted to animate closing. */
+  open: boolean;
   /** Docked beside the list (desktop) or in a drawer (tablet and phone). */
   docked: boolean;
   /** Phone: the drawer becomes a bottom sheet. */
@@ -28,6 +37,7 @@ export interface InspectorPanelProps {
  * modes can never drift apart.
  */
 export function InspectorPanel({
+  open,
   docked,
   mobile = false,
   objectKey,
@@ -38,10 +48,33 @@ export function InspectorPanel({
   onClose,
   children,
 }: InspectorPanelProps) {
+  // Keeps the last inspector on screen while the panel slides or fades shut.
+  const [kept, setKept] = useState<{ content: ReactNode; key: string } | null>(() =>
+    open ? { content: children, key: objectKey } : null,
+  );
+
+  if (open && (kept?.content !== children || kept?.key !== objectKey)) {
+    setKept({ content: children, key: objectKey });
+  }
+
+  useEffect(() => {
+    if (open) return;
+
+    const timer = window.setTimeout(
+      () => setKept(null),
+      prefersReducedMotion() ? 0 : INSPECTOR_SLIDE_MS + 80,
+    );
+
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  const content = open ? children : kept?.content;
+  const shownKey = open ? objectKey : (kept?.key ?? objectKey);
+
   if (!docked) {
     return (
       <Sheet
-        open
+        open={open}
         onOpenChange={(open) => {
           if (!open) onClose();
         }}
@@ -60,52 +93,69 @@ export function InspectorPanel({
           )}
           <SheetHeader className="sr-only">
             <SheetTitle>Object inspector</SheetTitle>
-            <SheetDescription>Preview and edit metadata for {objectKey}</SheetDescription>
+            <SheetDescription>Preview and edit metadata for {shownKey}</SheetDescription>
           </SheetHeader>
-          {children}
+          {content}
         </SheetContent>
       </Sheet>
     );
   }
 
+  // The outer width animates; the panel inside keeps its full width and is anchored to the
+  // right edge, so it slides in instead of its contents reflowing every frame.
   return (
-    <>
-      <HintTooltip content="Drag to resize · Double-click to reset" side="left">
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize inspector panel"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            onStartResize(e.clientX);
-          }}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onStartResize(e.clientX);
-          }}
-          onDoubleClick={onResetWidth}
-          className={cn(
-            "group relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
-            resizing && "bg-primary/30",
-          )}
-        >
-          <div
-            className={cn(
-              "h-8 w-0.5 rounded-full bg-border transition-colors group-hover:bg-primary",
-              resizing && "bg-primary",
-            )}
-          />
-        </div>
-      </HintTooltip>
-      <aside
-        style={{ width: `${width}px` }}
+    <div
+      inert={!open}
+      style={{ width: open ? `${width + 6}px` : "0px" }}
+      className={cn(
+        "relative h-full shrink-0 overflow-hidden transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        resizing && "transition-none",
+      )}
+    >
+      <div
+        style={{ width: `${width + 6}px` }}
         className={cn(
-          "relative h-full shrink-0 overflow-hidden bg-background",
-          resizing && "pointer-events-none select-none",
+          "absolute inset-y-0 right-0 flex transition-opacity duration-[220ms] motion-reduce:transition-none",
+          open ? "opacity-100" : "opacity-0",
         )}
       >
-        {children}
-      </aside>
-    </>
+        <HintTooltip content="Drag to resize · Double-click to reset" side="left">
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize inspector panel"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onStartResize(e.clientX);
+            }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onStartResize(e.clientX);
+            }}
+            onDoubleClick={onResetWidth}
+            className={cn(
+              "group relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
+              resizing && "bg-primary/30",
+            )}
+          >
+            <div
+              className={cn(
+                "h-8 w-0.5 rounded-full bg-border transition-colors group-hover:bg-primary",
+                resizing && "bg-primary",
+              )}
+            />
+          </div>
+        </HintTooltip>
+        <aside
+          style={{ width: `${width}px` }}
+          className={cn(
+            "relative h-full shrink-0 overflow-hidden bg-background",
+            resizing && "pointer-events-none select-none",
+          )}
+        >
+          {content}
+        </aside>
+      </div>
+    </div>
   );
 }
