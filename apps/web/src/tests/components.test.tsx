@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   computeGridColumns,
@@ -380,6 +380,7 @@ Share a read-only or upload+read link without exposing S3 credentials.
       bucket: "kova",
       prefix: "",
       label: "kova",
+      position: 0,
     };
 
     expect(formatBookmarkContext(baseBm)).toEqual({
@@ -417,6 +418,7 @@ Share a read-only or upload+read link without exposing S3 credentials.
           bucket: "db-snapshots",
           prefix: "2026/monthly/",
           label: "monthly",
+          position: 1,
         },
         "backups-aws",
         true,
@@ -427,7 +429,7 @@ Share a read-only or upload+read link without exposing S3 credentials.
     });
   });
 
-  it("groups, filters, and renames pinned folders in PinsManagerDialog", async () => {
+  it("lists, filters, and renames pinned folders in PinsManagerDialog", async () => {
     const conns: ConnectionDto[] = [
       {
         id: "c1",
@@ -477,6 +479,7 @@ Share a read-only or upload+read link without exposing S3 credentials.
         bucket: "media-bucket",
         prefix: "examples/audio/",
         label: "audio",
+        position: 0,
       },
       {
         id: "b2",
@@ -485,6 +488,7 @@ Share a read-only or upload+read link without exposing S3 credentials.
         bucket: "cold-archive",
         prefix: "2026/",
         label: "2026",
+        position: 1,
       },
     ];
 
@@ -506,21 +510,31 @@ Share a read-only or upload+read link without exposing S3 credentials.
           onJumpBookmark={onJumpBookmark}
           onRenameBookmark={onRenameBookmark}
           onDeleteBookmark={onDeleteBookmark}
+          onReorderBookmarks={vi.fn()}
         />
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("kova-r2")).toBeInTheDocument();
-    expect(screen.getByText("media-bucket")).toBeInTheDocument();
-    expect(screen.getByText("backups-aws")).toBeInTheDocument();
-    expect(screen.getByText("cold-archive")).toBeInTheDocument();
+    // One list in sidebar order, each pin showing its connection, bucket and path.
+    const rows = within(screen.getByRole("list", { name: "Pinned folders" })).getAllByRole(
+      "listitem",
+    );
+
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("kova-r2 · media-bucket/examples/audio/"),
+      expect.stringContaining("backups-aws · cold-archive/2026/"),
+    ]);
+    expect(screen.getByRole("button", { name: "Reorder audio" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Filter pinned folders"), {
       target: { value: "cold-archive" },
     });
 
-    expect(screen.queryByText("media-bucket")).not.toBeInTheDocument();
-    expect(screen.getByText("cold-archive")).toBeInTheDocument();
+    expect(screen.queryByText(/media-bucket/)).not.toBeInTheDocument();
+    expect(screen.getByText(/cold-archive/)).toBeInTheDocument();
+    // Filtered lists can't be reordered.
+    expect(screen.queryByRole("button", { name: "Reorder 2026" })).not.toBeInTheDocument();
+    expect(screen.getByText("Clear the filter to reorder pins.")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Rename 2026" }));
     fireEvent.change(screen.getByLabelText("Pin label"), {

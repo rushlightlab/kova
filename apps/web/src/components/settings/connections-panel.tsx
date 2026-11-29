@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { PROVIDER_KINDS, PROVIDER_PRESETS, type ProviderKind } from "@kova/shared/providers";
+import { BreakableText } from "@/components/breakable-text";
 import { ProviderBadge, ProviderLogo } from "@/components/provider-logo";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
@@ -191,7 +192,11 @@ export function ConnectionsPanel({
             </div>
           );
 
-          return location.title ? <HintTooltip content={location.title}>{text}</HintTooltip> : text;
+          return location.title ? (
+            <HintTooltip content={<BreakableText text={location.title} />}>{text}</HintTooltip>
+          ) : (
+            text
+          );
         },
       },
       {

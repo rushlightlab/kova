@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Download, Folder, Link2 } from "lucide-react";
+import { BreakableText } from "@/components/breakable-text";
 import { FileTypeIcon } from "@/components/browser/file-icon";
 import type { BrowserItemRow, BrowserRowHandlers } from "@/components/browser/row-types";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { HintTooltip } from "@/components/ui/tooltip";
+import { HintTooltip, OverflowTooltip } from "@/components/ui/tooltip";
 import { useMoveDropTarget } from "@/hooks/use-move-drop-target";
 import { setMoveDragKeys } from "@/lib/move-drag";
 import { formatBytes, formatShortDate } from "@/lib/uploader";
@@ -210,6 +211,7 @@ function GridCard({
   );
 
   const dragKeys = handlers.getDragKeys?.(item) ?? null;
+  const displayName = item.kind === "folder" ? `${item.name}/` : item.name;
 
   const onOpenClick = (e: React.MouseEvent) => {
     if (handlers.onRowClick) handlers.onRowClick(item, index, e);
@@ -297,17 +299,22 @@ function GridCard({
       )}
 
       <div className="mt-2 flex min-w-0 shrink-0 items-baseline gap-1.5">
-        <button
-          type="button"
-          data-row-open
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenClick(e);
-          }}
-          className="min-w-0 truncate rounded-sm text-left font-mono text-xs font-medium text-foreground transition-colors outline-none hover:text-primary"
+        <OverflowTooltip
+          content={<BreakableText text={displayName} />}
+          className="max-w-sm font-mono"
         >
-          {item.kind === "folder" ? `${item.name}/` : item.name}
-        </button>
+          <button
+            type="button"
+            data-row-open
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenClick(e);
+            }}
+            className="min-w-0 truncate rounded-sm text-left font-mono text-xs font-medium text-foreground transition-colors outline-none hover:text-primary"
+          >
+            {displayName}
+          </button>
+        </OverflowTooltip>
         {item.kind === "folder" && item.itemCount !== null && (
           <span className="shrink-0 font-mono text-[10px] font-normal text-muted-foreground">
             {item.itemCount} {item.itemCount === 1 ? "item" : "items"}
