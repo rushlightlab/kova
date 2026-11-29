@@ -121,6 +121,24 @@ export interface ActivityEventInput {
   metadata?: AuditMetadata;
 }
 
+export type ActivityRow = typeof activityLogs.$inferSelect;
+
+export type ActivityListener = (row: ActivityRow) => void;
+
+const activityListeners = new WeakMap<KovaDb, ActivityListener>();
+
+/**
+ * Subscribes one in-process listener (the webhook dispatcher) to rows written
+ * through `recordActivity` for this database. Pass `null` to unsubscribe.
+ */
+export function setActivityListener(db: KovaDb, listener: ActivityListener | null): void {
+  if (listener) {
+    activityListeners.set(db, listener);
+  } else {
+    activityListeners.delete(db);
+  }
+}
+
 /**
  * Append-only audit log writer with denormalized actor/connection snapshots.
  */
@@ -128,7 +146,7 @@ export async function recordActivity(db: KovaDb, event: ActivityEventInput): Pro
   const id = ulid();
   const safeMetadata = redactMetadata(event.metadata ?? {});
 
-  await db.insert(activityLogs).values({
+  const row: ActivityRow = {
     id,
     createdAt: Date.now(),
     category: event.category,
@@ -144,7 +162,19 @@ export async function recordActivity(db: KovaDb, event: ActivityEventInput): Pro
     key: event.key ?? null,
     ipAddress: event.ipAddress ?? null,
     metadata: JSON.stringify(safeMetadata),
-  });
+  };
+
+  await db.insert(activityLogs).values(row);
+
+  const listener = activityListeners.get(db);
+
+  if (listener) {
+    try {
+      listener(row);
+    } catch (err) {
+      console.error("[kova] Activity listener failed:", err);
+    }
+  }
 
   return id;
 }

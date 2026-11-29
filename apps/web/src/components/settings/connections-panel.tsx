@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { PROVIDER_KINDS, PROVIDER_PRESETS, type ProviderKind } from "@kova/shared/providers";
+import { BreakableText } from "@/components/breakable-text";
 import { ProviderBadge, ProviderLogo } from "@/components/provider-logo";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
@@ -33,9 +34,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, type ConnectionDto, type ProbeResultDto } from "@/lib/api";
+import {
+  ConnectionTestChecks,
+  connectionHealthState,
+  formatConnectionLocation,
+  formatTestedAgo,
+  HEALTH_LABELS,
+} from "./connection-checks";
 
 const PROVIDER_FILTER_OPTIONS = Object.entries(PROVIDER_PRESETS).map(([value, p]) => ({
   label: p.label,
@@ -46,10 +55,10 @@ const CONNECTION_FILTERS: FacetedFilterConfig[] = [
   { id: "provider", title: "Provider", options: PROVIDER_FILTER_OPTIONS },
   {
     id: "mode",
-    title: "Mode",
+    title: "Transfer",
     options: [
       { label: "Direct", value: "direct" },
-      { label: "Proxy", value: "proxy" },
+      { label: "Server proxy", value: "proxy" },
     ],
   },
 ];
@@ -157,7 +166,7 @@ export function ConnectionsPanel({
                   {conn.name}
                 </div>
                 <div className="font-mono text-[10px] text-muted-foreground">
-                  key {conn.accessKeyPreview}
+                  Key {conn.accessKeyPreview}
                 </div>
               </div>
             </div>
@@ -173,29 +182,89 @@ export function ConnectionsPanel({
       {
         id: "region",
         accessorKey: "region",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Endpoint / Region" />,
-        cell: ({ row }) => (
-          <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
-            {row.original.endpoint || row.original.region}
-          </div>
-        ),
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Location" />,
+        cell: ({ row }) => {
+          const location = formatConnectionLocation(row.original);
+
+          const text = (
+            <div className="max-w-[240px] truncate font-mono text-[11px] text-muted-foreground">
+              {location.label}
+            </div>
+          );
+
+          return location.title ? (
+            <HintTooltip content={<BreakableText text={location.title} />}>{text}</HintTooltip>
+          ) : (
+            text
+          );
+        },
+      },
+      {
+        id: "lastTestedAt",
+        accessorKey: "lastTestedAt",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Health" />,
+        cell: ({ row }) => {
+          const conn = row.original;
+          const state = connectionHealthState(conn);
+
+          const dot =
+            state === "ok"
+              ? "bg-emerald-500"
+              : state === "cors-missing"
+                ? "bg-amber-500"
+                : state === "failed"
+                  ? "bg-destructive"
+                  : "bg-muted-foreground/40";
+
+          const hint =
+            state === "failed"
+              ? (conn.health?.errorMessage ?? "The last test failed")
+              : state === "cors-missing"
+                ? "The bucket has no CORS rule for Kova, so browser uploads and previews will fail. Test the connection to fix it."
+                : state === "untested"
+                  ? "Run Test to check this connection"
+                  : state === "stale"
+                    ? "Tested before Kova kept test results. Run Test again to see its health."
+                    : `Responded in ${conn.health?.latencyMs ?? 0}ms`;
+
+          return (
+            <HintTooltip content={hint}>
+              <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
+                <span
+                  className={
+                    state === "untested" || state === "stale"
+                      ? "text-muted-foreground"
+                      : "text-foreground"
+                  }
+                >
+                  {HEALTH_LABELS.get(state)}
+                </span>
+                {conn.lastTestedAt && (
+                  <span className="text-muted-foreground">
+                    {formatTestedAgo(conn.lastTestedAt)}
+                  </span>
+                )}
+              </div>
+            </HintTooltip>
+          );
+        },
       },
       {
         id: "mode",
         enableSorting: false,
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Mode" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Transfer" />,
         cell: ({ row }) => {
           const conn = row.original;
 
-          return (
-            <div className="flex items-center gap-1.5">
-              {conn.proxyMode ? (
-                <Badge variant="amber">Proxy</Badge>
-              ) : (
-                <Badge variant="concrete">Direct</Badge>
-              )}
-              {conn.capabilities?.scopedKey && <Badge variant="concrete">Scoped</Badge>}
-            </div>
+          return conn.proxyMode ? (
+            <HintTooltip content="Files transfer through Kova instead of directly from your browser.">
+              <Badge variant="amber">Server proxy</Badge>
+            </HintTooltip>
+          ) : (
+            <HintTooltip content="Browser transfers go straight to your storage provider.">
+              <Badge variant="concrete">Direct</Badge>
+            </HintTooltip>
           );
         },
       },
@@ -205,21 +274,25 @@ export function ConnectionsPanel({
         header: ({ column }) => <DataTableColumnHeader column={column} title="Buckets" />,
         cell: ({ row }) => {
           const buckets = row.original.allowedBuckets;
+          const isScoped = Boolean(row.original.capabilities?.scopedKey);
 
           if (buckets && buckets.length > 0) {
             return (
-              <span className="font-mono text-[11px] text-foreground">
-                {buckets.slice(0, 2).join(", ")}
-                {buckets.length > 2 ? ` +${buckets.length - 2}` : ""}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[11px] text-foreground">
+                  {buckets.slice(0, 2).join(", ")}
+                  {buckets.length > 2 ? ` +${buckets.length - 2}` : ""}
+                </span>
+                {isScoped && (
+                  <HintTooltip content="This access key is limited to specific buckets.">
+                    <span className="font-mono text-[10px] text-muted-foreground">(limited)</span>
+                  </HintTooltip>
+                )}
+              </div>
             );
           }
 
-          return (
-            <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-              {row.original.capabilities?.listBuckets ? "Auto-list" : "All"}
-            </span>
-          );
+          return <span className="font-mono text-[11px] text-muted-foreground">All buckets</span>;
         },
       },
       {
@@ -279,11 +352,12 @@ export function ConnectionsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Storage connections</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Storage connections</h2>
           <p className="text-xs text-muted-foreground">
-            Credentials are encrypted at rest with AES-256-GCM and never exposed to the browser.
+            Connect cloud storage accounts to browse and share files. Access keys stay encrypted on
+            the server.
           </p>
         </div>
         <Button
@@ -345,8 +419,8 @@ export function ConnectionsPanel({
         description={
           <>
             Remove <span className="font-mono text-foreground">{deleteTarget?.name}</span> along
-            with its stored credentials, RBAC scope rules, and bookmarks? Objects in your bucket
-            will not be affected.
+            with its saved credentials, user access rules, and pinned folders? Files in your storage
+            will not be deleted.
           </>
         }
         confirmLabel="Delete connection"
@@ -387,6 +461,8 @@ function ConnectionFormDialog({
   initialProvider?: ProviderKind;
   onSaved: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const isEdit = editing !== null;
   const startingProvider: ProviderKind = editing?.provider ?? initialProvider ?? "cloudflare-r2";
 
@@ -403,6 +479,7 @@ function ConnectionFormDialog({
   );
 
   const [proxyMode, setProxyMode] = useState(editing?.proxyMode ?? false);
+  const [publicBaseUrl, setPublicBaseUrl] = useState(editing?.publicBaseUrl ?? "");
   const [allowedBuckets, setAllowedBuckets] = useState<string[]>(editing?.allowedBuckets ?? []);
   const [bucketDraft, setBucketDraft] = useState("");
   const [accessKeyId, setAccessKeyId] = useState("");
@@ -493,6 +570,7 @@ function ConnectionFormDialog({
           region: region.trim() || PROVIDER_PRESETS[provider].defaultRegion,
           forcePathStyle,
           proxyMode,
+          publicBaseUrl: publicBaseUrl.trim() || null,
           allowedBuckets: effectiveBuckets.length > 0 ? effectiveBuckets : null,
         };
 
@@ -514,6 +592,7 @@ function ConnectionFormDialog({
           region: region.trim() || PROVIDER_PRESETS[provider].defaultRegion,
           forcePathStyle,
           proxyMode,
+          publicBaseUrl: publicBaseUrl.trim() || null,
           allowedBuckets: effectiveBuckets.length > 0 ? effectiveBuckets : null,
           accessKeyId: accessKeyId.trim(),
           secretAccessKey,
@@ -549,7 +628,7 @@ function ConnectionFormDialog({
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
             <div className="space-y-1.5">
               <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Provider preset
+                Storage provider
               </div>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {PROVIDER_KINDS.map((kind) => (
@@ -572,10 +651,9 @@ function ConnectionFormDialog({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Connection name
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-name`}>Connection name</FieldLabel>
                 <Input
+                  id={`${fieldId}-name`}
                   required
                   mono
                   value={name}
@@ -584,18 +662,23 @@ function ConnectionFormDialog({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Region
-                </label>
-                <Input required mono value={region} onChange={(e) => setRegion(e.target.value)} />
+                <FieldLabel htmlFor={`${fieldId}-region`}>Region</FieldLabel>
+                <Input
+                  id={`${fieldId}-region`}
+                  required
+                  mono
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                />
               </div>
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+              <FieldLabel htmlFor={`${fieldId}-endpoint`}>
                 Endpoint URL {provider === "aws-s3" ? "(optional)" : ""}
-              </label>
+              </FieldLabel>
               <Input
+                id={`${fieldId}-endpoint`}
                 mono
                 value={endpoint}
                 onChange={(e) => setEndpoint(e.target.value)}
@@ -605,10 +688,9 @@ function ConnectionFormDialog({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Access Key ID
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-access-key`}>Access Key ID</FieldLabel>
                 <Input
+                  id={`${fieldId}-access-key`}
                   required={!isEdit}
                   mono
                   value={accessKeyId}
@@ -619,11 +701,10 @@ function ConnectionFormDialog({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Secret Access Key
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-secret-key`}>Secret Access Key</FieldLabel>
                 <div className="relative">
                   <Input
+                    id={`${fieldId}-secret-key`}
                     required={!isEdit}
                     type={showSecret ? "text" : "password"}
                     mono
@@ -650,16 +731,15 @@ function ConnectionFormDialog({
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Allowed buckets
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-buckets`}>Specific buckets</FieldLabel>
                 <span className="font-mono text-[10px] text-muted-foreground">
-                  Optional · required for bucket-scoped keys
+                  Optional — required for bucket-limited keys
                 </span>
               </div>
 
               <div className="flex gap-1.5">
                 <Input
+                  id={`${fieldId}-buckets`}
                   mono
                   value={bucketDraft}
                   onChange={(e) => {
@@ -721,18 +801,43 @@ function ConnectionFormDialog({
               )}
             </div>
 
+            <div className="space-y-1">
+              <label
+                htmlFor="connection-public-url"
+                className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground"
+              >
+                Public URL (optional)
+              </label>
+              <Input
+                id="connection-public-url"
+                type="url"
+                mono
+                value={publicBaseUrl}
+                onChange={(e) => setPublicBaseUrl(e.target.value)}
+                placeholder="https://cdn.example.com"
+              />
+              <p className="text-[10.5px] text-muted-foreground">
+                R2 custom domain, CloudFront or another CDN in front of this storage. Used for the
+                &ldquo;Copy public link&rdquo; options.
+              </p>
+            </div>
+
             <div className="flex flex-wrap gap-4 pt-1">
-              <label className="flex items-center gap-2 text-xs">
-                <Checkbox
-                  checked={forcePathStyle}
-                  onCheckedChange={(v) => setForcePathStyle(Boolean(v))}
-                />
-                <span>Force path-style URLs</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs">
-                <Checkbox checked={proxyMode} onCheckedChange={(v) => setProxyMode(Boolean(v))} />
-                <span>Proxy fallback (bypass CORS)</span>
-              </label>
+              <HintTooltip content="Needed for some self-hosted servers like MinIO or Garage.">
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox
+                    checked={forcePathStyle}
+                    onCheckedChange={(v) => setForcePathStyle(Boolean(v))}
+                  />
+                  <span>Use path-style URLs</span>
+                </label>
+              </HintTooltip>
+              <HintTooltip content="Use when direct browser uploads are blocked by provider settings.">
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox checked={proxyMode} onCheckedChange={(v) => setProxyMode(Boolean(v))} />
+                  <span>Transfer files through Kova</span>
+                </label>
+              </HintTooltip>
             </div>
 
             {probeResult && (
@@ -746,9 +851,22 @@ function ConnectionFormDialog({
                   <span className="font-medium">
                     {probeResult.ok
                       ? `Connected · ${probeResult.discoveredBuckets.length} bucket${probeResult.discoveredBuckets.length === 1 ? "" : "s"} discovered · ${probeResult.latencyMs}ms`
-                      : (probeResult.error?.message ?? "Probe failed")}
+                      : (probeResult.error?.message ?? "Connection test failed")}
                   </span>
                 </div>
+
+                {probeResult.ok && (
+                  <ConnectionTestChecks
+                    probe={probeResult}
+                    connectionId={editing?.id ?? null}
+                    proxyMode={proxyMode}
+                    defaultBuckets={allowedBuckets}
+                    onUseProxy={() => {
+                      setProxyMode(true);
+                      toast.message("Transfers will go through Kova once you save");
+                    }}
+                  />
+                )}
 
                 {probeResult.ok && probeResult.discoveredBuckets.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -760,8 +878,8 @@ function ConnectionFormDialog({
                           key={b}
                           content={
                             pinned
-                              ? "Click to remove from Allowed buckets"
-                              : "Click to add to Allowed buckets"
+                              ? "Click to remove from Specific buckets"
+                              : "Click to add to Specific buckets"
                           }
                         >
                           <button

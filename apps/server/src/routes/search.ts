@@ -1,8 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { ruleMatchesScope, type ScopePermission } from "@kova/shared";
 import { requireAuth, type AppVariables } from "../auth/middleware";
-import { hasScopePermission } from "../auth/rbac-check";
+import { hasScopePermission, loadScopeEvaluator } from "../auth/rbac-check";
 import type { StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connectionPermissions } from "../db/schema";
@@ -45,56 +45,27 @@ export function createSearchRoutes(db: KovaDb, cache?: StorageCache) {
       return c.json({ hits });
     }
 
-    // Member: restrict to scopes where user holds objects:read
-    const rules = await db
-      .select()
-      .from(connectionPermissions)
-      .where(
-        connectionId
-          ? and(
-              eq(connectionPermissions.userId, currentUser.id),
-              eq(connectionPermissions.connectionId, connectionId),
-            )
-          : eq(connectionPermissions.userId, currentUser.id),
-      );
+    // Member: restrict to scopes where the user holds objects:read, filtered in SQL so the
+    // LIMIT counts visible rows (prefix-scoped members no longer get false negatives).
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+    const readScopes = (scope.rules ?? []).filter((r) => r.permissions.includes("objects:read"));
 
-    const parsedRules = rules.map((r) => {
-      // SAFETY: connection_permissions.permissions is written as validated ScopePermission[] JSON.
-      const permissions = JSON.parse(r.permissions) as ScopePermission[];
-
-      return {
-        connectionId: r.connectionId,
-        bucket: r.bucket,
-        prefix: r.prefix,
-        permissions,
-      };
-    });
-
-    const allowedConnIds = [...new Set(parsedRules.map((r) => r.connectionId))];
-
-    if (allowedConnIds.length === 0) {
-      return c.json({ hits: [] });
-    }
-
-    const rawHits = await searchIndexedObjects(db, {
+    const hits = await searchIndexedObjects(db, {
       query: q,
-      connectionIds: allowedConnIds,
       bucket,
-      limit: Math.min(limit * 3, 200),
+      limit,
+      scopes: readScopes,
     });
 
-    const filtered = rawHits
-      .filter((hit) =>
-        parsedRules.some((rule) =>
-          ruleMatchesScope(rule, {
-            connectionId: hit.connectionId,
-            bucket: hit.bucket,
-            key: hit.key,
-            permission: "objects:read",
-          }),
-        ),
-      )
-      .slice(0, limit);
+    // Defense in depth: re-apply the exact in-memory rule matcher (key safety checks etc.)
+    const filtered = hits.filter((hit) =>
+      scope.can({
+        connectionId: hit.connectionId,
+        bucket: hit.bucket,
+        key: hit.key,
+        permission: "objects:read",
+      }),
+    );
 
     return c.json({ hits: filtered });
   });

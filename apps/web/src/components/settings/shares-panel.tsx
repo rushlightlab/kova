@@ -1,34 +1,28 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Link2, Lock, Plus, Trash2 } from "lucide-react";
+import { Copy, Link2, Lock, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
 import type { DataTableColumnDef, FacetedFilterConfig } from "@/components/data-table/types";
 import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
+import { ShareLinkDialog } from "@/components/share-link-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, connectionsApi, sharesApi, type ShareLinkDto } from "@/lib/api";
+import { resolveShareUrl } from "@/lib/share-url";
 
 const SHARE_FILTERS: FacetedFilterConfig[] = [
   {
     id: "mode",
-    title: "Mode",
+    title: "Permissions",
     options: [
       { label: "Download", value: "download" },
-      { label: "Upload", value: "upload" },
-      { label: "Both", value: "both" },
+      { label: "Upload only", value: "upload" },
+      { label: "Download & upload", value: "both" },
     ],
   },
   {
@@ -36,7 +30,7 @@ const SHARE_FILTERS: FacetedFilterConfig[] = [
     title: "Access",
     options: [
       { label: "Public", value: "public" },
-      { label: "Password", value: "password" },
+      { label: "Passcode", value: "password" },
     ],
   },
   {
@@ -52,6 +46,7 @@ const SHARE_FILTERS: FacetedFilterConfig[] = [
 export function SharesPanel() {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<ShareLinkDto | null>(null);
   const [mountedAt] = useState(() => Date.now());
 
   const serverState = useServerTable({
@@ -95,6 +90,7 @@ export function SharesPanel() {
         header: ({ column }) => <DataTableColumnHeader column={column} title="Target" />,
         cell: ({ row }) => {
           const s = row.original;
+          const shareUrl = resolveShareUrl(s);
 
           return (
             <div className="min-w-0 space-y-0.5">
@@ -105,7 +101,7 @@ export function SharesPanel() {
                 </span>
               </div>
               <div className="max-w-[280px] truncate font-mono text-[10px] text-muted-foreground">
-                {s.url}
+                {shareUrl}
               </div>
             </div>
           );
@@ -114,8 +110,17 @@ export function SharesPanel() {
       {
         id: "mode",
         accessorKey: "mode",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Mode" />,
-        cell: ({ row }) => <Badge variant="concrete">{row.original.mode}</Badge>,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Permissions" />,
+        cell: ({ row }) => {
+          const modeLabel =
+            row.original.mode === "both"
+              ? "Download & upload"
+              : row.original.mode === "upload"
+                ? "Upload only"
+                : "Download";
+
+          return <Badge variant="concrete">{modeLabel}</Badge>;
+        },
       },
       {
         id: "protection",
@@ -125,7 +130,7 @@ export function SharesPanel() {
           row.original.passwordProtected ? (
             <Badge variant="amber">
               <Lock className="h-2.5 w-2.5" />
-              Protected
+              Passcode
             </Badge>
           ) : (
             <Badge variant="concrete">Public</Badge>
@@ -174,12 +179,23 @@ export function SharesPanel() {
 
           return (
             <div className="flex items-center justify-end gap-1">
+              <HintTooltip content="Edit share & passcode">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  aria-label="Edit share link"
+                  onClick={() => setEditTarget(s)}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
               <Button
                 variant="outline"
                 size="xs"
                 className="h-7 px-2"
                 onClick={() => {
-                  void navigator.clipboard.writeText(s.url);
+                  void navigator.clipboard.writeText(resolveShareUrl(s));
                   toast.success("Copied share link");
                 }}
               >
@@ -207,12 +223,12 @@ export function SharesPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Shared links</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Shared links</h2>
           <p className="text-xs text-muted-foreground">
-            Scoped read-only or upload+read links locked strictly to a bucket/prefix—no S3 keys
-            exposed.
+            Create expiring download or upload links for a file or folder, with optional passcode
+            protection.
           </p>
         </div>
         <Button
@@ -242,7 +258,7 @@ export function SharesPanel() {
           serverState={serverState}
           loading={sharesQuery.isLoading}
           fetching={sharesQuery.isFetching}
-          searchPlaceholder="Search bucket, prefix, or token..."
+          searchPlaceholder="Search bucket, folder, or link..."
           facetedFilters={SHARE_FILTERS}
           getRowId={(row) => row.id}
           emptyState={
@@ -253,11 +269,17 @@ export function SharesPanel() {
         />
       )}
 
-      <CreateShareDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
+      <ShareLinkDialog
+        open={createOpen || editTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCreateOpen(false);
+            setEditTarget(null);
+          }
+        }}
+        existingShare={editTarget}
         connections={connections}
-        onCreated={async () => {
+        onChanged={async () => {
           await queryClient.invalidateQueries({ queryKey: ["shares"] });
         }}
       />
@@ -291,173 +313,5 @@ export function SharesPanel() {
         }}
       />
     </div>
-  );
-}
-
-function CreateShareDialog({
-  open,
-  onOpenChange,
-  connections,
-  onCreated,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  connections: Array<{ id: string; name: string }>;
-  onCreated: () => Promise<void>;
-}) {
-  const [connectionId, setConnectionId] = useState(connections[0]?.id ?? "");
-  const [bucket, setBucket] = useState("");
-  const [prefix, setPrefix] = useState("");
-  const [mode, setMode] = useState<"download" | "upload" | "both">("download");
-  const [password, setPassword] = useState("");
-  const [expiresHours, setExpiresHours] = useState("168");
-  const [saving, setSaving] = useState(false);
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-
-    try {
-      const trimmedPrefix = prefix.trim();
-
-      const normalizedPrefix = trimmedPrefix
-        ? trimmedPrefix.endsWith("/")
-          ? trimmedPrefix
-          : `${trimmedPrefix}/`
-        : "";
-
-      const res = await sharesApi.create({
-        connectionId: connectionId || connections[0]!.id,
-        bucket: bucket.trim(),
-        prefix: normalizedPrefix,
-        targetKind: "folder",
-        mode,
-        password: password.trim() || null,
-        expiresInHours: expiresHours ? Number(expiresHours) : null,
-      });
-
-      await onCreated();
-      await navigator.clipboard.writeText(res.share.url).catch(() => {});
-      toast.success("Share link created & copied to clipboard");
-      onOpenChange(false);
-      setBucket("");
-      setPrefix("");
-      setPassword("");
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to create share");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="font-display text-base font-bold">
-            Create scoped share link
-          </DialogTitle>
-        </DialogHeader>
-        <form onSubmit={handleSubmit}>
-          <div className="space-y-3 p-5">
-            <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Connection
-              </label>
-              <select
-                value={connectionId || connections[0]?.id || ""}
-                onChange={(e) => setConnectionId(e.target.value)}
-                className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-              >
-                {connections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Bucket
-                </label>
-                <Input
-                  required
-                  mono
-                  value={bucket}
-                  onChange={(e) => setBucket(e.target.value)}
-                  placeholder="bucket-name"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Prefix (optional)
-                </label>
-                <Input
-                  mono
-                  value={prefix}
-                  onChange={(e) => setPrefix(e.target.value)}
-                  placeholder="reports/2026/"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Access mode
-                </label>
-                <select
-                  value={mode}
-                  onChange={(e) => {
-                    const next = e.target.value;
-
-                    if (next === "download" || next === "upload" || next === "both") {
-                      setMode(next);
-                    }
-                  }}
-                  className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-                >
-                  <option value="download">Read-only (Download)</option>
-                  <option value="upload">Upload only</option>
-                  <option value="both">Read + Upload</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Expires (hours)
-                </label>
-                <Input
-                  mono
-                  type="number"
-                  min={1}
-                  value={expiresHours}
-                  onChange={(e) => setExpiresHours(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Passcode (optional, Argon2id hashed)
-              </label>
-              <Input
-                mono
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Leave blank for public link"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="signal" size="sm" disabled={saving}>
-              {saving ? "Creating..." : "Create link"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }

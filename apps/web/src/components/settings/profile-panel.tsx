@@ -1,19 +1,23 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Circle, KeyRound, Laptop, Trash2 } from "lucide-react";
+import { Check, Circle, KeyRound, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { evaluatePassword } from "@kova/shared/password";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
 import { ApiError, authApi, type AuthUserDto } from "@/lib/api";
 import { registerPasskey } from "@/lib/passkey";
 import { cn } from "@/lib/utils";
+import { SignedInDevicesCard } from "./sessions-table";
 
 export function ProfilePanel({ user }: { user: AuthUserDto }) {
+  const fieldId = useId();
+
   const queryClient = useQueryClient();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -21,21 +25,10 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
   const [savingPw, setSavingPw] = useState(false);
   const [registeringPasskey, setRegisteringPasskey] = useState(false);
 
-  const [revokeSessionTarget, setRevokeSessionTarget] = useState<{
-    id: string;
-    ipAddress: string | null;
-    userAgent: string | null;
-  } | null>(null);
-
   const [revokePasskeyTarget, setRevokePasskeyTarget] = useState<{
     id: string;
     name: string | null;
   } | null>(null);
-
-  const sessionsQuery = useQuery({
-    queryKey: ["auth", "sessions"],
-    queryFn: authApi.sessions,
-  });
 
   const passkeysQuery = useQuery({
     queryKey: ["auth", "passkeys"],
@@ -90,6 +83,13 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
 
   return (
     <div className="space-y-4">
+      <div className="border-b border-border/60 pb-4">
+        <h2 className="font-display text-lg font-bold tracking-tight">Profile &amp; security</h2>
+        <p className="text-xs text-muted-foreground">
+          Manage your account details, passkeys, password, and signed-in devices.
+        </p>
+      </div>
+
       {/* Equal-height top row: Account details + Passkeys */}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-border bg-card p-5">
@@ -118,11 +118,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                 <span>Passkeys ({passkeys.length})</span>
               </div>
               <HintTooltip
-                content={
-                  isSecure
-                    ? "Register a WebAuthn passkey"
-                    : "Passkeys require an HTTPS origin (or localhost)"
-                }
+                content={isSecure ? "Add a passkey" : "Passkeys require a secure HTTPS connection"}
                 wrapDisabled={!isSecure}
               >
                 <Button
@@ -132,13 +128,13 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                   disabled={!isSecure || registeringPasskey}
                   onClick={() => void handleRegisterPasskey()}
                 >
-                  {registeringPasskey ? "Registering..." : "Register passkey"}
+                  {registeringPasskey ? "Adding..." : "Add passkey"}
                 </Button>
               </HintTooltip>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Sign in with Touch ID, Windows Hello, YubiKey, or 1Password. Passkeys are cleared
-              automatically on forced or admin password resets.
+              Sign in quickly with Touch ID, Windows Hello, YubiKey, or a password manager. Passkeys
+              are removed if an admin resets your password.
             </p>
           </div>
           {passkeys.length > 0 && (
@@ -154,12 +150,12 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
                       {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
                     </div>
                   </div>
-                  <HintTooltip content="Revoke passkey">
+                  <HintTooltip content="Remove passkey">
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="Revoke passkey"
+                      aria-label="Remove passkey"
                       onClick={() => setRevokePasskeyTarget({ id: pk.id, name: pk.name })}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -172,182 +168,100 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
         </div>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        {/* Change Password Card */}
-        <form
-          onSubmit={handleChangePassword}
-          className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-5"
-        >
-          <div className="font-display text-sm font-bold">Change password</div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Current password
-              </label>
-              <Input
-                type="password"
-                mono
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                New password
-              </label>
-              <Input
-                type="password"
-                mono
-                required
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </div>
+      {/* Change Password Card */}
+      <form
+        onSubmit={handleChangePassword}
+        className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-5"
+      >
+        <div className="font-display text-sm font-bold">Change password</div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <FieldLabel htmlFor={`${fieldId}-current-password`}>Current password</FieldLabel>
+            <Input
+              id={`${fieldId}-current-password`}
+              type="password"
+              mono
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+            />
           </div>
-
-          <div className="grid grid-cols-4 gap-1">
-            {[1, 2, 3, 4].map((step) => (
-              <div
-                key={step}
-                className={cn(
-                  "h-1 rounded-full",
-                  pw.score >= step
-                    ? pw.score >= 3
-                      ? "bg-emerald-500"
-                      : "bg-primary"
-                    : "bg-secondary",
-                )}
-              />
-            ))}
-          </div>
-
-          <ul className="grid grid-cols-2 gap-1 font-mono text-[10.5px] text-muted-foreground sm:grid-cols-3">
-            {(
-              [
-                ["minLength", "12+ characters"],
-                ["hasUppercase", "Uppercase letter"],
-                ["hasLowercase", "Lowercase letter"],
-                ["hasNumber", "Number (0-9)"],
-                ["hasSymbol", "Symbol (!@#...)"],
-                ["noLeadingTrailingSpaces", "No edge spaces"],
-              ] as const
-            ).map(([key, label]) => (
-              <li
-                key={key}
-                className={cn(
-                  "flex items-center gap-1.5",
-                  pw[key] && "text-emerald-600 dark:text-emerald-400",
-                )}
-              >
-                {pw[key] ? (
-                  <Check className="h-3 w-3" />
-                ) : (
-                  <Circle className="h-2.5 w-2.5 opacity-40" />
-                )}
-                <span>{label}</span>
-              </li>
-            ))}
-          </ul>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Checkbox
-                checked={revokeOthers}
-                onCheckedChange={(v) => setRevokeOthers(Boolean(v))}
-              />
-              <span>Sign out all other active sessions</span>
-            </label>
-            <Button type="submit" variant="signal" size="sm" disabled={savingPw || !pw.valid}>
-              {savingPw ? "Updating..." : "Update password"}
-            </Button>
-          </div>
-        </form>
-
-        {/* Scrollable Active Sessions Card */}
-        <div className="min-w-0 rounded-xl border border-border bg-card p-5">
-          <div className="mb-3 font-display text-sm font-bold">
-            Active sessions ({sessionsQuery.data?.sessions.length ?? 0})
-          </div>
-          <div className="max-h-[300px] overflow-y-auto">
-            <div className="divide-y divide-border">
-              {(sessionsQuery.data?.sessions ?? []).map((s) => (
-                <div key={s.id} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 font-mono text-xs">
-                        <span className="truncate">{s.ipAddress || "Direct session"}</span>
-                        {s.isCurrent && <Badge variant="emerald">Current</Badge>}
-                      </div>
-                      <div className="truncate font-mono text-[10px] text-muted-foreground">
-                        {s.userAgent || "Unknown browser"}
-                      </div>
-                    </div>
-                  </div>
-                  {!s.isCurrent && (
-                    <HintTooltip content="Revoke session">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="shrink-0"
-                        aria-label="Revoke session"
-                        onClick={() =>
-                          setRevokeSessionTarget({
-                            id: s.id,
-                            ipAddress: s.ipAddress,
-                            userAgent: s.userAgent,
-                          })
-                        }
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
-                    </HintTooltip>
-                  )}
-                </div>
-              ))}
-            </div>
+          <div className="space-y-1">
+            <FieldLabel htmlFor={`${fieldId}-new-password`}>New password</FieldLabel>
+            <Input
+              id={`${fieldId}-new-password`}
+              type="password"
+              mono
+              required
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
           </div>
         </div>
-      </div>
 
-      <ConfirmDialog
-        open={revokeSessionTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setRevokeSessionTarget(null);
-        }}
-        title="Revoke active session?"
-        description={
-          <>
-            Sign out the session from{" "}
-            <span className="font-mono text-foreground">
-              {revokeSessionTarget?.ipAddress || "Direct session"}
-            </span>
-            ? That device will need to sign in again.
-          </>
-        }
-        confirmLabel="Revoke session"
-        onConfirm={async () => {
-          if (!revokeSessionTarget) return;
+        <div className="grid grid-cols-4 gap-1">
+          {[1, 2, 3, 4].map((step) => (
+            <div
+              key={step}
+              className={cn(
+                "h-1 rounded-full",
+                pw.score >= step
+                  ? pw.score >= 3
+                    ? "bg-emerald-500"
+                    : "bg-primary"
+                  : "bg-secondary",
+              )}
+            />
+          ))}
+        </div>
 
-          try {
-            await authApi.revokeSession(revokeSessionTarget.id);
-            await queryClient.invalidateQueries({
-              queryKey: ["auth", "sessions"],
-            });
-            toast.success("Session revoked");
-          } catch (err) {
-            toast.error(err instanceof ApiError ? err.message : "Failed to revoke session");
-          }
-        }}
-      />
+        <ul className="grid grid-cols-2 gap-1 font-mono text-[10.5px] text-muted-foreground sm:grid-cols-3">
+          {(
+            [
+              ["minLength", "12+ characters"],
+              ["hasUppercase", "Uppercase letter"],
+              ["hasLowercase", "Lowercase letter"],
+              ["hasNumber", "Number (0-9)"],
+              ["hasSymbol", "Symbol (!@#...)"],
+              ["noLeadingTrailingSpaces", "No edge spaces"],
+            ] as const
+          ).map(([key, label]) => (
+            <li
+              key={key}
+              className={cn(
+                "flex items-center gap-1.5",
+                pw[key] && "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {pw[key] ? (
+                <Check className="h-3 w-3" />
+              ) : (
+                <Circle className="h-2.5 w-2.5 opacity-40" />
+              )}
+              <span>{label}</span>
+            </li>
+          ))}
+        </ul>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox checked={revokeOthers} onCheckedChange={(v) => setRevokeOthers(Boolean(v))} />
+            <span>Sign out all other active sessions</span>
+          </label>
+          <Button type="submit" variant="signal" size="sm" disabled={savingPw || !pw.valid}>
+            {savingPw ? "Updating..." : "Update password"}
+          </Button>
+        </div>
+      </form>
+
+      <SignedInDevicesCard />
 
       <ConfirmDialog
         open={revokePasskeyTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRevokePasskeyTarget(null);
         }}
-        title="Revoke passkey?"
+        title="Remove passkey?"
         description={
           <>
             Remove passkey{" "}
@@ -357,7 +271,7 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             ? It will no longer work to sign in to your account.
           </>
         }
-        confirmLabel="Revoke passkey"
+        confirmLabel="Remove passkey"
         onConfirm={async () => {
           if (!revokePasskeyTarget) return;
 
@@ -366,9 +280,9 @@ export function ProfilePanel({ user }: { user: AuthUserDto }) {
             await queryClient.invalidateQueries({
               queryKey: ["auth", "passkeys"],
             });
-            toast.success("Passkey revoked");
+            toast.success("Passkey removed");
           } catch (err) {
-            toast.error(err instanceof ApiError ? err.message : "Failed to revoke passkey");
+            toast.error(err instanceof ApiError ? err.message : "Failed to remove passkey");
           }
         }}
       />

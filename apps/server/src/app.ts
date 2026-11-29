@@ -6,7 +6,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
 import { compress } from "hono/compress";
-import type { KovaAuth } from "./auth/index";
+import { buildTrustedOrigins, type KovaAuth } from "./auth/index";
 import { createSessionMiddleware, type AppVariables } from "./auth/middleware";
 import { StorageCache } from "./cache/storage-cache";
 import { createSecretCrypto, type SecretCrypto } from "./crypto/aes";
@@ -16,18 +16,42 @@ import { handleGlobalError, normalizeBetterAuthResponse } from "./http/errors";
 import { etagMatches } from "./http/etag";
 import { createActivityRoutes, createActivitySettingsRoutes } from "./routes/activity";
 import { createAuthExtraRoutes } from "./routes/auth-extra";
+import { ActivityWebhookDispatcher } from "./audit/webhook";
+import { setActivityListener } from "./audit/writer";
 import { createBookmarksRoutes } from "./routes/bookmarks";
 import { createBucketsRoutes } from "./routes/buckets";
 import { createConnectionsRoutes } from "./routes/connections";
 import { createHealthRoute } from "./routes/health";
+import { createJobsRoutes } from "./routes/jobs";
+import { createBackupJobHandler } from "./jobs/backup-job";
+import { createReindexJobHandler } from "./jobs/reindex-job";
+import { createBulkRenameJobHandler } from "./jobs/bulk-rename-job";
+import { createCrossCopyJobHandler } from "./jobs/cross-copy-job";
+import { createPrefixDeleteJobHandler } from "./jobs/prefix-delete-job";
+import { createPrefixMoveJobHandler } from "./jobs/prefix-move-job";
+import { createSystemRoutes } from "./routes/system";
+import {
+  createMetricsRoute,
+  createRequestObservability,
+  type AccessLogSink,
+} from "./observability/http";
+import { metrics } from "./observability/metrics";
+import { JobRunner } from "./jobs/runner";
 import { createMultipartRoutes } from "./routes/multipart";
 import { createObjectsRoutes } from "./routes/objects";
+import { createObjectJobsRoutes } from "./routes/object-jobs";
+import { createPermissionsRoutes } from "./routes/permissions";
 import { createSearchRoutes } from "./routes/search";
 import { createPublicSharesRoutes, createSharesRoutes } from "./routes/shares";
+import { createUserAccessRoutes } from "./routes/user-access";
 import { createUsersRoutes } from "./routes/users";
-import { securityHeadersMiddleware } from "./security/headers";
-import { createClientIpResolver } from "./security/ip";
+import { createVersionsRoutes } from "./routes/versions";
+import { createZipLinkRoutes } from "./routes/zip-links";
+import { inlineScriptHashes, securityHeadersMiddleware } from "./security/headers";
+import { createClientIpResolver, withClientIpHeader } from "./security/ip";
+import { createAccountLockout, readSignInEmail } from "./security/account-lockout";
 import { createRateLimiter } from "./security/rate-limit";
+import { createEndpointGuard } from "./security/ssrf";
 import { S3ClientPool } from "./storage/client-pool";
 
 export interface CreateAppOptions {
@@ -39,6 +63,11 @@ export interface CreateAppOptions {
   storageCache?: StorageCache;
   startedAtMs?: number;
   staticDir?: string;
+  activityWebhook?: ActivityWebhookDispatcher;
+  jobRunner?: JobRunner;
+  /** Reports `draining` from /api/health once graceful shutdown starts. */
+  isDraining?: () => boolean;
+  accessLogSink?: AccessLogSink;
 }
 
 const CSRF_MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -50,16 +79,7 @@ const SIMPLE_CONTENT_TYPE_PREFIXES = [
 ];
 
 function buildAllowedOrigins(env: KovaEnv): Set<string> {
-  const origins = new Set<string>([new URL(env.KOVA_BASE_URL).origin]);
-
-  if (env.NODE_ENV !== "production") {
-    origins.add("http://localhost:5173");
-    origins.add("http://127.0.0.1:5173");
-    origins.add("http://localhost:3000");
-    origins.add("http://127.0.0.1:3000");
-  }
-
-  return origins;
+  return new Set(buildTrustedOrigins(env));
 }
 
 function sizeLimitMiddleware(maxSize: number) {
@@ -83,24 +103,96 @@ export function createApp(options: CreateAppOptions) {
   const crypto =
     options.crypto ?? createSecretCrypto(env.KOVA_ENCRYPTION_KEY, env.KOVA_ENCRYPTION_KEY_PREVIOUS);
 
-  const clientPool = options.clientPool ?? new S3ClientPool(crypto);
+  const clientPool =
+    options.clientPool ??
+    new S3ClientPool(
+      crypto,
+      undefined,
+      createEndpointGuard({ allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS }),
+    );
+
   const storageCache = options.storageCache ?? new StorageCache();
 
+  const activityWebhook =
+    options.activityWebhook ??
+    new ActivityWebhookDispatcher({
+      db: dbHandle.db,
+      allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+    });
+
+  setActivityListener(dbHandle.db, (row) => activityWebhook.handleActivity(row));
+
+  const jobRunner = options.jobRunner ?? new JobRunner(dbHandle.db);
+  jobRunner.register(createReindexJobHandler({ dbHandle, clientPool, cache: storageCache }));
+  jobRunner.register(createBackupJobHandler({ dbHandle, env, clientPool }));
+
+  const objectJobDeps = { db: dbHandle.db, clientPool, cache: storageCache };
+  jobRunner.register(createPrefixDeleteJobHandler(objectJobDeps));
+  jobRunner.register(createPrefixMoveJobHandler(objectJobDeps));
+  jobRunner.register(createBulkRenameJobHandler(objectJobDeps));
+  jobRunner.register(createCrossCopyJobHandler(objectJobDeps));
+
   const app = new Hono<{ Variables: AppVariables }>();
+  const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
+  const servedIndexPath = join(staticDir, "index.html");
+
+  // Hash the SPA's inline scripts (theme bootstrap) so CSP needs no 'unsafe-inline'
+  const scriptHashes = existsSync(servedIndexPath)
+    ? inlineScriptHashes(readFileSync(servedIndexPath, "utf8"))
+    : [];
 
   // Global error handler — consistent JSON errors, zero stack-trace leaks
   app.onError(handleGlobalError);
 
+  // Request id, Prometheus request metrics & structured JSON access log
+  metrics.setGauge("kova_jobs_active", "Background jobs currently running.", () =>
+    jobRunner.activeCount(),
+  );
+  metrics.setGauge("kova_jobs_queued", "Background jobs waiting to run.", () =>
+    jobRunner.queuedCount(),
+  );
+  metrics.setGauge(
+    "kova_webhook_queue_depth",
+    "Activity webhook events waiting to send.",
+    () => activityWebhook.stats().queueDepth,
+  );
+  metrics.setGauge(
+    "kova_webhook_events_sent_total",
+    "Activity webhook events delivered.",
+    () => activityWebhook.stats().sent,
+    "counter",
+  );
+  metrics.setGauge(
+    "kova_webhook_events_dropped_total",
+    "Activity webhook events dropped after retries or queue overflow.",
+    () => activityWebhook.stats().dropped,
+    "counter",
+  );
+  metrics.setGauge("kova_uptime_seconds", "Seconds since the server started.", () =>
+    Math.floor((Date.now() - startedAtMs) / 1000),
+  );
+  app.use(
+    "*",
+    createRequestObservability({
+      metrics,
+      accessLog: env.KOVA_ACCESS_LOG ?? env.NODE_ENV !== "test",
+      sink: options.accessLogSink,
+    }),
+  );
+
   // Global security headers, response compression & resolved client IP
   const responseCompressor = compress();
-  app.use("*", securityHeadersMiddleware(isProd, isHttps));
+  app.use("*", securityHeadersMiddleware(isProd, isHttps, scriptHashes));
   app.use("*", async (c, next) => {
     const reqPath = c.req.path;
 
     const skipCompression =
+      reqPath.startsWith("/api/system/backups/") ||
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/objects/zip" ||
+      reqPath.startsWith("/api/objects/zip-link/") ||
       (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/download")) ||
+      (reqPath.startsWith("/api/public/shares/") && reqPath.endsWith("/zip")) ||
       (reqPath.startsWith("/api/connections/") && reqPath.endsWith("/icon"));
 
     if (skipCompression) {
@@ -117,12 +209,13 @@ export function createApp(options: CreateAppOptions) {
   });
 
   // Unauthenticated readiness probe for Docker HEALTHCHECK & reverse proxies
-  app.route("/api/health", createHealthRoute(dbHandle, startedAtMs));
+  app.route("/api/health", createHealthRoute(dbHandle, startedAtMs, options.isDraining));
 
   // Route-level body size caps on unauthenticated & small JSON endpoints
   app.use("/api/auth/*", sizeLimitMiddleware(64 * 1024));
   app.use("/api/public/*", sizeLimitMiddleware(64 * 1024));
   app.use("/api/objects/zip", sizeLimitMiddleware(256 * 1024));
+  app.use("/api/objects/zip-link", sizeLimitMiddleware(256 * 1024));
   app.use("/api/multipart/abort", sizeLimitMiddleware(256 * 1024));
   app.use("/api/objects/content", sizeLimitMiddleware(10 * 1024 * 1024));
   app.use("/api/connections/*/icon", sizeLimitMiddleware(128 * 1024));
@@ -187,6 +280,7 @@ export function createApp(options: CreateAppOptions) {
     const isNonJsonRoute =
       reqPath === "/api/objects/proxy" ||
       reqPath === "/api/multipart/abort" ||
+      reqPath === "/api/multipart/proxy-part" ||
       reqPath.startsWith("/api/auth/") ||
       /^\/api\/connections\/[^/]+\/icon$/.test(reqPath);
 
@@ -212,6 +306,28 @@ export function createApp(options: CreateAppOptions) {
 
   // Attach Better Auth session on all API routes
   app.use("/api/*", createSessionMiddleware(auth));
+
+  // Per-user limits on expensive endpoints (after the session so limits follow the account)
+  if (env.NODE_ENV !== "test") {
+    const heavyLimiter = (keyPrefix: string, max: number, windowMs = 60_000) =>
+      createRateLimiter({
+        windowMs,
+        max,
+        keyPrefix,
+        ipResolver,
+        keyFn: (c) => c.get("user")?.id,
+      });
+
+    app.use("/api/buckets/:connectionId/:bucket/reindex", heavyLimiter("reindex", 5, 10 * 60_000));
+    app.use("/api/objects/zip", heavyLimiter("zip", 20));
+    app.use("/api/objects/zip-link", heavyLimiter("zip-link", 20));
+    app.use("/api/object-jobs/*", heavyLimiter("object-jobs", 60));
+    app.use("/api/search", heavyLimiter("search", 120));
+    app.use("/api/activity/export", heavyLimiter("activity-export", 10));
+  }
+
+  // Failed password sign-ins per account (complements the per-IP auth limiter)
+  const signInLockout = createAccountLockout({ maxFailures: 10, windowMs: 15 * 60_000 });
 
   // Disable open self-registration on Better Auth's sign-up endpoint;
   // accounts are created via /api/auth/setup (when users===0) or by Admins.
@@ -252,15 +368,36 @@ export function createApp(options: CreateAppOptions) {
     }
 
     // Overwrite trusted internal IP header so Better Auth always sees Kova's resolved client IP
-    const headers = new Headers(c.req.raw.headers);
-    headers.delete("x-kova-client-ip");
-    const clientIp = c.get("clientIp");
+    const headers = withClientIpHeader(c.req.raw.headers, c.get("clientIp"));
 
-    if (clientIp && clientIp !== "unknown") {
-      headers.set("x-kova-client-ip", clientIp);
+    const isPasswordSignIn =
+      c.req.method === "POST" && normalizedPath === "/api/auth/sign-in/email";
+
+    const signInEmail = isPasswordSignIn ? await readSignInEmail(c.req.raw) : null;
+
+    if (signInEmail) {
+      const retryAfterSec = signInLockout.retryAfterSec(signInEmail);
+
+      if (retryAfterSec !== null) {
+        c.header("Retry-After", String(retryAfterSec));
+
+        return c.json(
+          {
+            error: "Too many failed sign-in attempts for this account. Try again later.",
+            code: "RATE_LIMITED",
+            retryAfterSec,
+          },
+          429,
+        );
+      }
     }
 
     const res = await auth.handler(new Request(c.req.raw, { headers }));
+
+    if (signInEmail) {
+      if (res.status === 401) signInLockout.recordFailure(signInEmail);
+      else if (res.ok) signInLockout.reset(signInEmail);
+    }
 
     return normalizeBetterAuthResponse(res);
   });
@@ -284,6 +421,7 @@ export function createApp(options: CreateAppOptions) {
       env,
       clientPool,
       cache: storageCache,
+      jobRunner,
     }),
   );
   app.route(
@@ -294,6 +432,12 @@ export function createApp(options: CreateAppOptions) {
       cache: storageCache,
     }),
   );
+  app.route("/api/objects/zip-link", createZipLinkRoutes({ db: dbHandle.db, clientPool }));
+  app.route(
+    "/api/versions",
+    createVersionsRoutes({ db: dbHandle.db, clientPool, cache: storageCache }),
+  );
+  app.route("/api/object-jobs", createObjectJobsRoutes({ db: dbHandle.db, clientPool, jobRunner }));
   app.route(
     "/api/multipart",
     createMultipartRoutes({
@@ -303,12 +447,29 @@ export function createApp(options: CreateAppOptions) {
     }),
   );
   app.route("/api/bookmarks", createBookmarksRoutes(dbHandle.db));
+  app.route("/api/permissions", createPermissionsRoutes(dbHandle.db));
   app.route("/api/search", createSearchRoutes(dbHandle.db, storageCache));
-  app.route("/api/users", createUsersRoutes(dbHandle.db, auth));
-  app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool }));
-  app.route("/api/public/shares", createPublicSharesRoutes({ db: dbHandle.db, env, clientPool }));
+  app.route("/api/users", createUsersRoutes(dbHandle.db, auth, dbHandle));
+  app.route("/api/users", createUserAccessRoutes(dbHandle.db));
+  app.route("/api/shares", createSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }));
+  app.route(
+    "/api/public/shares",
+    createPublicSharesRoutes({ db: dbHandle.db, env, clientPool, crypto }),
+  );
   app.route("/api/activity", createActivityRoutes(dbHandle.db));
-  app.route("/api/settings/activity", createActivitySettingsRoutes(dbHandle.db));
+  app.route("/api/jobs", createJobsRoutes(jobRunner));
+  app.route("/api/metrics", createMetricsRoute({ metrics, token: env.KOVA_METRICS_TOKEN }));
+  app.route(
+    "/api/system",
+    createSystemRoutes({ dbHandle, env, jobRunner, clientPool, cache: storageCache }),
+  );
+  app.route(
+    "/api/settings/activity",
+    createActivitySettingsRoutes(dbHandle.db, {
+      webhook: activityWebhook,
+      allowPrivateEndpoints: env.KOVA_ALLOW_PRIVATE_ENDPOINTS,
+    }),
+  );
 
   // Fallback 404 for unknown API routes
   app.all("/api/*", (c) => {
@@ -316,7 +477,6 @@ export function createApp(options: CreateAppOptions) {
   });
 
   // Serve prebuilt Vite SPA in single-container production mode
-  const staticDir = options.staticDir ?? resolve(import.meta.dir, "../../web/dist");
 
   if (existsSync(staticDir)) {
     const indexPath = join(staticDir, "index.html");

@@ -1,10 +1,10 @@
 {
   "name": "@kova/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --watch src/index.ts",
+    "dev": "bun --watch src/dev.ts",
     "start": "bun src/index.ts",
     "build": "bun build src/index.ts src/crypto/reencrypt-cli.ts --outdir dist --target bun --minify --splitting",
     "typecheck": "tsc --noEmit",
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1178.0",
+    "@aws-sdk/lib-storage": "^3.1178.0",
     "@aws-sdk/s3-request-presigner": "^3.1178.0",
     "@better-auth/passkey": "^1.7.28",
     "@kova/shared": "workspace:*",

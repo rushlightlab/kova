@@ -1,7 +1,8 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { changePasswordSchema, setupAdminSchema } from "@kova/shared";
+import { recordActivity } from "../audit/writer";
 import type { KovaDb } from "../db/client";
 import {
   appSettings,
@@ -13,6 +14,8 @@ import { isOidcEnabled, type KovaEnv } from "../env";
 import { getUserCount } from "../auth/bootstrap";
 import type { KovaAuth } from "../auth/index";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { withClientIpHeader } from "../security/ip";
+import { MAX_PROXY_PART_BYTES } from "./multipart";
 
 const SETUP_SENTINEL_KEY = "instance.initialized";
 
@@ -111,6 +114,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
       try {
         signUpResponse = await auth.api.signUpEmail({
+          headers: withClientIpHeader(c.req.raw.headers, c.get("clientIp")),
           body: {
             name: parsed.data.name,
             email: parsed.data.email,
@@ -221,7 +225,8 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
     try {
       await auth.api.changePassword({
-        headers: c.req.raw.headers,
+        // The replacement session (revokeOtherSessions) records the resolved client IP
+        headers: withClientIpHeader(c.req.raw.headers, c.get("clientIp")),
         body: {
           currentPassword: parsed.data.currentPassword,
           newPassword: parsed.data.newPassword,
@@ -230,6 +235,18 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Current password is incorrect";
+
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.password_change",
+        status: "failed",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { reason: "invalid_current_password" },
+      });
 
       return c.json({ error: message, code: "INVALID_CURRENT_PASSWORD" }, 400);
     }
@@ -245,6 +262,21 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
     if (currentUser.mustChangePassword || parsed.data.revokePasskeys) {
       await db.delete(passkeyTable).where(eq(passkeyTable.userId, currentUser.id));
     }
+
+    await recordActivity(db, {
+      category: "auth",
+      action: "auth.password_change",
+      actorType: "user",
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      actorEmail: currentUser.email,
+      ipAddress: c.get("clientIp"),
+      metadata: {
+        forced: currentUser.mustChangePassword,
+        revoked_other_sessions: parsed.data.revokeOtherSessions,
+        revoked_passkeys: currentUser.mustChangePassword || parsed.data.revokePasskeys,
+      },
+    });
 
     return c.json({ ok: true, mustChangePassword: false });
   });
@@ -304,21 +336,68 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
     });
   });
 
+  // Sign out every other session of the current user (keeps the one making the request)
+  app.post("/sessions/revoke-others", requireAuth({ allowMustChangePassword: true }), async (c) => {
+    const currentUser = c.get("user")!;
+    const currentSession = c.get("session")!;
+
+    const removed = await db
+      .delete(sessionTable)
+      .where(and(eq(sessionTable.userId, currentUser.id), ne(sessionTable.id, currentSession.id)))
+      .returning({ id: sessionTable.id });
+
+    if (removed.length > 0) {
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.session_revoke",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { revoked_sessions: removed.length, own_session: true, other_sessions: true },
+      });
+    }
+
+    return c.json({ ok: true, revoked: removed.length });
+  });
+
   // Revoke a specific session belonging to the current user
   app.delete("/sessions/:sessionId", requireAuth({ allowMustChangePassword: true }), async (c) => {
     const currentUser = c.get("user")!;
     const sessionId = c.req.param("sessionId");
 
-    await db
+    const removed = await db
       .delete(sessionTable)
-      .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.userId, currentUser.id)));
+      .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.userId, currentUser.id)))
+      .returning({ id: sessionTable.id });
+
+    if (removed.length > 0) {
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.session_revoke",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { session_id: sessionId, own_session: true },
+      });
+    }
 
     return c.json({ ok: true });
   });
 
   // Current user summary (safe for frontend bootstrap)
   app.get("/me", requireAuth({ allowMustChangePassword: true }), (c) => {
-    return c.json({ user: c.get("user") });
+    return c.json({
+      user: c.get("user"),
+      // Client upload tuning (KOVA_MAX_UPLOAD_CONCURRENCY; proxied multipart part cap)
+      uploads: {
+        maxConcurrency: env.KOVA_MAX_UPLOAD_CONCURRENCY,
+        proxyPartMaxBytes: MAX_PROXY_PART_BYTES,
+      },
+    });
   });
 
   return app;

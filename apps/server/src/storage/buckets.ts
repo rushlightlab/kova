@@ -5,6 +5,7 @@ import {
   GetBucketCorsCommand,
   ListBucketsCommand,
   ListMultipartUploadsCommand,
+  ListPartsCommand,
   PutBucketCorsCommand,
   type BucketLocationConstraint,
   type CORSRule,
@@ -271,11 +272,14 @@ export async function applyBucketCorsRules(
   return rules;
 }
 
+/** Default cleanup age: protects uploads still in progress; pass 0 to abort every unfinished upload. */
+export const DEFAULT_MULTIPART_CLEANUP_HOURS = 24;
+
 export async function cleanupIncompleteMultipartUploads(
   conn: FullConnectionRow,
   clientPool: S3ClientPool,
   bucket: string,
-  olderThanHours = 0,
+  olderThanHours = DEFAULT_MULTIPART_CLEANUP_HOURS,
 ): Promise<{ aborted: number; failed: number }> {
   const client = clientPool.getClient(conn);
   const cutoff = olderThanHours > 0 ? Date.now() - olderThanHours * 3600_000 : null;
@@ -323,4 +327,116 @@ export async function cleanupIncompleteMultipartUploads(
   } while (keyMarker || uploadIdMarker);
 
   return { aborted, failed };
+}
+
+export interface IncompleteMultipartUpload {
+  key: string;
+  uploadId: string;
+  initiated: string | null;
+  /** Sum of uploaded part sizes, or null when not measured (beyond `sizeLimit`). */
+  size: number | null;
+}
+
+export interface IncompleteMultipartSummary {
+  uploads: IncompleteMultipartUpload[];
+  count: number;
+  olderCount: number;
+  totalSize: number;
+  sizeComplete: boolean;
+  truncated: boolean;
+}
+
+/**
+ * Lists unfinished multipart uploads (up to `maxUploads`) and measures the
+ * parts of the first `sizeLimit` with ListParts. `olderCount` counts uploads
+ * started before the `olderThanHours` cutoff, i.e. what cleanup would abort.
+ */
+export async function listIncompleteMultipartUploads(
+  conn: FullConnectionRow,
+  clientPool: S3ClientPool,
+  bucket: string,
+  options: { olderThanHours: number; maxUploads?: number; sizeLimit?: number },
+): Promise<IncompleteMultipartSummary> {
+  const client = clientPool.getClient(conn);
+  const maxUploads = options.maxUploads ?? 1000;
+  const sizeLimit = options.sizeLimit ?? 50;
+  const cutoff = Date.now() - options.olderThanHours * 3600_000;
+  const uploads: IncompleteMultipartUpload[] = [];
+  let keyMarker: string | undefined;
+  let uploadIdMarker: string | undefined;
+  let truncated = false;
+
+  for (;;) {
+    const res = await client.send(
+      new ListMultipartUploadsCommand({
+        Bucket: bucket,
+        KeyMarker: keyMarker,
+        UploadIdMarker: uploadIdMarker,
+      }),
+    );
+
+    for (const upload of res.Uploads ?? []) {
+      if (!upload.Key || !upload.UploadId) continue;
+
+      if (uploads.length >= maxUploads) {
+        truncated = true;
+        break;
+      }
+
+      uploads.push({
+        key: upload.Key,
+        uploadId: upload.UploadId,
+        initiated: upload.Initiated?.toISOString() ?? null,
+        size: null,
+      });
+    }
+
+    if (truncated || !res.IsTruncated || (!res.NextKeyMarker && !res.NextUploadIdMarker)) {
+      truncated = truncated || Boolean(res.IsTruncated);
+      break;
+    }
+
+    keyMarker = res.NextKeyMarker;
+    uploadIdMarker = res.NextUploadIdMarker;
+  }
+
+  let totalSize = 0;
+
+  for (const upload of uploads.slice(0, sizeLimit)) {
+    let size = 0;
+    let partMarker: string | undefined;
+
+    for (let page = 0; page < 20; page++) {
+      const parts = await client.send(
+        new ListPartsCommand({
+          Bucket: bucket,
+          Key: upload.key,
+          UploadId: upload.uploadId,
+          PartNumberMarker: partMarker,
+        }),
+      );
+
+      for (const part of parts.Parts ?? []) size += part.Size ?? 0;
+
+      if (!parts.IsTruncated || !parts.NextPartNumberMarker) break;
+
+      partMarker = parts.NextPartNumberMarker;
+    }
+
+    upload.size = size;
+    totalSize += size;
+  }
+
+  const olderCount = uploads.filter(
+    (upload) => upload.initiated !== null && Date.parse(upload.initiated) <= cutoff,
+  ).length;
+
+  return {
+    uploads,
+    count: uploads.length,
+    olderCount,
+    totalSize,
+    sizeComplete: uploads.length <= sizeLimit,
+    truncated,
+  };
 }

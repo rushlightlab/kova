@@ -14,6 +14,7 @@ export const user = sqliteTable("user", {
     .notNull()
     .default("member"),
   mustChangePassword: integer("must_change_password", { mode: "boolean" }).notNull().default(false),
+  disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -113,6 +114,7 @@ export const connections = sqliteTable("connections", {
   allowedBuckets: text("allowed_buckets"), // JSON string[] | null
   capabilitiesJson: text("capabilities_json"), // JSON ConnectionCapabilities | null
   lastTestedAt: integer("last_tested_at"),
+  lastTestJson: text("last_test_json"), // JSON ConnectionHealth | null
   accessKeyEnc: text("access_key_enc").notNull(),
   secretKeyEnc: text("secret_key_enc").notNull(),
   createdBy: text("created_by").references(() => user.id, {
@@ -188,6 +190,9 @@ export const shareLinks = sqliteTable(
       onDelete: "set null",
     }),
     createdAt: integer("created_at").notNull(),
+    maxFileSize: integer("max_file_size"), // bytes; null = no per-share cap (5 GiB single PUT limit)
+    allowedExtensions: text("allowed_extensions"), // JSON string[] | null = any type
+    tokenEnc: text("token_enc"), // AES-GCM copy of the token; `token` holds its SHA-256 hex
   },
   (table) => [
     index("share_links_conn_idx").on(table.connectionId),
@@ -208,6 +213,8 @@ export const bookmarks = sqliteTable(
     bucket: text("bucket").notNull(),
     prefix: text("prefix").notNull().default(""),
     label: text("label").notNull(),
+    /** User-chosen order in the sidebar (ascending; ties fall back to creation order). */
+    position: integer("position").notNull().default(0),
   },
   (table) => [index("bookmarks_user_idx").on(table.userId)],
 );
@@ -218,7 +225,7 @@ export const activityLogs = sqliteTable(
     id: text("id").primaryKey(), // ULID
     createdAt: integer("created_at").notNull(),
     category: text("category", {
-      enum: ["object", "share", "connection", "user", "auth"],
+      enum: ["object", "share", "connection", "user", "auth", "system"],
     }).notNull(),
     action: text("action").notNull(),
     status: text("status", { enum: ["ok", "failed"] })
@@ -262,5 +269,33 @@ export const objectIndex = sqliteTable(
   (table) => [
     uniqueIndex("object_index_unique_key_idx").on(table.connectionId, table.bucket, table.key),
     index("object_index_bucket_idx").on(table.connectionId, table.bucket),
+  ],
+);
+
+export const jobs = sqliteTable(
+  "jobs",
+  {
+    id: text("id").primaryKey(), // ULID
+    type: text("type").notNull(),
+    status: text("status", {
+      enum: ["queued", "running", "succeeded", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    lockKey: text("lock_key"),
+    progressCurrent: integer("progress_current").notNull().default(0),
+    progressTotal: integer("progress_total"),
+    paramsJson: text("params_json").notNull().default("{}"),
+    resultJson: text("result_json"),
+    error: text("error"),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: integer("created_at").notNull(),
+    startedAt: integer("started_at"),
+    finishedAt: integer("finished_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    index("jobs_status_created_idx").on(table.status, table.createdAt),
+    index("jobs_creator_created_idx").on(table.createdBy, table.createdAt),
   ],
 );

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ChevronDown, Download, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
@@ -16,12 +16,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   activityApi,
   ApiError,
   type ActivityLogDto,
+  type ActivityMetadataDto,
   type AuditPolicyDto,
   type AuthUserDto,
 } from "@/lib/api";
@@ -34,10 +44,14 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "object.rename",
   "object.move",
   "object.delete",
+  "object.copy",
   "object.metadata",
+  "object.version_restore",
+  "object.version_delete",
   "object.folder_create",
   "bucket.reindex",
   "share.create",
+  "share.update",
   "share.download",
   "share.upload",
   "share.revoke",
@@ -47,18 +61,143 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "user.reset_password",
   "user.delete",
   "settings.audit_policy",
+  "auth.sign_in",
+  "auth.sign_in_failed",
+  "auth.sign_out",
+  "auth.password_change",
+  "auth.session_revoke",
+  "connection.create",
+  "connection.update",
+  "connection.delete",
+  "connection.test_failed",
+  "bucket.create",
+  "bucket.delete",
+  "bucket.cors_update",
+  "multipart.cleanup",
+  "user.disable",
+  "user.enable",
+  "system.backup",
+  "system.backup_download",
+  "settings.backups",
+  "share.purge_expired",
 ] as const;
+
+const ACTIVITY_ACTION_LABELS = new Map<string, string>([
+  ["share.create", "Share created"],
+  ["share.update", "Share updated"],
+  ["share.revoke", "Share revoked"],
+  ["share.download", "Share downloaded"],
+  ["share.upload", "Share uploaded"],
+  ["share.unlock_failed", "Failed passcode"],
+  ["object.upload", "File uploaded"],
+  ["object.download", "File downloaded"],
+  ["object.edit", "File edited"],
+  ["object.rename", "File renamed"],
+  ["object.move", "File moved"],
+  ["object.delete", "File deleted"],
+  ["object.copy", "Files copied"],
+  ["object.metadata", "Details updated"],
+  ["object.version_restore", "Version restored"],
+  ["object.version_delete", "Version deleted"],
+  ["object.folder_create", "Folder created"],
+  ["bucket.reindex", "Bucket indexed"],
+  ["user.create", "User created"],
+  ["user.update_role", "Role changed"],
+  ["user.reset_password", "Password reset"],
+  ["user.delete", "User deleted"],
+  ["settings.audit_policy", "Log settings updated"],
+  ["auth.sign_in", "Signed in"],
+  ["auth.sign_in_failed", "Sign-in failed"],
+  ["auth.sign_out", "Signed out"],
+  ["auth.password_change", "Password changed"],
+  ["auth.session_revoke", "Session revoked"],
+  ["connection.create", "Connection added"],
+  ["connection.update", "Connection updated"],
+  ["connection.delete", "Connection removed"],
+  ["connection.test_failed", "Connection test failed"],
+  ["bucket.create", "Bucket created"],
+  ["bucket.delete", "Bucket deleted"],
+  ["bucket.cors_update", "CORS applied"],
+  ["multipart.cleanup", "Uploads cleaned up"],
+  ["user.disable", "User disabled"],
+  ["user.enable", "User enabled"],
+  ["system.backup", "Database backed up"],
+  ["system.backup_download", "Backup downloaded"],
+  ["settings.backups", "Backup settings updated"],
+  ["share.purge_expired", "Expired shares purged"],
+]);
+
+const SIGN_IN_METHOD_LABELS = new Map<string, string>([
+  ["password", "password"],
+  ["passkey", "passkey"],
+  ["oidc", "SSO"],
+]);
+
+const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
+  ["object", "File"],
+  ["share", "Share"],
+  ["connection", "Connection"],
+  ["user", "User"],
+  ["auth", "Sign-in"],
+  ["system", "System"],
+]);
+
+/** Folder jobs and bulk renames share an action with single-file events; their metadata tells them apart. */
+function targetedActionLabel(action: string, metadata?: ActivityMetadataDto): string | undefined {
+  const folderJob = metadata?.mode === "folder-job";
+
+  if (action === "object.move" && folderJob) return "Folder moved";
+
+  if (action === "object.delete" && (folderJob || Number(metadata?.prefixes_count) > 0)) {
+    return "Folder deleted";
+  }
+
+  if (action === "object.rename" && metadata?.mode === "bulk-rename") return "Files renamed";
+
+  return undefined;
+}
+
+export function formatActivityAction(action: string, metadata?: ActivityMetadataDto): string {
+  const mapped = targetedActionLabel(action, metadata) ?? ACTIVITY_ACTION_LABELS.get(action);
+  const method = metadata?.method;
+
+  const methodLabel = action.startsWith("auth.sign_in")
+    ? SIGN_IN_METHOD_LABELS.get(String(method))
+    : undefined;
+
+  if (mapped) return methodLabel ? `${mapped} · ${methodLabel}` : mapped;
+
+  const words = action
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (words.length === 0) return action;
+
+  const [first, ...rest] = words;
+
+  return [first!.charAt(0).toUpperCase() + first!.slice(1), ...rest].join(" ");
+}
+
+function formatActivityCategory(category: string): string {
+  return (
+    ACTIVITY_CATEGORY_LABELS.get(category.toLowerCase()) ??
+    category.charAt(0).toUpperCase() + category.slice(1)
+  );
+}
 
 const STATIC_ACTIVITY_FILTERS: FacetedFilterConfig[] = [
   {
     id: "category",
     title: "Category",
     options: [
-      { label: "Objects", value: "object" },
+      { label: "Files", value: "object" },
       { label: "Shares", value: "share" },
       { label: "Connections", value: "connection" },
       { label: "Users", value: "user" },
-      { label: "Auth", value: "auth" },
+      { label: "Sign-in", value: "auth" },
+      { label: "System", value: "system" },
     ],
   },
   {
@@ -90,7 +229,7 @@ function buildActivityFilters(
   const actionOptions = Array.from(merged)
     .sort()
     .map((act) => ({
-      label: act.toUpperCase(),
+      label: formatActivityAction(act),
       value: act,
     }));
 
@@ -112,7 +251,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
   const [policyOpen, setPolicyOpen] = useState(false);
 
   const serverState = useServerTable({
-    defaultPageSize: 20,
+    defaultPageSize: 10,
     defaultSortBy: "createdAt",
     defaultSortDesc: true,
   });
@@ -188,7 +327,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
                     : "concrete"
               }
             >
-              {item.action}
+              {formatActivityAction(item.action, item.metadata)}
             </Badge>
           );
         },
@@ -198,15 +337,15 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
         accessorKey: "category",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Category" />,
         cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-muted-foreground capitalize">
-            {row.original.category}
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {formatActivityCategory(row.original.category)}
           </span>
         ),
       },
       {
         id: "actorName",
         accessorKey: "actorName",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Actor" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="User" />,
         cell: ({ row }) => (
           <div className="min-w-0">
             <div className="truncate font-mono text-xs text-foreground">
@@ -223,7 +362,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
       {
         id: "resource",
         enableSorting: false,
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Resource" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Item" />,
         cell: ({ row }) => {
           const item = row.original;
 
@@ -242,7 +381,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
       {
         id: "createdAt",
         accessorKey: "createdAt",
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Timestamp" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Time" />,
         cell: ({ row }) => (
           <span className="font-mono text-[11px] text-muted-foreground">
             {new Date(row.original.createdAt).toLocaleString()}
@@ -281,12 +420,12 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-4">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Activity log</h2>
-          <p className="font-mono text-[11px] text-muted-foreground">
-            Append-only audit trail
-            {policy ? ` · Retention: ${policy.retentionDays}d` : ""}
+          <h2 className="font-display text-lg font-bold tracking-tight">Activity log</h2>
+          <p className="text-xs text-muted-foreground">
+            History of file, share, and account activity
+            {policy ? ` · Kept for ${policy.retentionDays} days` : ""}
           </p>
         </div>
 
@@ -306,7 +445,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
           {user.role === "admin" && (
             <Button variant="ink" size="toolbar" type="button" onClick={() => setPolicyOpen(true)}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Audit policy</span>
+              <span>Log settings</span>
             </Button>
           )}
         </div>
@@ -327,22 +466,35 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
           serverState={serverState}
           loading={logsQuery.isLoading}
           fetching={logsQuery.isFetching}
-          searchPlaceholder="Search action, actor, bucket, or key..."
+          searchPlaceholder="Search action, user, bucket, or file..."
           facetedFilters={facetedFilters}
           toolbarExtra={
-            <select
-              aria-label="Time window"
+            <Select
               value={windowVal}
-              onChange={(e) => {
-                setWindowVal(e.target.value);
+              onValueChange={(nextVal) => {
+                setWindowVal(nextVal);
                 serverState.onPaginationChange((prev) => ({ ...prev, pageIndex: 0 }));
               }}
-              className="h-8 rounded-md border border-input bg-background px-2 font-mono text-[11px]"
             >
-              <option value="all">All time</option>
-              <option value="24h">Last 24h</option>
-              <option value="7d">Last 7d</option>
-            </select>
+              <SelectTrigger
+                size="sm"
+                aria-label="Time window"
+                className="h-8 w-[112px] font-mono text-[11px]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all" className="font-mono text-xs">
+                  All time
+                </SelectItem>
+                <SelectItem value="24h" className="font-mono text-xs">
+                  Last 24h
+                </SelectItem>
+                <SelectItem value="7d" className="font-mono text-xs">
+                  Last 7d
+                </SelectItem>
+              </SelectContent>
+            </Select>
           }
           getRowId={(row) => row.id}
           expandedRowId={expandedId}
@@ -361,7 +513,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
                       !rawMode ? "bg-foreground text-background" : "text-muted-foreground",
                     )}
                   >
-                    Parsed
+                    Details
                   </button>
                   <button
                     type="button"
@@ -393,7 +545,9 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
             </div>
           )}
           emptyState={
-            <div className="font-mono text-xs text-muted-foreground">No matching audit events.</div>
+            <div className="font-mono text-xs text-muted-foreground">
+              No matching activity events.
+            </div>
           }
         />
       )}
@@ -421,6 +575,8 @@ function AuditPolicyDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const [retentionDays, setRetentionDays] = useState(current.retentionDays);
   const [trackDownloads, setTrackDownloads] = useState(current.trackDirectDownloads);
   const [webhookUrl, setWebhookUrl] = useState(current.webhookUrl ?? "");
@@ -439,10 +595,10 @@ function AuditPolicyDialog({
         webhookUrl: webhookUrl.trim() || null,
       });
       await onSaved();
-      toast.success("Audit policy saved");
+      toast.success("Activity log settings saved");
       onClose();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to save policy");
+      toast.error(err instanceof ApiError ? err.message : "Failed to save log settings");
     } finally {
       setSaving(false);
     }
@@ -452,15 +608,16 @@ function AuditPolicyDialog({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-display text-base font-bold">Audit log policy</DialogTitle>
+          <DialogTitle className="font-display text-base font-bold">
+            Activity log settings
+          </DialogTitle>
         </DialogHeader>
         <form onSubmit={handleSubmit}>
           <div className="space-y-4 p-5">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Retention (days)
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-retention`}>Keep history for (days)</FieldLabel>
               <Input
+                id={`${fieldId}-retention`}
                 mono
                 type="number"
                 min={7}
@@ -475,27 +632,35 @@ function AuditPolicyDialog({
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
                   Shortening retention from {current.retentionDays}d to {retentionDays}d will
-                  immediately prune older audit entries.
+                  immediately remove older activity entries.
                 </span>
               </div>
             )}
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs">Track direct object downloads</span>
-              <Switch checked={trackDownloads} onCheckedChange={setTrackDownloads} />
+              <Label htmlFor={`${fieldId}-downloads`} className="text-xs font-normal">
+                Log file downloads
+              </Label>
+              <Switch
+                id={`${fieldId}-downloads`}
+                checked={trackDownloads}
+                onCheckedChange={setTrackDownloads}
+              />
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                NDJSON webhook URL (optional, e.g. Kinglet)
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-webhook`}>Webhook URL (optional)</FieldLabel>
               <Input
+                id={`${fieldId}-webhook`}
                 mono
                 type="url"
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
                 placeholder="https://kinglet.example.com/ingest"
               />
+              <p className="text-[11px] text-muted-foreground">
+                Sends activity events as JSON lines (for example, to Kinglet).
+              </p>
             </div>
           </div>
           <DialogFooter>
@@ -503,7 +668,7 @@ function AuditPolicyDialog({
               Cancel
             </Button>
             <Button type="submit" variant="signal" size="sm" disabled={saving}>
-              {saving ? "Saving..." : "Save policy"}
+              {saving ? "Saving..." : "Save settings"}
             </Button>
           </DialogFooter>
         </form>

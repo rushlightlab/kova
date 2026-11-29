@@ -1,8 +1,18 @@
 import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams, useSearch } from "@tanstack/react-router";
-import { Activity, HardDrive, Link2, Search, Shield, Users } from "lucide-react";
+import {
+  Activity,
+  ChevronRight,
+  HardDrive,
+  Link2,
+  Search,
+  Server,
+  Shield,
+  Users,
+} from "lucide-react";
 import { KovaShell } from "@/components/kova-shell";
+import { isSignedOutError, SessionErrorScreen } from "@/components/session-error";
 import { Skeleton } from "@/components/ui/skeleton";
 import { authApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -27,6 +37,10 @@ const LazySharesPanel = lazy(() =>
   import("@/components/settings/shares-panel").then((m) => ({ default: m.SharesPanel })),
 );
 
+const LazySystemPanel = lazy(() =>
+  import("@/components/settings/system-panel").then((m) => ({ default: m.SystemPanel })),
+);
+
 const LazyUsersPanel = lazy(() =>
   import("@/components/settings/users-panel").then((m) => ({ default: m.UsersPanel })),
 );
@@ -43,13 +57,32 @@ function SettingsPanelSkeleton() {
   );
 }
 
+const SETTINGS_SECTIONS = [
+  { id: "account", label: "Account" },
+  { id: "workspace", label: "Workspace" },
+  { id: "admin", label: "Administration" },
+] as const;
+
 const SETTINGS_TABS = [
-  { id: "connections", label: "Connections", icon: HardDrive, adminOnly: true },
-  { id: "users", label: "Users & access", icon: Users, adminOnly: true },
-  { id: "shares", label: "Shared links", icon: Link2, adminOnly: false },
-  { id: "profile", label: "Profile & security", icon: Shield, adminOnly: false },
-  { id: "search", label: "Search & previews", icon: Search, adminOnly: false },
-  { id: "activity", label: "Activity log", icon: Activity, adminOnly: false },
+  {
+    id: "profile",
+    label: "Profile & security",
+    icon: Shield,
+    section: "account",
+    adminOnly: false,
+  },
+  { id: "shares", label: "Shared links", icon: Link2, section: "workspace", adminOnly: false },
+  {
+    id: "search",
+    label: "Search & previews",
+    icon: Search,
+    section: "workspace",
+    adminOnly: false,
+  },
+  { id: "activity", label: "Activity log", icon: Activity, section: "workspace", adminOnly: false },
+  { id: "connections", label: "Connections", icon: HardDrive, section: "admin", adminOnly: true },
+  { id: "users", label: "Users & access", icon: Users, section: "admin", adminOnly: true },
+  { id: "system", label: "System", icon: Server, section: "admin", adminOnly: true },
 ] as const;
 
 export function SettingsPage() {
@@ -68,6 +101,10 @@ export function SettingsPage() {
         Loading settings...
       </div>
     );
+  }
+
+  if (meQuery.isError && !isSignedOutError(meQuery.error)) {
+    return <SessionErrorScreen error={meQuery.error} onRetry={() => void meQuery.refetch()} />;
   }
 
   if (meQuery.isError || !meQuery.data?.user) {
@@ -92,34 +129,50 @@ export function SettingsPage() {
       user={user}
       mode="settings"
       sidebarContent={
-        <nav className="space-y-1 pt-2">
-          <div className="px-2 pb-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            Settings
-          </div>
-          {visibleTabs.map(({ id, label, icon: Icon }) => (
-            <Link
-              key={id}
-              to="/settings/$tab"
-              params={{ tab: id }}
-              className={cn(
-                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
-                tab === id
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
-              )}
-            >
-              <Icon strokeWidth={1.5} className="h-3.5 w-3.5" />
-              <span>{label}</span>
-            </Link>
-          ))}
+        <nav aria-label="Settings" className="space-y-4 pt-2">
+          {SETTINGS_SECTIONS.map((section) => {
+            const sectionTabs = visibleTabs.filter((t) => t.section === section.id);
+
+            if (sectionTabs.length === 0) return null;
+
+            return (
+              <div key={section.id} className="space-y-1">
+                <div className="px-2 pb-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {section.label}
+                </div>
+                {sectionTabs.map(({ id, label, icon: Icon }) => (
+                  <Link
+                    key={id}
+                    to="/settings/$tab"
+                    params={{ tab: id }}
+                    className={cn(
+                      "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      tab === id
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
+                    )}
+                  >
+                    <Icon strokeWidth={1.5} className="h-3.5 w-3.5" />
+                    <span>{label}</span>
+                  </Link>
+                ))}
+              </div>
+            );
+          })}
         </nav>
       }
       headerContent={
-        <div className="font-display text-sm font-bold tracking-tight">{currentTab.label}</div>
+        <div className="flex items-center gap-1.5 text-sm">
+          <span className="text-muted-foreground">Settings</span>
+          <ChevronRight strokeWidth={1.5} className="h-3.5 w-3.5 text-muted-foreground/70" />
+          <span className="font-display font-bold tracking-tight text-foreground">
+            {currentTab.label}
+          </span>
+        </div>
       }
     >
-      <div className="flex-1 overflow-auto p-4 sm:p-6">
-        <div className="w-full min-w-0">
+      <div className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+        <div className="mx-auto w-full max-w-6xl min-w-0">
           <Suspense fallback={<SettingsPanelSkeleton />}>
             {tab === "connections" ? (
               <LazyConnectionsPanel
@@ -127,13 +180,15 @@ export function SettingsPage() {
                 initialProvider={search.provider}
               />
             ) : tab === "users" ? (
-              <LazyUsersPanel />
+              <LazyUsersPanel currentUserId={user.id} />
             ) : tab === "shares" ? (
               <LazySharesPanel />
             ) : tab === "profile" ? (
               <LazyProfilePanel user={user} />
             ) : tab === "activity" ? (
               <LazyActivityPanel user={user} />
+            ) : tab === "system" ? (
+              <LazySystemPanel />
             ) : (
               <LazySearchPanel />
             )}

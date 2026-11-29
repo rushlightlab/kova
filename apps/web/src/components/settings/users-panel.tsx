@@ -1,14 +1,18 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Ban,
   Copy,
   Eye,
   EyeOff,
   KeyRound,
+  Laptop,
+  MonitorSmartphone,
   Plus,
   RefreshCw,
   Shield,
   Trash2,
+  UserCheck,
   UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,6 +30,7 @@ import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Combobox, MultiCombobox, type ComboboxOption } from "@/components/ui/combobox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -35,9 +40,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import { HintTooltip } from "@/components/ui/tooltip";
-import { ApiError, connectionsApi, usersApi, type UserWithScopesDto } from "@/lib/api";
+import { useBucketOptions } from "@/hooks/use-bucket-options";
+import {
+  ApiError,
+  connectionsApi,
+  userAccessApi,
+  usersApi,
+  type ConnectionDto,
+  type UserWithScopesDto,
+} from "@/lib/api";
+import { formatIpAddress } from "@/lib/ip-address";
+import { describeUserAgent } from "@/lib/user-agent";
 
 const USER_FILTERS: FacetedFilterConfig[] = [
   {
@@ -54,6 +70,7 @@ const USER_FILTERS: FacetedFilterConfig[] = [
     options: [
       { label: "Active", value: "active" },
       { label: "Reset required", value: "reset_required" },
+      { label: "Disabled", value: "disabled" },
     ],
   },
 ];
@@ -83,10 +100,12 @@ function generateStrongPassword(): string {
   return base.sort(() => Math.random() - 0.5).join("");
 }
 
-export function UsersPanel() {
+export function UsersPanel({ currentUserId }: { currentUserId?: string }) {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [resetTarget, setResetTarget] = useState<UserWithScopesDto | null>(null);
+  const [sessionsTarget, setSessionsTarget] = useState<UserWithScopesDto | null>(null);
+  const [disableTarget, setDisableTarget] = useState<UserWithScopesDto | null>(null);
 
   const serverState = useServerTable({
     defaultPageSize: 10,
@@ -134,6 +153,36 @@ export function UsersPanel() {
     [queryClient],
   );
 
+  const handleDisable = useCallback(
+    async (u: UserWithScopesDto) => {
+      try {
+        const res = await userAccessApi.disable(u.id);
+        await queryClient.invalidateQueries({ queryKey: ["users"] });
+
+        const signedOut =
+          res.revokedSessions > 0 ? ` and signed out ${res.revokedSessions} session(s)` : "";
+
+        toast.success(`Disabled ${u.email}${signedOut}`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Could not disable user");
+      }
+    },
+    [queryClient],
+  );
+
+  const handleEnable = useCallback(
+    async (u: UserWithScopesDto) => {
+      try {
+        await userAccessApi.enable(u.id);
+        await queryClient.invalidateQueries({ queryKey: ["users"] });
+        toast.success(`Enabled ${u.email}`);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Could not enable user");
+      }
+    },
+    [queryClient],
+  );
+
   const columns = useMemo<DataTableColumnDef<UserWithScopesDto>[]>(
     () => [
       {
@@ -164,7 +213,9 @@ export function UsersPanel() {
         enableSorting: false,
         header: ({ column }) => <DataTableColumnHeader column={column} title="Status" />,
         cell: ({ row }) =>
-          row.original.mustChangePassword ? (
+          row.original.disabled ? (
+            <Badge variant="destructive">Disabled</Badge>
+          ) : row.original.mustChangePassword ? (
             <Badge variant="amber">Reset required</Badge>
           ) : (
             <Badge variant="concrete">Active</Badge>
@@ -173,7 +224,7 @@ export function UsersPanel() {
       {
         id: "scopes",
         enableSorting: false,
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Scopes" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Access" />,
         cell: ({ row }) => {
           const u = row.original;
 
@@ -184,7 +235,7 @@ export function UsersPanel() {
           if (u.scopes.length === 0) {
             return (
               <span className="font-mono text-[11px] text-muted-foreground">
-                No scopes assigned
+                No access assigned
               </span>
             );
           }
@@ -192,8 +243,8 @@ export function UsersPanel() {
           return (
             <div className="flex flex-wrap gap-1">
               {u.scopes.slice(0, 2).map((s) => (
-                <Badge key={s.id} variant="concrete">
-                  {s.bucket ?? "*"}
+                <Badge key={s.id} variant="concrete" className="capitalize">
+                  {s.bucket ?? "All buckets"}
                   {s.prefix ? `/${s.prefix}` : ""} · {s.preset}
                 </Badge>
               ))}
@@ -220,6 +271,7 @@ export function UsersPanel() {
         cell: ({ row }) => {
           const u = row.original;
           const isSoleAdmin = u.role === "admin" && adminCount <= 1;
+          const isSelf = u.id === currentUserId;
 
           return (
             <div className="flex items-center justify-end gap-1">
@@ -232,6 +284,46 @@ export function UsersPanel() {
                 <KeyRound strokeWidth={1.5} className="h-3 w-3" />
                 <span>Reset</span>
               </Button>
+              <HintTooltip content="Signed-in devices">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Sessions for ${u.email}`}
+                  className="h-7 w-7 text-muted-foreground"
+                  onClick={() => setSessionsTarget(u)}
+                >
+                  <MonitorSmartphone strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </Button>
+              </HintTooltip>
+              {u.disabled ? (
+                <HintTooltip content="Enable sign-in">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`Enable ${u.email}`}
+                    className="h-7 w-7 text-muted-foreground"
+                    onClick={() => void handleEnable(u)}
+                  >
+                    <UserCheck strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
+              ) : (
+                <HintTooltip
+                  content={isSelf ? "You cannot disable your own account" : "Disable sign-in"}
+                  wrapDisabled={isSelf}
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={isSelf}
+                    aria-label={`Disable ${u.email}`}
+                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => setDisableTarget(u)}
+                  >
+                    <Ban strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  </Button>
+                </HintTooltip>
+              )}
               <HintTooltip
                 content={isSoleAdmin ? "Cannot delete the last remaining Admin" : "Delete user"}
                 wrapDisabled={isSoleAdmin}
@@ -252,17 +344,16 @@ export function UsersPanel() {
         },
       },
     ],
-    [adminCount],
+    [adminCount, currentUserId, handleEnable],
   );
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-display text-base font-bold tracking-tight">Users &amp; access</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Users &amp; access</h2>
           <p className="text-xs text-muted-foreground">
-            Admins manage the entire instance. Members start with zero access and receive explicit
-            per-bucket/prefix scope rules.
+            Manage who can sign in and which buckets or folders they can access.
           </p>
         </div>
         <Button
@@ -285,8 +376,8 @@ export function UsersPanel() {
             <Badge variant="signal">{adminCount}</Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Full control over connections, users, audit policy, and all buckets. Last-Admin lock
-            prevents accidental lockout.
+            Full access to all storage, settings, and users. At least one Admin is always kept to
+            prevent lockout.
           </p>
         </div>
         <div className="rounded-xl border border-border bg-card p-4">
@@ -295,8 +386,8 @@ export function UsersPanel() {
             <Badge variant="concrete">{Math.max(0, totalUsers - adminCount)}</Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Scoped per connection, bucket, and prefix using Viewer, Editor, Manager, or Custom
-            permission rules.
+            Access only the buckets and folders you assign, with Viewer, Editor, Manager, or Custom
+            permissions.
           </p>
         </div>
       </div>
@@ -336,7 +427,7 @@ export function UsersPanel() {
             Permanently delete{" "}
             <span className="font-mono text-foreground">{deleteTarget?.name}</span> (
             <span className="font-mono text-foreground">{deleteTarget?.email}</span>), revoke all
-            active sessions, and remove their scope permissions? This cannot be undone.
+            active sessions, and remove their folder access rules? This cannot be undone.
           </>
         }
         confirmLabel="Delete user"
@@ -344,6 +435,29 @@ export function UsersPanel() {
           if (deleteTarget) await handleDelete(deleteTarget);
         }}
       />
+
+      <ConfirmDialog
+        open={disableTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDisableTarget(null);
+        }}
+        title="Disable this account?"
+        description={
+          <>
+            <span className="font-mono text-foreground">{disableTarget?.email}</span> will be signed
+            out everywhere and can&apos;t sign in with a password, passkey or SSO until you enable
+            the account again. Their shares and access rules are kept.
+          </>
+        }
+        confirmLabel="Disable account"
+        onConfirm={async () => {
+          if (disableTarget) await handleDisable(disableTarget);
+        }}
+      />
+
+      {sessionsTarget && (
+        <UserSessionsDialog user={sessionsTarget} onClose={() => setSessionsTarget(null)} />
+      )}
 
       <CreateUserDialog
         open={createOpen}
@@ -361,6 +475,187 @@ export function UsersPanel() {
   );
 }
 
+const PERMISSION_LABELS = new Map<ScopePermission, string>([
+  ["objects:read", "View & download"],
+  ["objects:upload", "Upload files"],
+  ["objects:edit", "Edit & rename"],
+  ["objects:delete", "Delete files"],
+  ["shares:manage", "Share links"],
+  ["buckets:create", "Create buckets"],
+  ["buckets:manage", "Manage buckets"],
+  ["activity:read", "View activity"],
+]);
+
+export interface DraftScopeRule {
+  connectionId: string;
+  buckets: string[];
+  prefix: string;
+  permissions: ScopePermission[];
+}
+
+export interface ExpandedScopeRule {
+  connectionId: string;
+  bucket: string | null;
+  prefix: string | null;
+  permissions: ScopePermission[];
+}
+
+export function expandScopeRules(rules: readonly DraftScopeRule[]): ExpandedScopeRule[] {
+  const expanded: ExpandedScopeRule[] = [];
+
+  for (const rule of rules) {
+    const trimmedPrefix = rule.prefix.trim() || null;
+
+    if (rule.buckets.length === 0) {
+      expanded.push({
+        connectionId: rule.connectionId,
+        bucket: null,
+        prefix: trimmedPrefix,
+        permissions: rule.permissions,
+      });
+    } else {
+      for (const bucketName of rule.buckets) {
+        expanded.push({
+          connectionId: rule.connectionId,
+          bucket: bucketName,
+          prefix: trimmedPrefix,
+          permissions: rule.permissions,
+        });
+      }
+    }
+  }
+
+  return expanded;
+}
+
+function ScopeRuleCard({
+  rule,
+  connections,
+  onChange,
+  onRemove,
+}: {
+  rule: DraftScopeRule;
+  connections: ConnectionDto[];
+  onChange: (next: DraftScopeRule) => void;
+  onRemove: () => void;
+}) {
+  const preset = detectPermissionPreset(rule.permissions);
+  const selectedConn = connections.find((c) => c.id === rule.connectionId);
+
+  const buckets = useBucketOptions(rule.connectionId, selectedConn?.allowedBuckets);
+
+  const connectionOptions: ComboboxOption[] = connections.map((c) => ({
+    value: c.id,
+    label: c.name,
+  }));
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Badge variant={preset === "custom" ? "amber" : "signal"}>{preset}</Badge>
+        <div className="flex items-center gap-1">
+          {(["viewer", "editor", "manager"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => onChange({ ...rule, permissions: [...PERMISSION_PRESETS[p]] })}
+              className="rounded border border-input bg-background px-1.5 py-0.5 font-mono text-[10px] capitalize hover:border-primary"
+            >
+              {p}
+            </button>
+          ))}
+          <HintTooltip content="Remove rule">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Remove rule"
+              onClick={onRemove}
+              className="ml-1 h-6 w-6 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </HintTooltip>
+        </div>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div className="space-y-1">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Connection
+          </div>
+          <Combobox
+            aria-label="Rule connection"
+            options={connectionOptions}
+            value={rule.connectionId}
+            onValueChange={(nextConnId) =>
+              onChange({ ...rule, connectionId: nextConnId, buckets: [] })
+            }
+            placeholder="Select connection..."
+            searchPlaceholder="Search connections..."
+            emptyText="No connections found."
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Folder path (optional)
+          </div>
+          <Input
+            mono
+            placeholder="Folder path (optional)"
+            value={rule.prefix}
+            onChange={(e) => onChange({ ...rule, prefix: e.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+          Buckets
+        </div>
+        <MultiCombobox
+          aria-label="Rule buckets"
+          options={buckets.options}
+          values={rule.buckets}
+          onValuesChange={(nextBuckets) => onChange({ ...rule, buckets: nextBuckets })}
+          loading={buckets.isLoading}
+          allowCustom
+          placeholder="All buckets"
+          searchPlaceholder="Search buckets..."
+          emptyText="No buckets found."
+          clearLabel="All buckets"
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
+        {SCOPE_PERMISSIONS.map((perm) => {
+          const has = rule.permissions.includes(perm);
+
+          return (
+            <label
+              key={perm}
+              title={perm}
+              className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+            >
+              <Checkbox
+                checked={has}
+                onCheckedChange={(checked) => {
+                  const next = checked
+                    ? [...new Set([...rule.permissions, perm])]
+                    : rule.permissions.filter((p) => p !== perm);
+
+                  onChange({ ...rule, permissions: next });
+                }}
+              />
+              <span>{PERMISSION_LABELS.get(perm) ?? perm}</span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function CreateUserDialog({
   open,
   onOpenChange,
@@ -369,25 +664,18 @@ function CreateUserDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  connections: Array<{ id: string; name: string }>;
+  connections: ConnectionDto[];
   onCreated: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AccountRole>("member");
   const [password, setPassword] = useState(() => generateStrongPassword());
   const [showPw, setShowPw] = useState(true);
   const [mustChange, setMustChange] = useState(true);
-
-  const [scopes, setScopes] = useState<
-    Array<{
-      connectionId: string;
-      bucket: string;
-      prefix: string;
-      permissions: ScopePermission[];
-    }>
-  >([]);
-
+  const [scopes, setScopes] = useState<DraftScopeRule[]>([]);
   const [saving, setSaving] = useState(false);
 
   const addScope = () => {
@@ -401,7 +689,7 @@ function CreateUserDialog({
       ...prev,
       {
         connectionId: connections[0]!.id,
-        bucket: "",
+        buckets: [],
         prefix: "",
         permissions: [...PERMISSION_PRESETS.viewer],
       },
@@ -419,15 +707,7 @@ function CreateUserDialog({
         role,
         password,
         mustChangePassword: mustChange,
-        scopes:
-          role === "member"
-            ? scopes.map((s) => ({
-                connectionId: s.connectionId,
-                bucket: s.bucket.trim() || null,
-                prefix: s.prefix.trim() || null,
-                permissions: s.permissions,
-              }))
-            : [],
+        scopes: role === "member" ? expandScopeRules(scopes) : [],
       });
       await onCreated();
       toast.success(`Created ${email}`);
@@ -453,10 +733,9 @@ function CreateUserDialog({
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Name
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-name`}>Name</FieldLabel>
                 <Input
+                  id={`${fieldId}-name`}
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -464,10 +743,9 @@ function CreateUserDialog({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  Email
-                </label>
+                <FieldLabel htmlFor={`${fieldId}-email`}>Email</FieldLabel>
                 <Input
+                  id={`${fieldId}-email`}
                   required
                   mono
                   type="email"
@@ -479,14 +757,19 @@ function CreateUserDialog({
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Account type
-              </label>
-              <div className="grid grid-cols-2 gap-2">
+              <FieldLabel id={`${fieldId}-role`} asChild>
+                <span>Account type</span>
+              </FieldLabel>
+              <div
+                role="group"
+                aria-labelledby={`${fieldId}-role`}
+                className="grid grid-cols-2 gap-2"
+              >
                 {(["member", "admin"] as const).map((r) => (
                   <button
                     key={r}
                     type="button"
+                    aria-pressed={role === r}
                     onClick={() => setRole(r)}
                     className={`rounded-md border px-3 py-2 text-left font-mono text-xs capitalize ${
                       role === r
@@ -501,11 +784,10 @@ function CreateUserDialog({
             </div>
 
             <div className="space-y-1.5">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Temporary password
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-password`}>Temporary password</FieldLabel>
               <div className="flex gap-1.5">
                 <Input
+                  id={`${fieldId}-password`}
                   required
                   mono
                   type={showPw ? "text" : "password"}
@@ -561,7 +843,7 @@ function CreateUserDialog({
               <div className="space-y-2 border-t border-border pt-3">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Per-scope access rules
+                    Bucket &amp; folder access
                   </span>
                   <Button type="button" variant="outline" size="xs" onClick={addScope}>
                     <Plus className="h-3 w-3" />
@@ -569,115 +851,17 @@ function CreateUserDialog({
                   </Button>
                 </div>
 
-                {scopes.map((rule, idx) => {
-                  const preset = detectPermissionPreset(rule.permissions);
-
-                  return (
-                    <div
-                      key={idx}
-                      className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <Badge variant={preset === "custom" ? "amber" : "signal"}>{preset}</Badge>
-                        <div className="flex gap-1">
-                          {(["viewer", "editor", "manager"] as const).map((p) => (
-                            <button
-                              key={p}
-                              type="button"
-                              onClick={() =>
-                                setScopes((prev) =>
-                                  prev.map((r, i) =>
-                                    i === idx
-                                      ? { ...r, permissions: [...PERMISSION_PRESETS[p]] }
-                                      : r,
-                                  ),
-                                )
-                              }
-                              className="rounded border border-input bg-background px-1.5 py-0.5 font-mono text-[10px] capitalize hover:border-primary"
-                            >
-                              {p}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="grid gap-2 sm:grid-cols-3">
-                        <select
-                          value={rule.connectionId}
-                          onChange={(e) =>
-                            setScopes((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, connectionId: e.target.value } : r,
-                              ),
-                            )
-                          }
-                          className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
-                        >
-                          {connections.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                        <Input
-                          mono
-                          placeholder="bucket (blank = all)"
-                          value={rule.bucket}
-                          onChange={(e) =>
-                            setScopes((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, bucket: e.target.value } : r,
-                              ),
-                            )
-                          }
-                        />
-                        <Input
-                          mono
-                          placeholder="prefix/ (optional)"
-                          value={rule.prefix}
-                          onChange={(e) =>
-                            setScopes((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, prefix: e.target.value } : r,
-                              ),
-                            )
-                          }
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
-                        {SCOPE_PERMISSIONS.map((perm) => {
-                          const has = rule.permissions.includes(perm);
-
-                          return (
-                            <label
-                              key={perm}
-                              className="flex items-center gap-1.5 font-mono text-[10px]"
-                            >
-                              <Checkbox
-                                checked={has}
-                                onCheckedChange={(checked) =>
-                                  setScopes((prev) =>
-                                    prev.map((r, i) => {
-                                      if (i !== idx) return r;
-
-                                      const next = checked
-                                        ? [...new Set([...r.permissions, perm])]
-                                        : r.permissions.filter((p) => p !== perm);
-
-                                      return { ...r, permissions: next };
-                                    }),
-                                  )
-                                }
-                              />
-                              <span>{perm}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+                {scopes.map((rule, idx) => (
+                  <ScopeRuleCard
+                    key={idx}
+                    rule={rule}
+                    connections={connections}
+                    onChange={(nextRule) =>
+                      setScopes((prev) => prev.map((r, i) => (i === idx ? nextRule : r)))
+                    }
+                    onRemove={() => setScopes((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                ))}
               </div>
             )}
           </div>
@@ -730,11 +914,17 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
         <form onSubmit={handleSubmit}>
           <div className="space-y-3 p-5">
             <div className="flex gap-1.5">
-              <Input mono value={password} onChange={(e) => setPassword(e.target.value)} />
+              <Input
+                mono
+                aria-label="New temporary password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
               <Button
                 type="button"
                 variant="outline"
                 size="icon-sm"
+                aria-label="Generate a new password"
                 onClick={() => setPassword(generateStrongPassword())}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -743,6 +933,7 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
                 type="button"
                 variant="outline"
                 size="icon-sm"
+                aria-label="Copy password"
                 onClick={() => {
                   void navigator.clipboard.writeText(password);
                   toast.success("Copied password");
@@ -765,6 +956,112 @@ function ResetPasswordDialog({ user, onClose }: { user: UserWithScopesDto; onClo
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function UserSessionsDialog({
+  user,
+  onClose,
+}: {
+  user: UserWithScopesDto;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [pendingId, setPendingId] = useState<string | null>(null);
+
+  const sessionsQuery = useQuery({
+    queryKey: ["users", "sessions", user.id],
+    queryFn: () => userAccessApi.sessions(user.id),
+  });
+
+  const sessions = sessionsQuery.data?.sessions ?? [];
+
+  const revoke = async (sessionId: string) => {
+    setPendingId(sessionId);
+
+    try {
+      const res = await userAccessApi.revokeSession(user.id, sessionId);
+      await queryClient.invalidateQueries({ queryKey: ["users", "sessions", user.id] });
+      toast.success(
+        sessionId === "all" ? `Signed out ${res.revoked} session(s)` : "Session signed out",
+      );
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not sign out session");
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Signed-in devices</DialogTitle>
+          <p className="font-mono text-[11px] text-muted-foreground">{user.email}</p>
+        </DialogHeader>
+
+        {sessionsQuery.isError ? (
+          <InlineError
+            error={sessionsQuery.error}
+            fallback="Could not load sessions."
+            onRetry={() => void sessionsQuery.refetch()}
+          />
+        ) : sessionsQuery.isLoading ? (
+          <div className="py-6 text-center font-mono text-xs text-muted-foreground">Loading…</div>
+        ) : sessions.length === 0 ? (
+          <div className="py-6 text-center font-mono text-xs text-muted-foreground">
+            No active sessions.
+          </div>
+        ) : (
+          <div className="max-h-[320px] divide-y divide-border overflow-y-auto">
+            {sessions.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 font-mono text-xs">
+                      <span className="truncate">{formatIpAddress(s.ipAddress)}</span>
+                      {s.isCurrent && <Badge variant="emerald">This device</Badge>}
+                    </div>
+                    <div
+                      className="truncate font-mono text-[10px] text-muted-foreground"
+                      title={s.userAgent || undefined}
+                    >
+                      {describeUserAgent(s.userAgent)} · active{" "}
+                      {new Date(s.updatedAt).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0"
+                  aria-label="Sign out session"
+                  disabled={pendingId !== null}
+                  onClick={() => void revoke(s.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={sessions.length === 0 || pendingId !== null}
+            onClick={() => void revoke("all")}
+          >
+            Sign out everywhere
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

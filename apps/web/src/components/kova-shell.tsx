@@ -136,7 +136,7 @@ export function KovaShell({ user, mode, sidebarContent, headerContent, children 
               </Link>
             )}
             <a
-              href="https://kova.rushlightlab.com/docs"
+              href="https://kova.rushlightlab.com/docs/getting-started/quickstart/"
               target="_blank"
               rel="noreferrer"
               className="flex items-center gap-1 rounded-md px-2 py-1.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"

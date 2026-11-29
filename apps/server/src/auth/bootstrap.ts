@@ -1,7 +1,7 @@
 import { count, eq } from "drizzle-orm";
 import { strongPasswordSchema } from "@kova/shared";
 import type { KovaDb } from "../db/client";
-import { user } from "../db/schema";
+import { session, user } from "../db/schema";
 import type { KovaEnv } from "../env";
 import type { KovaAuth } from "./index";
 
@@ -52,6 +52,9 @@ export async function seedAdminFromEnvIfNeeded(
       .update(user)
       .set({ role: "admin", emailVerified: true, updatedAt: new Date() })
       .where(eq(user.id, created.user.id));
+
+    // signUpEmail signs the account in; nobody receives that session, so drop it
+    await db.delete(session).where(eq(session.userId, created.user.id));
 
     return true;
   }
