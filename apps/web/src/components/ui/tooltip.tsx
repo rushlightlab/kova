@@ -72,4 +72,39 @@ function HintTooltip({
   );
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, HintTooltip };
+/** Stops Radix from opening the tooltip when the trigger's text already fits. */
+function skipUnlessOverflowing(event: React.SyntheticEvent<HTMLElement>) {
+  const el = event.currentTarget;
+
+  if (el.scrollWidth <= el.clientWidth) event.preventDefault();
+}
+
+/**
+ * Shows `content` only when the trigger's text is cut off (e.g. a truncated file name), with
+ * the same open delay as every other tooltip. The check runs before Radix sees the hover or
+ * focus, so names that fit never count as an open tooltip for the shared delay.
+ */
+function OverflowTooltip({
+  content,
+  side = "top",
+  className,
+  children,
+}: {
+  content: React.ReactNode;
+  side?: "top" | "right" | "bottom" | "left";
+  className?: string;
+  children: React.ReactElement;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild onPointerMove={skipUnlessOverflowing} onFocus={skipUnlessOverflowing}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent side={side} className={className}>
+        {content}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, HintTooltip, OverflowTooltip };
