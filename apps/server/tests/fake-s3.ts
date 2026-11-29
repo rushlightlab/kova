@@ -202,6 +202,11 @@ export class FakeS3 {
         return { CopyObjectResult: { ETag: etagOf(this.get(bucket, key)!) } };
       }
 
+      case "DeleteObjectCommand":
+        this.objects.delete(this.id(bucket, key));
+
+        return {};
+
       case "DeleteObjectsCommand": {
         const { Objects } = deleteInputSchema.parse(input["Delete"]);
         const Deleted: MockS3Record[] = [];

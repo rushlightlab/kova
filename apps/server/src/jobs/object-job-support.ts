@@ -17,6 +17,7 @@ import type { ActivityEventInput } from "../audit/writer";
 import type { KovaDb } from "../db/client";
 import { connections, user as userTable } from "../db/schema";
 import { deleteObjectIndexEntries, upsertObjectIndexEntries } from "../search/indexer";
+import { retargetFileShares } from "../shares/retarget";
 import { isNotFoundError, normalizeS3Error } from "../storage/errors";
 import type { JobActor, JobJsonObject } from "./runner";
 
@@ -415,11 +416,13 @@ export interface MoveTally {
   moved: number;
   skipped: number;
   bytes: number;
+  /** Share links retargeted to follow moved files and folders. */
+  updatedShares: number;
   failures: FailureLog;
 }
 
 export function createMoveTally(): MoveTally {
-  return { moved: 0, skipped: 0, bytes: 0, failures: new FailureLog() };
+  return { moved: 0, skipped: 0, bytes: 0, updatedShares: 0, failures: new FailureLog() };
 }
 
 interface VerifiedCopy {
@@ -434,7 +437,8 @@ interface VerifiedCopy {
  * Safe move of one batch (≤1,000 pairs): CopyObject → HeadObject verify for each
  * pair (bounded concurrency), then one `DeleteObjects` for the verified sources.
  * A source is only deleted once its copy is confirmed; skipped and failed pairs
- * leave the source untouched. Updates the search index for both sides.
+ * leave the source untouched. Updates the search index for both sides and points
+ * file share links of moved objects at their new keys.
  */
 export async function moveObjectBatch(
   ctx: MoveContext,
@@ -571,12 +575,18 @@ export async function moveObjectBatch(
     );
   }
 
-  for (const v of verified) {
-    if (deletedSet.has(v.sourceKey)) {
-      tally.moved++;
-      tally.bytes += v.size;
-    }
+  const moved = verified.filter((v) => deletedSet.has(v.sourceKey));
+
+  for (const v of moved) {
+    tally.moved++;
+    tally.bytes += v.size;
   }
 
   await deleteObjectIndexEntries(ctx.db, connectionId, sourceBucket, deletion.deleted);
+
+  tally.updatedShares += await retargetFileShares(
+    ctx.db,
+    { connectionId, sourceBucket, destBucket },
+    moved.map((v) => ({ from: v.sourceKey, to: v.destKey })),
+  );
 }
