@@ -176,7 +176,7 @@ function folderJobRoutes() {
   } satisfies FakeRoutes;
 }
 
-function renderBrowser() {
+function renderBrowser(initialEntry = "/") {
   const rootRoute = createRootRoute({ component: () => <Outlet /> });
 
   const indexRoute = createRoute({
@@ -194,7 +194,7 @@ function renderBrowser() {
 
   const router = createRouter({
     routeTree: rootRoute.addChildren([indexRoute, loginRoute]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
 
   const queryClient = new QueryClient({
@@ -402,6 +402,18 @@ describe("browser page", () => {
     pressKey("Enter");
 
     await waitFor(() => expect(router.state.location.search).toMatchObject({ p: "docs/" }));
+  });
+
+  it("highlights the row of a file opened from a link like a clicked row", async () => {
+    installFakeApi();
+    renderBrowser("/?c=c1&b=media&f=b.txt");
+
+    // Below the desktop breakpoint the inspector opens as a drawer over the list
+    const rowOf = async (name: string) =>
+      (await screen.findByRole("button", { name, hidden: true })).closest("[data-focused]");
+
+    expect(await rowOf("b.txt")).not.toBeNull();
+    expect(await rowOf("a.png")).toBeNull();
   });
 
   it("shows a retry screen instead of signing out when the server can't be reached", async () => {

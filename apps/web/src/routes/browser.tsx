@@ -207,6 +207,16 @@ export function BrowserPage() {
   const [renameKey, setRenameKey] = useState<string | null>(null);
   const [bulkRenameKeys, setBulkRenameKeys] = useState<string[] | null>(null);
   const [copySource, setCopySource] = useState<CopySource | null>(null);
+  // A file opened any way (row click, ⌘K palette, `?f=` link) becomes the focused row,
+  // so it is highlighted like a clicked row and scrolled into view once its row loads.
+  const [focusFollowsFile, setFocusFollowsFile] = useState<string | null>(null);
+
+  if (inspectedKey !== focusFollowsFile) {
+    setFocusFollowsFile(inspectedKey);
+
+    if (inspectedKey) setFocusedKey(inspectedKey);
+  }
+
   const isDesktop = useIsDesktop();
   const isMobile = useIsMobile();
   const inspectorResize = useInspectorResize();
