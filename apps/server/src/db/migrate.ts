@@ -279,7 +279,13 @@ CREATE INDEX IF NOT EXISTS "jobs_creator_created_idx" ON "jobs" ("created_by", "
   addColumnMigration(6, "share_allowed_extensions", "share_links", "allowed_extensions", "text"),
   // Hashed share tokens at rest (existing rows are converted by hashLegacyShareTokens)
   addColumnMigration(7, "share_token_enc", "share_links", "token_enc", "text"),
-  // Next: 8+. Append only; never renumber or edit a migration that has shipped.
+  // Instance-wide events recorded before the `system` activity category existed
+  {
+    version: 8,
+    name: "activity_system_category",
+    sql: `UPDATE "activity_logs" SET "category" = 'system' WHERE "action" IN ('system.backup', 'system.backup_download', 'settings.backups', 'settings.audit_policy', 'share.purge_expired');`,
+  },
+  // Next: 9+. Append only; never renumber or edit a migration that has shipped.
 ];
 
 const SCHEMA_MIGRATIONS_TABLE_SQL = `

@@ -25,6 +25,7 @@ import type { CachedObjectPage, PrefixStat, StorageCache } from "../cache/storag
 import type { KovaDb } from "../db/client";
 import { connections, objectIndex } from "../db/schema";
 import { deleteObjectIndexEntries, upsertObjectIndexEntry } from "../search/indexer";
+import { retargetFileShares } from "../shares/retarget";
 import { etagMatches } from "../http/etag";
 import type { S3ClientPool } from "../storage/client-pool";
 import {
@@ -212,7 +213,8 @@ export function createObjectsRoutes(deps: {
     const grouped = await db
       .select({
         folderPrefix: folderExpr,
-        count: sql<number>`count(*)`,
+        // A "New folder" marker (`folder/`) is the folder itself, not one of its items
+        count: sql<number>`sum(case when ${objectIndex.key} = ${folderExpr} then 0 else 1 end)`,
         totalSize: sql<number>`coalesce(sum(${objectIndex.size}), 0)`,
         maxMod: sql<number | null>`max(${objectIndex.lastModified})`,
       })
@@ -706,6 +708,12 @@ export function createObjectsRoutes(deps: {
         etag: head.ETag ?? null,
       });
 
+      const updatedShares = await retargetFileShares(
+        db,
+        { connectionId, sourceBucket: bucket, destBucket: bucket },
+        [{ from: sourceKey, to: destKey }],
+      );
+
       cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(sourceKey));
       cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(destKey));
 
@@ -722,7 +730,7 @@ export function createObjectsRoutes(deps: {
         bucket,
         key: sourceKey,
         ipAddress: c.get("clientIp"),
-        metadata: { dest_key: destKey },
+        metadata: { dest_key: destKey, updated_shares: updatedShares },
       });
 
       return c.json({ ok: true, key: destKey });

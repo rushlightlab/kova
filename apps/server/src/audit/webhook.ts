@@ -223,7 +223,7 @@ export class ActivityWebhookDispatcher {
       type: "kova.test",
       id: `test-${started}`,
       createdAt: new Date(started).toISOString(),
-      category: "connection",
+      category: "system",
       action: "settings.webhook_test",
       status: "ok",
       actor: { type: "user", id: actor.id, name: actor.name, email: actor.email },

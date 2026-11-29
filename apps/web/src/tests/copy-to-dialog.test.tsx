@@ -141,6 +141,42 @@ describe("copy to dialog", () => {
     });
   });
 
+  it("starts on the current bucket and clears it when another connection is chosen", async () => {
+    installFakeApi();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <CopyToDialog
+            open
+            onOpenChange={() => {}}
+            connections={[connection("c1", "Local MinIO"), connection("c2", "Backup B2")]}
+            source={{
+              connectionId: "c1",
+              bucket: "media",
+              base: "site/",
+              keys: ["site/index.html"],
+              prefixes: [],
+            }}
+            onStarted={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    const bucket = () => screen.getByRole("combobox", { name: "Destination bucket" });
+
+    expect(bucket()).toHaveTextContent("media");
+    expect(screen.getByLabelText("Destination folder")).toHaveValue("site");
+
+    await pick("Destination connection", "Backup B2");
+    expect(bucket()).toHaveTextContent("Choose a bucket");
+
+    await pick("Destination connection", "Local MinIO");
+    expect(bucket()).toHaveTextContent("media");
+  });
+
   it("asks for a new dry run after the options change", async () => {
     installFakeApi();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

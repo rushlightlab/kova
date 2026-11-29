@@ -149,6 +149,7 @@ export function createBulkRenameJobHandler(deps: {
             skipped_count: tally.skipped,
             failed_count: tally.failures.count,
             folders_count: folders.size,
+            updated_shares: tally.updatedShares,
             sample: items.slice(0, 5).map((item) => `${item.sourceKey} -> ${item.destKey}`),
             failed_keys: tally.failures.items.slice(0, 20).map((f) => f.key),
           },

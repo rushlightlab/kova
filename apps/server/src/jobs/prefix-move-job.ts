@@ -3,6 +3,7 @@ import { isSafeObjectKey } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import type { StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
+import { folderSharesUnder, retargetFolderShares } from "../shares/retarget";
 import type { S3ClientPool } from "../storage/client-pool";
 import {
   createMoveTally,
@@ -11,6 +12,7 @@ import {
   loadActorScope,
   loadJobConnection,
   moveObjectBatch,
+  scanPrefix,
   type MovePair,
 } from "./object-job-support";
 import type { JobHandler, JobJsonObject } from "./runner";
@@ -78,7 +80,10 @@ export function prefixMoveLockKey(params: PrefixMoveJobParams): string {
 /**
  * Recursive folder move/rename (also across buckets of one connection): each
  * listed page is copied, verified and then deleted in one `DeleteObjects`
- * batch. Metadata and Content-Type travel with `CopyObject`.
+ * batch. Metadata and Content-Type travel with `CopyObject`. File share links
+ * follow their files; folder share links follow the folder once every file in it
+ * moved into a previously empty destination (so a link never starts exposing
+ * files that were already there).
  */
 export function createPrefixMoveJobHandler(deps: {
   db: KovaDb;
@@ -130,6 +135,14 @@ export function createPrefixMoveJobHandler(deps: {
 
       try {
         for (const move of params.moves) {
+          const shareTarget = { connectionId, sourceBucket, destBucket };
+          const failedBefore = tally.failures.count;
+
+          const followShares =
+            (await folderSharesUnder(db, shareTarget, move.from)).length > 0 &&
+            (await scanPrefix(client, destBucket, move.to, { maxObjects: 1, signal })).objects ===
+              0;
+
           for await (const page of listObjectPages(client, sourceBucket, move.from, signal)) {
             signal.throwIfAborted();
 
@@ -144,6 +157,10 @@ export function createPrefixMoveJobHandler(deps: {
             cache.invalidateBucketObjects(connectionId, sourceBucket);
             cache.invalidateBucketObjects(connectionId, destBucket);
             progress();
+          }
+
+          if (followShares && !signal.aborted && tally.failures.count === failedBefore) {
+            tally.updatedShares += await retargetFolderShares(db, shareTarget, move);
           }
         }
 
@@ -177,6 +194,7 @@ export function createPrefixMoveJobHandler(deps: {
             moved_count: tally.moved,
             skipped_count: tally.skipped,
             failed_count: tally.failures.count,
+            updated_shares: tally.updatedShares,
             failed_keys: tally.failures.items.slice(0, 20).map((f) => f.key),
           },
         });

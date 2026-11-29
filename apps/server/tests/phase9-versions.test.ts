@@ -75,14 +75,21 @@ function listUrl(connectionId: string, extra = "") {
 }
 
 describe("object version history", () => {
-  it("reports versioning status and maps providers without versioning to unsupported", async () => {
-    let mode: "enabled" | "off" | "unsupported" = "enabled";
+  it("reports versioning status and maps unreadable settings to unavailable with a reason", async () => {
+    let mode: "enabled" | "off" | "unsupported" | "not-supported" | "denied" | "bad-key" =
+      "enabled";
 
     const h = await createOpsHarness({
       s3Handler: async (name) => {
         if (name !== "GetBucketVersioningCommand") return {};
 
         if (mode === "unsupported") throw makeS3Error("Not implemented", "NotImplemented", 501);
+
+        if (mode === "not-supported") throw makeS3Error("Not supported", "NotSupported", 400);
+
+        if (mode === "denied") throw makeS3Error("Access Denied", "AccessDenied", 403);
+
+        if (mode === "bad-key") throw makeS3Error("Bad signature", "SignatureDoesNotMatch", 403);
 
         return mode === "enabled" ? { Status: "Enabled" } : {};
       },
@@ -96,14 +103,24 @@ describe("object version history", () => {
         { headers: { cookie: h.adminCookie } },
       );
 
-      return (await readJson<{ status: string }>(res)).status;
+      if (!res.ok) return `error ${res.status}`;
+
+      const body = await readJson<{ status: string; reason?: string }>(res);
+
+      return body.reason ? `${body.status}:${body.reason}` : body.status;
     };
 
     expect(await status()).toBe("enabled");
     mode = "off";
     expect(await status()).toBe("disabled");
     mode = "unsupported";
-    expect(await status()).toBe("unsupported");
+    expect(await status()).toBe("unavailable:unsupported");
+    mode = "not-supported";
+    expect(await status()).toBe("unavailable:unsupported");
+    mode = "denied";
+    expect(await status()).toBe("unavailable:access_denied");
+    mode = "bad-key";
+    expect(await status()).toBe("error 403");
   });
 
   it("lists only the exact key's versions and delete markers, latest first", async () => {

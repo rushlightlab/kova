@@ -123,7 +123,15 @@ export type ShareTargetKind = (typeof SHARE_TARGET_KINDS)[number];
 
 export const shareTargetKindSchema = z.enum(SHARE_TARGET_KINDS);
 
-export const ACTIVITY_CATEGORIES = ["object", "share", "connection", "user", "auth"] as const;
+/** `system` covers instance-wide events: backups, settings and maintenance purges. */
+export const ACTIVITY_CATEGORIES = [
+  "object",
+  "share",
+  "connection",
+  "user",
+  "auth",
+  "system",
+] as const;
 
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 

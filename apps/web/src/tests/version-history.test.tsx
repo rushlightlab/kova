@@ -6,7 +6,12 @@ import { formatActivityAction } from "@/components/settings/activity-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { permissionsFrom } from "@/hooks/use-browser-permissions";
 import { ApiError } from "@/lib/api";
-import { versionsApi, type ObjectVersionDto, type VersioningStatus } from "@/lib/versions-api";
+import {
+  versionsApi,
+  type ObjectVersionDto,
+  type VersioningStatus,
+  type VersioningUnavailableReason,
+} from "@/lib/versions-api";
 
 function version(overrides: Partial<ObjectVersionDto>): ObjectVersionDto {
   return {
@@ -27,8 +32,12 @@ const history = [
   version({ versionId: "v1" }),
 ];
 
-function mockVersions(status: VersioningStatus, versions: ObjectVersionDto[] = history) {
-  vi.spyOn(versionsApi, "status").mockResolvedValue({ status, mfaDelete: false });
+function mockVersions(
+  status: VersioningStatus,
+  versions: ObjectVersionDto[] = history,
+  reason?: VersioningUnavailableReason,
+) {
+  vi.spyOn(versionsApi, "status").mockResolvedValue({ status, reason, mfaDelete: false });
   vi.spyOn(versionsApi, "list").mockResolvedValue({ versions, nextVersionIdMarker: null });
 }
 
@@ -68,10 +77,24 @@ describe("versions tab", () => {
   });
 
   it("explains when the provider has no versioning", async () => {
-    mockVersions("unsupported");
+    mockVersions("unavailable", history, "unsupported");
     renderHistory();
 
-    expect(await screen.findByText(/doesn't support object versioning/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Version history isn't available for this provider"),
+    ).toBeInTheDocument();
+    expect(versionsApi.list).not.toHaveBeenCalled();
+  });
+
+  it("explains calmly, without a retry, when the key can't read bucket settings", async () => {
+    mockVersions("unavailable", history, "access_denied");
+    renderHistory();
+
+    expect(
+      await screen.findByText("Version history isn't available with this key"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/can't read bucket settings/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /retry/i })).not.toBeInTheDocument();
     expect(versionsApi.list).not.toHaveBeenCalled();
   });
 

@@ -223,7 +223,7 @@ export const activityLogs = sqliteTable(
     id: text("id").primaryKey(), // ULID
     createdAt: integer("created_at").notNull(),
     category: text("category", {
-      enum: ["object", "share", "connection", "user", "auth"],
+      enum: ["object", "share", "connection", "user", "auth", "system"],
     }).notNull(),
     action: text("action").notNull(),
     status: text("status", { enum: ["ok", "failed"] })

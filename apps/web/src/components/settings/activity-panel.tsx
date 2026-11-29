@@ -139,11 +139,26 @@ const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
   ["connection", "Connection"],
   ["user", "User"],
   ["auth", "Sign-in"],
-  ["settings", "Settings"],
+  ["system", "System"],
 ]);
 
+/** Folder jobs and bulk renames share an action with single-file events; their metadata tells them apart. */
+function targetedActionLabel(action: string, metadata?: ActivityMetadataDto): string | undefined {
+  const folderJob = metadata?.mode === "folder-job";
+
+  if (action === "object.move" && folderJob) return "Folder moved";
+
+  if (action === "object.delete" && (folderJob || Number(metadata?.prefixes_count) > 0)) {
+    return "Folder deleted";
+  }
+
+  if (action === "object.rename" && metadata?.mode === "bulk-rename") return "Files renamed";
+
+  return undefined;
+}
+
 export function formatActivityAction(action: string, metadata?: ActivityMetadataDto): string {
-  const mapped = ACTIVITY_ACTION_LABELS.get(action);
+  const mapped = targetedActionLabel(action, metadata) ?? ACTIVITY_ACTION_LABELS.get(action);
   const method = metadata?.method;
 
   const methodLabel = action.startsWith("auth.sign_in")
@@ -182,6 +197,7 @@ const STATIC_ACTIVITY_FILTERS: FacetedFilterConfig[] = [
       { label: "Connections", value: "connection" },
       { label: "Users", value: "user" },
       { label: "Sign-in", value: "auth" },
+      { label: "System", value: "system" },
     ],
   },
   {

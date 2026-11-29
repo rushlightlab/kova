@@ -87,10 +87,15 @@ const MODE_LABELS: Record<UploadTaskState["mode"], string> = {
   proxy: "via Kova",
 };
 
-/** Bottom-right stack for the uploads and background-jobs trays. */
+/**
+ * Bottom-right stack for the uploads and background-jobs trays. Phones pin it to
+ * the viewport above the upload button; from `md` up it sits in the corner of the
+ * nearest positioned ancestor (the browser list pane), so a docked inspector beside
+ * the list is never covered.
+ */
 export function TrayStack({ children }: { children: React.ReactNode }) {
   return (
-    <div className="pointer-events-none fixed right-4 bottom-20 left-4 z-40 flex flex-col gap-2 sm:left-auto sm:w-96 md:bottom-4">
+    <div className="pointer-events-none fixed right-4 bottom-20 left-4 z-40 flex flex-col gap-2 sm:left-auto sm:w-96 md:absolute md:bottom-4 md:max-w-[calc(100%-2rem)]">
       {children}
     </div>
   );

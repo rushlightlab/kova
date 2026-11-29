@@ -112,8 +112,11 @@ export function CopyLinkMenu({
             <DropdownMenuGroup>
               <DropdownMenuItem onSelect={() => void copyText(publicLinks.plain, "Copied URL")}>
                 <Globe className="h-3.5 w-3.5" />
-                <span>Plain URL</span>
-                <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                <span className="shrink-0 whitespace-nowrap">Plain URL</span>
+                <span
+                  title={publicLinks.plain}
+                  className="ml-auto min-w-0 truncate font-mono text-[10px] text-muted-foreground"
+                >
                   {publicLinks.plain}
                 </span>
               </DropdownMenuItem>
@@ -136,8 +139,11 @@ export function CopyLinkMenu({
           onSelect={() => void copyText(s3Uri(bucket, objectKey), "Copied S3 path")}
         >
           <HardDrive className="h-3.5 w-3.5" />
-          <span>S3 path</span>
-          <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+          <span className="shrink-0 whitespace-nowrap">S3 path</span>
+          <span
+            title={s3Uri(bucket, objectKey)}
+            className="ml-auto min-w-0 truncate font-mono text-[10px] text-muted-foreground"
+          >
             {s3Uri(bucket, objectKey)}
           </span>
         </DropdownMenuItem>

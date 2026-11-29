@@ -87,10 +87,20 @@ export function VersionHistory({
 
   if (!status) return <ListSkeleton />;
 
-  if (status === "unsupported") {
-    return (
+  if (status === "unavailable") {
+    return statusQuery.data?.reason === "access_denied" ? (
       <Notice>
-        <p className="font-medium text-foreground">Version history isn't available</p>
+        <p className="font-medium text-foreground">Version history isn't available with this key</p>
+        <p>
+          This connection's key can't read bucket settings, so Kova can't tell whether{" "}
+          <span className="font-mono">{bucket}</span> keeps versions.
+        </p>
+      </Notice>
+    ) : (
+      <Notice>
+        <p className="font-medium text-foreground">
+          Version history isn't available for this provider
+        </p>
         <p>This storage provider doesn't support object versioning.</p>
       </Notice>
     );

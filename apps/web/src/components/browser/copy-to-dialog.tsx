@@ -112,7 +112,8 @@ function CopyToForm({
   onClose: () => void;
 }) {
   const [destConnectionId, setDestConnectionId] = useState(source.connectionId);
-  const [destBucket, setDestBucket] = useState("");
+  // Same-connection copies usually stay in the open bucket, so start there
+  const [destBucket, setDestBucket] = useState(source.bucket);
   const [destFolder, setDestFolder] = useState(source.base.replace(/\/$/, ""));
   const [mode, setMode] = useState<CopyModeDto>("skip-existing");
   const [planned, setPlanned] = useState<{ request: string; plan: CopyPlanDto } | null>(null);
@@ -231,7 +232,7 @@ function CopyToForm({
                 value={destConnectionId}
                 onValueChange={(id) => {
                   setDestConnectionId(id);
-                  setDestBucket("");
+                  setDestBucket(id === source.connectionId ? source.bucket : "");
                 }}
                 disabled={saving}
                 placeholder="Choose a connection"

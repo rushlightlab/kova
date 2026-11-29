@@ -50,6 +50,30 @@ describe("versioned schema migrations", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("moves instance-wide events recorded before the system category into it", async () => {
+    const handle = openDatabase();
+    await applyBaselineSchema(handle);
+
+    await handle.execRaw(
+      `INSERT INTO "activity_logs" ("id", "created_at", "category", "action", "actor_type", "actor_name")
+       VALUES ('a1', 1, 'connection', 'system.backup', 'system', 'Kova'),
+              ('a2', 2, 'share', 'share.purge_expired', 'system', 'Kova'),
+              ('a3', 3, 'connection', 'connection.update', 'user', 'Ada');`,
+    );
+
+    await runAutoMigrations(handle);
+
+    const rows = await handle.db.all<{ id: string; category: string }>(
+      sql`SELECT "id", "category" FROM "activity_logs" ORDER BY "id"`,
+    );
+
+    expect(rows).toEqual([
+      { id: "a1", category: "system" },
+      { id: "a2", category: "system" },
+      { id: "a3", category: "connection" },
+    ]);
+  });
+
   it("rolls back a failing migration and does not record it", async () => {
     const handle = openDatabase();
     await runAutoMigrations(handle);

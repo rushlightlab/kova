@@ -32,7 +32,7 @@ export async function purgeExpiredShares(
 
   if (removed.length > 0) {
     await recordActivity(db, {
-      category: "share",
+      category: "system",
       action: "share.purge_expired",
       actorType: actor ? "user" : "system",
       actorId: actor?.id ?? null,

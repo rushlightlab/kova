@@ -126,7 +126,10 @@ describe("database backups", () => {
     });
 
     expect(memberDownload.status).toBe(403);
-    expect((await h.activity("system.backup"))[0]?.status).toBe("ok");
+    expect((await h.activity("system.backup"))[0]).toMatchObject({
+      status: "ok",
+      category: "system",
+    });
     expect(await h.activity("system.backup_download")).toHaveLength(1);
   });
 

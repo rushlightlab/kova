@@ -31,7 +31,10 @@ import {
 const MAX_MEMBER_PRESIGN_SECONDS = 24 * 60 * 60;
 const DEFAULT_PAGE_SIZE = 100;
 
-export type VersioningStatus = "enabled" | "suspended" | "disabled" | "unsupported";
+export type VersioningStatus = "enabled" | "suspended" | "disabled" | "unavailable";
+
+/** Why version history can't be shown: the key can't read bucket settings, or the provider lacks versioning. */
+export type VersioningUnavailableReason = "access_denied" | "unsupported";
 
 export interface ObjectVersionDto {
   versionId: string;
@@ -89,6 +92,19 @@ function isVersioningUnsupported(err: unknown): boolean {
   const { code } = extractS3ErrorInfo(err);
 
   return code === "NotSupported" || code === "UnsupportedOperation";
+}
+
+/**
+ * Bucket-scoped keys (e.g. Cloudflare R2 tokens limited to specific buckets) may read
+ * objects but not bucket settings. Bad credentials are a real error, not a limitation.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- catch-boundary S3 error classifier
+function isVersioningAccessDenied(err: unknown): boolean {
+  const { status, code } = extractS3ErrorInfo(err);
+
+  if (code === "InvalidAccessKeyId" || code === "SignatureDoesNotMatch") return false;
+
+  return status === 403 || code === "AccessDenied" || code === "Forbidden";
 }
 
 function toDate(value: Date | string | undefined): Date | null {
@@ -214,8 +230,18 @@ export function createVersionsRoutes(deps: {
 
       return c.json({ status, mfaDelete: res.MFADelete === "Enabled" });
     } catch (err) {
-      if (isVersioningUnsupported(err)) {
-        return c.json({ status: "unsupported" satisfies VersioningStatus, mfaDelete: false });
+      const reason: VersioningUnavailableReason | null = isVersioningUnsupported(err)
+        ? "unsupported"
+        : isVersioningAccessDenied(err)
+          ? "access_denied"
+          : null;
+
+      if (reason) {
+        return c.json({
+          status: "unavailable" satisfies VersioningStatus,
+          reason,
+          mfaDelete: false,
+        });
       }
 
       const normalized = normalizeS3Error(err);
