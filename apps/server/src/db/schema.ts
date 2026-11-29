@@ -213,6 +213,8 @@ export const bookmarks = sqliteTable(
     bucket: text("bucket").notNull(),
     prefix: text("prefix").notNull().default(""),
     label: text("label").notNull(),
+    /** User-chosen order in the sidebar (ascending; ties fall back to creation order). */
+    position: integer("position").notNull().default(0),
   },
   (table) => [index("bookmarks_user_idx").on(table.userId)],
 );

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, max, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { ulid } from "ulidx";
 import { z } from "zod";
@@ -25,12 +25,71 @@ const updateBookmarkSchema = z.object({
     .max(80, "Label must be 80 characters or fewer"),
 });
 
+const reorderBookmarksSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(1000),
+});
+
 export function createBookmarksRoutes(db: KovaDb) {
   const app = new Hono<{ Variables: AppVariables }>();
 
+  const listForUser = (userId: string) =>
+    db
+      .select()
+      .from(bookmarks)
+      .where(eq(bookmarks.userId, userId))
+      .orderBy(asc(bookmarks.position), asc(bookmarks.id));
+
   app.get("/", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
-    const rows = await db.select().from(bookmarks).where(eq(bookmarks.userId, currentUser.id));
+    const rows = await listForUser(currentUser.id);
+
+    return c.json({ bookmarks: rows });
+  });
+
+  /** Saves the sidebar order: `ids` lists the user's pins top to bottom. */
+  app.put("/order", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const body = await c.req.json().catch(() => null);
+    const parsed = reorderBookmarksSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message ?? "Invalid pin order",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
+
+    const ids = [...new Set(parsed.data.ids)];
+
+    const owned = await db
+      .select({ id: bookmarks.id })
+      .from(bookmarks)
+      .where(and(eq(bookmarks.userId, currentUser.id), inArray(bookmarks.id, ids)));
+
+    const ownedIds = new Set(owned.map((row) => row.id));
+    const ordered = ids.filter((id) => ownedIds.has(id));
+
+    if (ordered.length > 0) {
+      // One statement, so the new order is saved all at once.
+      const position = sql.join(
+        [
+          sql`CASE ${bookmarks.id}`,
+          ...ordered.map((id, index) => sql`WHEN ${id} THEN ${index}`),
+          sql`END`,
+        ],
+        sql` `,
+      );
+
+      await db
+        .update(bookmarks)
+        .set({ position })
+        .where(and(eq(bookmarks.userId, currentUser.id), inArray(bookmarks.id, ordered)));
+    }
+
+    const rows = await listForUser(currentUser.id);
 
     return c.json({ bookmarks: rows });
   });
@@ -74,6 +133,12 @@ export function createBookmarksRoutes(db: KovaDb) {
       return c.json({ bookmark: updated }, 200);
     }
 
+    // New pins go to the bottom of the list.
+    const [last] = await db
+      .select({ position: max(bookmarks.position) })
+      .from(bookmarks)
+      .where(eq(bookmarks.userId, currentUser.id));
+
     const [created] = await db
       .insert(bookmarks)
       .values({
@@ -83,6 +148,7 @@ export function createBookmarksRoutes(db: KovaDb) {
         bucket: parsed.data.bucket,
         prefix: parsed.data.prefix,
         label: parsed.data.label,
+        position: (last?.position ?? -1) + 1,
       })
       .returning();
 

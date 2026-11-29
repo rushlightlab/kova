@@ -285,7 +285,9 @@ CREATE INDEX IF NOT EXISTS "jobs_creator_created_idx" ON "jobs" ("created_by", "
     name: "activity_system_category",
     sql: `UPDATE "activity_logs" SET "category" = 'system' WHERE "action" IN ('system.backup', 'system.backup_download', 'settings.backups', 'settings.audit_policy', 'share.purge_expired');`,
   },
-  // Next: 9+. Append only; never renumber or edit a migration that has shipped.
+  // User-chosen pin order (existing pins keep creation order: equal positions sort by id)
+  addColumnMigration(9, "bookmark_position", "bookmarks", "position", "integer DEFAULT 0 NOT NULL"),
+  // Next: 10+. Append only; never renumber or edit a migration that has shipped.
 ];
 
 const SCHEMA_MIGRATIONS_TABLE_SQL = `

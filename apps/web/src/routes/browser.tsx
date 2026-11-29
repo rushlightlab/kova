@@ -656,6 +656,29 @@ export function BrowserPage() {
     }
   };
 
+  const handleReorderBookmarks = async (ids: string[]) => {
+    await queryClient.cancelQueries({ queryKey: queryKeys.bookmarks });
+
+    const previous = queryClient.getQueryData<{ bookmarks: BookmarkDto[] }>(queryKeys.bookmarks);
+
+    // Show the new order right away; the server's answer replaces it.
+    if (previous) {
+      const byId = new Map(previous.bookmarks.map((bm) => [bm.id, bm]));
+
+      queryClient.setQueryData(queryKeys.bookmarks, {
+        bookmarks: ids.flatMap((id) => byId.get(id) ?? []),
+      });
+    }
+
+    try {
+      queryClient.setQueryData(queryKeys.bookmarks, await bookmarksApi.reorder(ids));
+    } catch (err) {
+      if (previous) queryClient.setQueryData(queryKeys.bookmarks, previous);
+
+      toast.error(err instanceof ApiError ? err.message : "Failed to reorder pins");
+    }
+  };
+
   const handleCreateFolder = async (name: string): Promise<boolean> => {
     if (!activeConnection || !activeBucket) return false;
 
@@ -1633,6 +1656,7 @@ export function BrowserPage() {
         onDeleteBookmark={async (id) => {
           if (await handleDeleteBookmark(id)) toast.success("Unpinned folder");
         }}
+        onReorderBookmarks={handleReorderBookmarks}
       />
 
       {activeConnection && activeBucket && (

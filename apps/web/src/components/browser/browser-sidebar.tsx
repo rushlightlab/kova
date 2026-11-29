@@ -107,15 +107,11 @@ export function BrowserSidebar({
   const hasMultipleConnections = new Set(bookmarks.map((b) => b.connectionId)).size > 1;
   const effectivePinScope = hasMultipleConnections ? pinScope : "all";
 
+  // Pins arrive in the user's chosen order (set in Manage pinned folders).
   const visibleBookmarks =
     effectivePinScope === "current" && activeConnection
       ? bookmarks.filter((b) => b.connectionId === activeConnection.id)
-      : [...bookmarks].sort((a, b) => {
-          const aActive = a.connectionId === activeConnection?.id ? 0 : 1;
-          const bActive = b.connectionId === activeConnection?.id ? 0 : 1;
-
-          return aActive - bActive;
-        });
+      : bookmarks;
 
   const supportsBucketCorsApi = activeConnection
     ? (PROVIDER_PRESETS[activeConnection.provider]?.supportsBucketCorsApi ?? true)

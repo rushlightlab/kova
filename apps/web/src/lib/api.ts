@@ -78,6 +78,8 @@ export interface BookmarkDto {
   bucket: string;
   prefix: string;
   label: string;
+  /** Sidebar order (the list API already returns pins sorted). */
+  position: number;
 }
 
 export interface ObjectHeadDto {
@@ -707,6 +709,12 @@ export const bookmarksApi = {
       body: JSON.stringify(body),
     }),
   remove: (id: string) => apiFetch<{ ok: boolean }>(`/api/bookmarks/${id}`, { method: "DELETE" }),
+  /** Saves the sidebar order; `ids` lists every pin top to bottom. */
+  reorder: (ids: string[]) =>
+    apiFetch<{ bookmarks: BookmarkDto[] }>("/api/bookmarks/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }),
 };
 
 export interface BucketIndexSummaryDto {
