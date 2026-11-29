@@ -105,3 +105,39 @@ describe("GET /api/auth/sessions", () => {
     ]);
   });
 });
+
+describe("POST /api/auth/sessions/revoke-others", () => {
+  it("signs out every other session of the user and keeps the current one", async () => {
+    const h = await createOpsHarness();
+
+    await signInFrom(h, "198.51.100.1");
+    await signInFrom(h, "198.51.100.2");
+
+    const mine = await signInFrom(h, "198.51.100.3");
+    const cookie = mine.headers.get("set-cookie")!;
+
+    const res = await h.jsonRequest("/api/auth/sessions/revoke-others", "POST", cookie, {});
+
+    expect(res.status).toBe(200);
+    expect((await readJson<{ revoked: number }>(res)).revoked).toBeGreaterThanOrEqual(3);
+    expect(await storedIps(h)).toEqual(["198.51.100.3"]);
+    expect((await h.activity("auth.session_revoke"))[0]?.actorId).toBe(h.adminId);
+
+    const still = await h.app.request("/api/auth/sessions", { headers: { cookie } });
+
+    expect(still.status).toBe(200);
+  });
+
+  it("leaves other users' sessions alone", async () => {
+    const h = await createOpsHarness();
+    const member = await h.createMember("mo@example.com", []);
+
+    await h.jsonRequest("/api/auth/sessions/revoke-others", "POST", h.adminCookie, {});
+
+    const memberSessions = await h.app.request("/api/auth/sessions", {
+      headers: { cookie: member.cookie },
+    });
+
+    expect(memberSessions.status).toBe(200);
+  });
+});

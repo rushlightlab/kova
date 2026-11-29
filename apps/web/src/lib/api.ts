@@ -352,6 +352,12 @@ export const authApi = {
     apiFetch<{ ok: boolean }>(`/api/auth/sessions/${sessionId}`, {
       method: "DELETE",
     }),
+  /** Signs out every session of the current user except this one. */
+  revokeOtherSessions: () =>
+    apiFetch<{ ok: boolean; revoked: number }>("/api/auth/sessions/revoke-others", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
   passkeys: () => apiFetch<{ passkeys: PasskeyDto[] }>("/api/auth/passkeys"),
   revokePasskey: (passkeyId: string) =>
     apiFetch<{ ok: boolean }>(`/api/auth/passkeys/${passkeyId}`, {

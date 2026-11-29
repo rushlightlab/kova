@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { changePasswordSchema, setupAdminSchema } from "@kova/shared";
@@ -334,6 +334,32 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
         isCurrent: row.id === currentSession.id,
       })),
     });
+  });
+
+  // Sign out every other session of the current user (keeps the one making the request)
+  app.post("/sessions/revoke-others", requireAuth({ allowMustChangePassword: true }), async (c) => {
+    const currentUser = c.get("user")!;
+    const currentSession = c.get("session")!;
+
+    const removed = await db
+      .delete(sessionTable)
+      .where(and(eq(sessionTable.userId, currentUser.id), ne(sessionTable.id, currentSession.id)))
+      .returning({ id: sessionTable.id });
+
+    if (removed.length > 0) {
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.session_revoke",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { revoked_sessions: removed.length, own_session: true, other_sessions: true },
+      });
+    }
+
+    return c.json({ ok: true, revoked: removed.length });
   });
 
   // Revoke a specific session belonging to the current user

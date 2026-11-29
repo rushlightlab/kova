@@ -57,7 +57,7 @@ describe("Users panel session management", () => {
           updatedAt: new Date(0).toISOString(),
           expiresAt: new Date(0).toISOString(),
           ipAddress: "203.0.113.4",
-          userAgent: "Firefox on Linux",
+          userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
           isCurrent: false,
         },
       ],

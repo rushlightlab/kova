@@ -53,6 +53,7 @@ import {
   type UserWithScopesDto,
 } from "@/lib/api";
 import { formatIpAddress } from "@/lib/ip-address";
+import { describeUserAgent } from "@/lib/user-agent";
 
 const USER_FILTERS: FacetedFilterConfig[] = [
   {
@@ -1024,8 +1025,11 @@ export function UserSessionsDialog({
                       <span className="truncate">{formatIpAddress(s.ipAddress)}</span>
                       {s.isCurrent && <Badge variant="emerald">This device</Badge>}
                     </div>
-                    <div className="truncate font-mono text-[10px] text-muted-foreground">
-                      {s.userAgent || "Unknown browser"} · active{" "}
+                    <div
+                      className="truncate font-mono text-[10px] text-muted-foreground"
+                      title={s.userAgent || undefined}
+                    >
+                      {describeUserAgent(s.userAgent)} · active{" "}
                       {new Date(s.updatedAt).toLocaleString()}
                     </div>
                   </div>
