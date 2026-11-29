@@ -1,6 +1,15 @@
 import { apiFetch } from "@/lib/api";
 
-export type VersioningStatus = "enabled" | "suspended" | "disabled" | "unsupported";
+export type VersioningStatus = "enabled" | "suspended" | "disabled" | "unavailable";
+
+/** Why history can't be shown: the key can't read bucket settings, or the provider has no versioning. */
+export type VersioningUnavailableReason = "access_denied" | "unsupported";
+
+export interface VersioningStatusDto {
+  status: VersioningStatus;
+  reason?: VersioningUnavailableReason;
+  mfaDelete: boolean;
+}
 
 export interface ObjectVersionDto {
   versionId: string;
@@ -34,9 +43,7 @@ function targetQuery(target: VersionTarget): URLSearchParams {
 /** Object version history (`/api/versions`) for versioned buckets. */
 export const versionsApi = {
   status: (target: VersionTarget) =>
-    apiFetch<{ status: VersioningStatus; mfaDelete: boolean }>(
-      `/api/versions/status?${targetQuery(target).toString()}`,
-    ),
+    apiFetch<VersioningStatusDto>(`/api/versions/status?${targetQuery(target).toString()}`),
   list: (target: VersionTarget, versionIdMarker?: string) => {
     const qs = targetQuery(target);
 
