@@ -52,6 +52,8 @@ import {
   type ConnectionDto,
   type UserWithScopesDto,
 } from "@/lib/api";
+import { formatIpAddress } from "@/lib/ip-address";
+import { describeUserAgent } from "@/lib/user-agent";
 
 const USER_FILTERS: FacetedFilterConfig[] = [
   {
@@ -1020,11 +1022,14 @@ export function UserSessionsDialog({
                   <Laptop strokeWidth={1.5} className="h-4 w-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 font-mono text-xs">
-                      <span className="truncate">{s.ipAddress || "Unknown address"}</span>
-                      {s.isCurrent && <Badge variant="emerald">This session</Badge>}
+                      <span className="truncate">{formatIpAddress(s.ipAddress)}</span>
+                      {s.isCurrent && <Badge variant="emerald">This device</Badge>}
                     </div>
-                    <div className="truncate font-mono text-[10px] text-muted-foreground">
-                      {s.userAgent || "Unknown browser"} · active{" "}
+                    <div
+                      className="truncate font-mono text-[10px] text-muted-foreground"
+                      title={s.userAgent || undefined}
+                    >
+                      {describeUserAgent(s.userAgent)} · active{" "}
                       {new Date(s.updatedAt).toLocaleString()}
                     </div>
                   </div>

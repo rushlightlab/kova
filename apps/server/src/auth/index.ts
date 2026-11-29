@@ -9,6 +9,7 @@ import { createAuthAuditHooks } from "../audit/auth-hooks";
 import type { KovaDb } from "../db/client";
 import * as schema from "../db/schema";
 import { isOidcEnabled, type KovaEnv } from "../env";
+import { CLIENT_IP_HEADER } from "../security/ip";
 import { resolveAuthSecret } from "./secrets";
 
 export function buildTrustedOrigins(env: KovaEnv): string[] {
@@ -119,7 +120,7 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
         secure: isHttps,
       },
       ipAddress: {
-        ipAddressHeaders: ["x-kova-client-ip"],
+        ipAddressHeaders: [CLIENT_IP_HEADER],
       },
     },
     plugins,
@@ -128,7 +129,7 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
       session: {
         create: {
           // Disabled accounts cannot start a session by any method (password, passkey, OIDC)
-          before: async (newSession) => {
+          before: async (newSession, context) => {
             const [owner] = await db
               .select({ disabled: schema.user.disabled })
               .from(schema.user)
@@ -141,6 +142,13 @@ export function createAuth(db: KovaDb, env: KovaEnv) {
                 code: "ACCOUNT_DISABLED",
               });
             }
+
+            // Better Auth stores IPv6 addresses masked to their /64 (its rate-limit key), so
+            // `::1` became all zeros; store the full address Kova resolved instead.
+            const headers = context?.headers ?? context?.request?.headers;
+            const clientIp = headers?.get(CLIENT_IP_HEADER);
+
+            if (clientIp) return { data: { ...newSession, ipAddress: clientIp } };
           },
         },
       },

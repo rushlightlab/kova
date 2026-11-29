@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { changePasswordSchema, setupAdminSchema } from "@kova/shared";
@@ -14,6 +14,7 @@ import { isOidcEnabled, type KovaEnv } from "../env";
 import { getUserCount } from "../auth/bootstrap";
 import type { KovaAuth } from "../auth/index";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { withClientIpHeader } from "../security/ip";
 import { MAX_PROXY_PART_BYTES } from "./multipart";
 
 const SETUP_SENTINEL_KEY = "instance.initialized";
@@ -113,6 +114,7 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
       try {
         signUpResponse = await auth.api.signUpEmail({
+          headers: withClientIpHeader(c.req.raw.headers, c.get("clientIp")),
           body: {
             name: parsed.data.name,
             email: parsed.data.email,
@@ -223,7 +225,8 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
 
     try {
       await auth.api.changePassword({
-        headers: c.req.raw.headers,
+        // The replacement session (revokeOtherSessions) records the resolved client IP
+        headers: withClientIpHeader(c.req.raw.headers, c.get("clientIp")),
         body: {
           currentPassword: parsed.data.currentPassword,
           newPassword: parsed.data.newPassword,
@@ -331,6 +334,32 @@ export function createAuthExtraRoutes(db: KovaDb, auth: KovaAuth, env: KovaEnv) 
         isCurrent: row.id === currentSession.id,
       })),
     });
+  });
+
+  // Sign out every other session of the current user (keeps the one making the request)
+  app.post("/sessions/revoke-others", requireAuth({ allowMustChangePassword: true }), async (c) => {
+    const currentUser = c.get("user")!;
+    const currentSession = c.get("session")!;
+
+    const removed = await db
+      .delete(sessionTable)
+      .where(and(eq(sessionTable.userId, currentUser.id), ne(sessionTable.id, currentSession.id)))
+      .returning({ id: sessionTable.id });
+
+    if (removed.length > 0) {
+      await recordActivity(db, {
+        category: "auth",
+        action: "auth.session_revoke",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        ipAddress: c.get("clientIp"),
+        metadata: { revoked_sessions: removed.length, own_session: true, other_sessions: true },
+      });
+    }
+
+    return c.json({ ok: true, revoked: removed.length });
   });
 
   // Revoke a specific session belonging to the current user

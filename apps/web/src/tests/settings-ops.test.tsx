@@ -7,7 +7,8 @@ import {
   ConnectionTestChecks,
   formatConnectionLocation,
 } from "@/components/settings/connection-checks";
-import { describeJob, SystemPanel } from "@/components/settings/system-panel";
+import { describeJob } from "@/components/settings/jobs-table";
+import { SystemPanel } from "@/components/settings/system-panel";
 import { UserSessionsDialog } from "@/components/settings/users-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -56,7 +57,7 @@ describe("Users panel session management", () => {
           updatedAt: new Date(0).toISOString(),
           expiresAt: new Date(0).toISOString(),
           ipAddress: "203.0.113.4",
-          userAgent: "Firefox on Linux",
+          userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
           isCurrent: false,
         },
       ],
@@ -203,7 +204,7 @@ describe("System settings panel", () => {
 
     renderWithClient(<SystemPanel />);
 
-    expect(await screen.findByText("· prod-r2 / kova")).toBeInTheDocument();
+    expect(await screen.findByText("prod-r2 / kova")).toBeInTheDocument();
     expect(screen.getByRole("progressbar", { name: "Reindex progress" })).toHaveAttribute(
       "aria-valuenow",
       "40",

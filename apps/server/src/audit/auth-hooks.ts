@@ -3,6 +3,7 @@ import { createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth
 import { z } from "zod";
 import type { KovaDb } from "../db/client";
 import { user as userTable } from "../db/schema";
+import { CLIENT_IP_HEADER } from "../security/ip";
 import { recordActivity, type ActivityEventInput } from "./writer";
 
 export type SignInMethod = "password" | "passkey" | "oidc";
@@ -25,7 +26,7 @@ export function signInMethodForPath(path: string | undefined): SignInMethod | nu
 }
 
 function requestMeta(headers: Headers | undefined) {
-  const ip = headers?.get("x-kova-client-ip") ?? null;
+  const ip = headers?.get(CLIENT_IP_HEADER) ?? null;
   const userAgent = headers?.get("user-agent")?.slice(0, 256) ?? null;
 
   return { ip, userAgent };
