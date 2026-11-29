@@ -290,3 +290,56 @@ export async function validateEndpointUrl(
     };
   }
 }
+
+export interface EndpointGuard {
+  /** Throws a 403 `ENDPOINT_BLOCKED` error when `hostname` resolves to a blocked address. */
+  assertHostAllowed: (hostname: string) => Promise<void>;
+}
+
+/**
+ * Request-time SSRF guard for S3 clients. Saving a connection validates its endpoint once,
+ * but DNS can change afterwards (rebinding), so every outgoing request re-resolves the
+ * target host (results cached briefly) and is refused if it now points at a private,
+ * loopback or metadata address.
+ */
+export function createEndpointGuard(options: {
+  allowPrivateEndpoints: boolean;
+  cacheTtlMs?: number;
+  lookupHost?: (hostname: string) => Promise<SsrfValidationResult>;
+}): EndpointGuard {
+  const ttl = options.cacheTtlMs ?? 30_000;
+  const cache = new Map<string, { result: SsrfValidationResult; expiresAt: number }>();
+
+  const lookupHost =
+    options.lookupHost ??
+    ((hostname: string) =>
+      validateEndpointUrl(`https://${hostname.includes(":") ? `[${hostname}]` : hostname}`, {
+        allowPrivateEndpoints: false,
+      }));
+
+  return {
+    async assertHostAllowed(hostname) {
+      if (options.allowPrivateEndpoints) return;
+
+      const key = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      const now = Date.now();
+      let entry = cache.get(key);
+
+      if (!entry || entry.expiresAt <= now) {
+        entry = { result: await lookupHost(key), expiresAt: now + ttl };
+
+        if (cache.size >= 1000) cache.clear();
+
+        cache.set(key, entry);
+      }
+
+      if (!entry.result.allowed) {
+        throw Object.assign(new Error(entry.result.reason ?? "Endpoint address is blocked"), {
+          name: "EndpointBlocked",
+          Code: "ENDPOINT_BLOCKED",
+          $metadata: { httpStatusCode: 403 },
+        });
+      }
+    },
+  };
+}

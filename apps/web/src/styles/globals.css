@@ -64,6 +64,16 @@
   --input: rgba(26, 29, 27, 0.15);
   --ring: #ff5a1f;
   --radius: 0.5rem; /* Crisp architectural corners */
+  /* Code editor syntax (CodeMirror); tuned for contrast on Concrete */
+  --code-keyword: #c2410c;
+  --code-string: #047857;
+  --code-number: #b45309;
+  --code-comment: #6b716c;
+  --code-function: #1d4ed8;
+  --code-type: #7c3aed;
+  --code-property: #0f766e;
+  --code-tag: #be123c;
+  --code-invalid: #dc2626;
 }
 
 .dark {
@@ -89,6 +99,16 @@
   --border: rgba(236, 239, 236, 0.1);
   --input: rgba(236, 239, 236, 0.16);
   --ring: #ff6730;
+  /* Code editor syntax (CodeMirror); tuned for contrast on Obsidian */
+  --code-keyword: #ff8a5c;
+  --code-string: #86efac;
+  --code-number: #fcd34d;
+  --code-comment: #8a918b;
+  --code-function: #93c5fd;
+  --code-type: #c4b5fd;
+  --code-property: #5eead4;
+  --code-tag: #fda4af;
+  --code-invalid: #f87171;
 }
 
 @layer base {

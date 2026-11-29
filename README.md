@@ -11,15 +11,27 @@ Documentation: **[kova.rushlightlab.com](https://kova.rushlightlab.com)**
 
 ## Quick Start
 
+Create `kova.env` once. It holds your encryption key, so the same key is used every time the container starts (without it, saved storage credentials can't be decrypted):
+
 ```bash
-docker run -d \
-  --name kova \
-  -p 127.0.0.1:3000:3000 \
-  -e KOVA_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e KOVA_BASE_URL="http://localhost:3000" \
-  -v kova_data:/data \
-  ghcr.io/rushlightlab/kova:latest
+# Skips if kova.env already exists, so re-running never replaces your key
+test -e kova.env || printf 'KOVA_BASE_URL=http://localhost:3000\nKOVA_ENCRYPTION_KEY=%s\n' \
+  "$(openssl rand -hex 32)" > kova.env
+chmod 600 kova.env
 ```
+
+Then run Kova with that file:
+
+```bash
+docker run -d --name kova \
+  --restart unless-stopped \
+  --env-file kova.env \
+  -p 127.0.0.1:3000:3000 \
+  -v kova_data:/data \
+  ghcr.io/rushlightlab/kova:0.1
+```
+
+Keep `kova.env` somewhere safe, such as a password manager. To upgrade, pull the new image and re-run the same command with the same `kova.env` and `kova_data` volume.
 
 Open `http://localhost:3000/setup` from localhost to create your initial Admin account (or pass `KOVA_ADMIN_EMAIL` and `KOVA_ADMIN_PASSWORD` on public/headless deployments so `/setup` is skipped automatically).
 

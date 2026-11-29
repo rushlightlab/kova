@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ChevronDown, Download, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +16,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -29,6 +31,7 @@ import {
   activityApi,
   ApiError,
   type ActivityLogDto,
+  type ActivityMetadataDto,
   type AuditPolicyDto,
   type AuthUserDto,
 } from "@/lib/api";
@@ -41,7 +44,10 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "object.rename",
   "object.move",
   "object.delete",
+  "object.copy",
   "object.metadata",
+  "object.version_restore",
+  "object.version_delete",
   "object.folder_create",
   "bucket.reindex",
   "share.create",
@@ -55,6 +61,25 @@ const KNOWN_ACTIVITY_ACTIONS = [
   "user.reset_password",
   "user.delete",
   "settings.audit_policy",
+  "auth.sign_in",
+  "auth.sign_in_failed",
+  "auth.sign_out",
+  "auth.password_change",
+  "auth.session_revoke",
+  "connection.create",
+  "connection.update",
+  "connection.delete",
+  "connection.test_failed",
+  "bucket.create",
+  "bucket.delete",
+  "bucket.cors_update",
+  "multipart.cleanup",
+  "user.disable",
+  "user.enable",
+  "system.backup",
+  "system.backup_download",
+  "settings.backups",
+  "share.purge_expired",
 ] as const;
 
 const ACTIVITY_ACTION_LABELS = new Map<string, string>([
@@ -70,7 +95,10 @@ const ACTIVITY_ACTION_LABELS = new Map<string, string>([
   ["object.rename", "File renamed"],
   ["object.move", "File moved"],
   ["object.delete", "File deleted"],
+  ["object.copy", "Files copied"],
   ["object.metadata", "Details updated"],
+  ["object.version_restore", "Version restored"],
+  ["object.version_delete", "Version deleted"],
   ["object.folder_create", "Folder created"],
   ["bucket.reindex", "Bucket indexed"],
   ["user.create", "User created"],
@@ -78,6 +106,31 @@ const ACTIVITY_ACTION_LABELS = new Map<string, string>([
   ["user.reset_password", "Password reset"],
   ["user.delete", "User deleted"],
   ["settings.audit_policy", "Log settings updated"],
+  ["auth.sign_in", "Signed in"],
+  ["auth.sign_in_failed", "Sign-in failed"],
+  ["auth.sign_out", "Signed out"],
+  ["auth.password_change", "Password changed"],
+  ["auth.session_revoke", "Session revoked"],
+  ["connection.create", "Connection added"],
+  ["connection.update", "Connection updated"],
+  ["connection.delete", "Connection removed"],
+  ["connection.test_failed", "Connection test failed"],
+  ["bucket.create", "Bucket created"],
+  ["bucket.delete", "Bucket deleted"],
+  ["bucket.cors_update", "CORS applied"],
+  ["multipart.cleanup", "Uploads cleaned up"],
+  ["user.disable", "User disabled"],
+  ["user.enable", "User enabled"],
+  ["system.backup", "Database backed up"],
+  ["system.backup_download", "Backup downloaded"],
+  ["settings.backups", "Backup settings updated"],
+  ["share.purge_expired", "Expired shares purged"],
+]);
+
+const SIGN_IN_METHOD_LABELS = new Map<string, string>([
+  ["password", "password"],
+  ["passkey", "passkey"],
+  ["oidc", "SSO"],
 ]);
 
 const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
@@ -89,10 +142,15 @@ const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
   ["settings", "Settings"],
 ]);
 
-export function formatActivityAction(action: string): string {
+export function formatActivityAction(action: string, metadata?: ActivityMetadataDto): string {
   const mapped = ACTIVITY_ACTION_LABELS.get(action);
+  const method = metadata?.method;
 
-  if (mapped) return mapped;
+  const methodLabel = action.startsWith("auth.sign_in")
+    ? SIGN_IN_METHOD_LABELS.get(String(method))
+    : undefined;
+
+  if (mapped) return methodLabel ? `${mapped} · ${methodLabel}` : mapped;
 
   const words = action
     .replace(/[._-]+/g, " ")
@@ -253,7 +311,7 @@ export function ActivityPanel({ user }: { user: AuthUserDto }) {
                     : "concrete"
               }
             >
-              {formatActivityAction(item.action)}
+              {formatActivityAction(item.action, item.metadata)}
             </Badge>
           );
         },
@@ -501,6 +559,8 @@ function AuditPolicyDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const [retentionDays, setRetentionDays] = useState(current.retentionDays);
   const [trackDownloads, setTrackDownloads] = useState(current.trackDirectDownloads);
   const [webhookUrl, setWebhookUrl] = useState(current.webhookUrl ?? "");
@@ -539,10 +599,9 @@ function AuditPolicyDialog({
         <form onSubmit={handleSubmit}>
           <div className="space-y-4 p-5">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Keep history for (days)
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-retention`}>Keep history for (days)</FieldLabel>
               <Input
+                id={`${fieldId}-retention`}
                 mono
                 type="number"
                 min={7}
@@ -563,15 +622,20 @@ function AuditPolicyDialog({
             )}
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs">Log file downloads</span>
-              <Switch checked={trackDownloads} onCheckedChange={setTrackDownloads} />
+              <Label htmlFor={`${fieldId}-downloads`} className="text-xs font-normal">
+                Log file downloads
+              </Label>
+              <Switch
+                id={`${fieldId}-downloads`}
+                checked={trackDownloads}
+                onCheckedChange={setTrackDownloads}
+              />
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Webhook URL (optional)
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-webhook`}>Webhook URL (optional)</FieldLabel>
               <Input
+                id={`${fieldId}-webhook`}
                 mono
                 type="url"
                 value={webhookUrl}

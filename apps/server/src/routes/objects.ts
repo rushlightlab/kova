@@ -6,24 +6,44 @@ import {
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
+  type DeleteObjectsCommandOutput,
+  type HeadObjectCommandOutput,
+  type PutObjectCommandInput,
+  type PutObjectCommandOutput,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
-import { Zip, ZipPassThrough } from "fflate";
 import { Hono } from "hono";
 import { z } from "zod";
-import { isSafeObjectKey, sanitizeDispositionFilename, stripControlChars } from "@kova/shared";
+import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
-import { hasScopePermission } from "../auth/rbac-check";
+import { checkOverwriteAllowed } from "../auth/overwrite-guard";
+import { hasScopePermission, loadScopeEvaluator } from "../auth/rbac-check";
 import type { CachedObjectPage, PrefixStat, StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connections, objectIndex } from "../db/schema";
 import { deleteObjectIndexEntries, upsertObjectIndexEntry } from "../search/indexer";
 import { etagMatches } from "../http/etag";
 import type { S3ClientPool } from "../storage/client-pool";
-import { extractS3ErrorInfo, normalizeS3Error } from "../storage/errors";
+import {
+  extractS3ErrorInfo,
+  isNotFoundError,
+  isNotImplementedError,
+  isPreconditionFailedError,
+  normalizeS3Error,
+} from "../storage/errors";
+import {
+  checkZipKeys,
+  checkZipSize,
+  zipAttachmentResponse,
+  zipDownloadSchema,
+} from "../storage/zip-download";
+
+export { sanitizeZipEntryName } from "../storage/zip-stream";
+
+const MAX_MEMBER_PRESIGN_SECONDS = 24 * 60 * 60;
 
 const presignGetSchema = z.object({
   connectionId: z.string().min(1),
@@ -44,7 +64,8 @@ const confirmUploadSchema = z.object({
   connectionId: z.string().min(1),
   bucket: z.string().min(1),
   key: z.string().min(1),
-  size: z.number().int().min(0),
+  // Accepted for older clients but ignored: the server HEADs the object instead
+  size: z.number().int().min(0).optional(),
   etag: z.string().nullable().optional(),
 });
 
@@ -68,13 +89,6 @@ const deleteObjectsSchema = z.object({
   prefixes: z.array(z.string().min(1)).default([]),
 });
 
-const zipDownloadSchema = z.object({
-  connectionId: z.string().min(1),
-  bucket: z.string().min(1),
-  keys: z.array(z.string().min(1)).min(1).max(500),
-  filename: z.string().default("kova-download.zip"),
-});
-
 const saveContentSchema = z.object({
   connectionId: z.string().min(1),
   bucket: z.string().min(1),
@@ -93,8 +107,6 @@ const updateMetadataSchema = z.object({
   contentDisposition: z.string().optional(),
   metadata: z.record(z.string(), z.string()).default({}),
 });
-
-const MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024; // 512 MiB aggregate cap per ZIP download
 
 const INLINE_SAFE_MIME_TYPES = new Set([
   "image/png",
@@ -141,57 +153,6 @@ function parentPrefixOf(key: string): string {
 
 function encodeCopySource(bucket: string, key: string): string {
   return `${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
-}
-
-/**
- * Normalizes S3 keys into safe relative archive entry names without `..`,
- * backslashes, leading slashes, Windows drive letters, or duplicates.
- */
-export function sanitizeZipEntryName(key: string, usedNames: Set<string>): string {
-  const parts = key
-    .replace(/\\/g, "/")
-    .split("/")
-    .map((seg) => stripControlChars(seg))
-    .filter((seg) => seg !== "" && seg !== "." && seg !== "..");
-
-  if (parts.length > 0 && /^[A-Za-z]:/.test(parts[0]!)) {
-    const stripped = parts[0]!.replace(/^[A-Za-z]:/, "");
-
-    if (stripped) {
-      parts[0] = stripped;
-    } else {
-      parts.shift();
-    }
-  }
-
-  const base = parts.join("/") || "file";
-
-  if (!usedNames.has(base)) {
-    usedNames.add(base);
-
-    return base;
-  }
-
-  const slashIdx = base.lastIndexOf("/");
-  const dir = slashIdx === -1 ? "" : base.slice(0, slashIdx + 1);
-  const file = slashIdx === -1 ? base : base.slice(slashIdx + 1);
-  const dotIdx = file.lastIndexOf(".");
-  const stem = dotIdx <= 0 ? file : file.slice(0, dotIdx);
-  const ext = dotIdx <= 0 ? "" : file.slice(dotIdx);
-
-  let counter = 2;
-
-  while (true) {
-    const candidate = `${dir}${stem} (${counter})${ext}`;
-
-    if (!usedNames.has(candidate)) {
-      usedNames.add(candidate);
-
-      return candidate;
-    }
-
-    counter++;
-  }
 }
 
 export function createObjectsRoutes(deps: {
@@ -381,7 +342,13 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, key, download, expiresIn } = parsed.data;
+    const { connectionId, bucket, key, download } = parsed.data;
+
+    // Member links stop being useful soon after access is revoked: cap them at 24h
+    const expiresIn =
+      currentUser.role === "admin"
+        ? parsed.data.expiresIn
+        : Math.min(parsed.data.expiresIn, MAX_MEMBER_PRESIGN_SECONDS);
 
     if (!isSafeObjectKey(key)) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
@@ -476,6 +443,19 @@ export function createObjectsRoutes(deps: {
 
     const client = clientPool.getClient(conn);
 
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({
@@ -499,7 +479,7 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Invalid confirm payload", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, key, size, etag } = parsed.data;
+    const { connectionId, bucket, key } = parsed.data;
 
     if (!isSafeObjectKey(key)) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
@@ -517,12 +497,38 @@ export function createObjectsRoutes(deps: {
     }
 
     const conn = await loadConnection(connectionId);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    // Index and audit what the provider actually stored, never client-reported size/ETag
+    let head: HeadObjectCommandOutput;
+
+    try {
+      head = await clientPool
+        .getClient(conn)
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return c.json({ error: "Uploaded object not found", code: "NOT_FOUND" }, 404);
+      }
+
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    const size = head.ContentLength ?? 0;
+    const etag = head.ETag ?? null;
+
     await upsertObjectIndexEntry(db, {
       connectionId,
       bucket,
       key,
       size,
-      etag: etag ?? null,
+      etag,
+      lastModified: head.LastModified?.getTime(),
     });
     cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(key));
 
@@ -534,18 +540,18 @@ export function createObjectsRoutes(deps: {
       actorName: currentUser.name,
       actorEmail: currentUser.email,
       connectionId,
-      connectionName: conn?.name ?? null,
+      connectionName: conn.name,
       bucket,
       key,
       ipAddress: c.get("clientIp"),
       metadata: {
         size_bytes: size,
-        etag: etag ?? null,
+        etag,
         upload_mode: "presigned-put",
       },
     });
 
-    return c.json({ ok: true });
+    return c.json({ ok: true, size, etag });
   });
 
   // Create zero-byte trailing-'/' folder marker
@@ -759,13 +765,10 @@ export function createObjectsRoutes(deps: {
       return c.json({ deleted: 0, failed: 0, errors: [] });
     }
 
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+
     for (const k of allChecks) {
-      const allowed = await hasScopePermission(db, currentUser, {
-        connectionId,
-        bucket,
-        key: k,
-        permission: "objects:delete",
-      });
+      const allowed = scope.can({ connectionId, bucket, key: k, permission: "objects:delete" });
 
       if (!allowed) {
         return c.json({ error: `Delete permission denied for ${k}`, code: "FORBIDDEN" }, 403);
@@ -780,34 +783,40 @@ export function createObjectsRoutes(deps: {
 
     const client = clientPool.getClient(conn);
     const expandedKeys = new Set<string>(keys);
+    const errors: Array<{ key: string; message: string }> = [];
 
-    // Paginate ListObjectsV2 for each selected normalized folder prefix
+    // Paginate ListObjectsV2 for each selected folder; a failed listing is reported for that
+    // prefix (keys already listed are still deleted) instead of failing the whole request
     for (const prefix of normalizedPrefixes) {
       let token: string | undefined;
 
-      do {
-        const listRes = await client.send(
-          new ListObjectsV2Command({
-            Bucket: bucket,
-            Prefix: prefix,
-            MaxKeys: 1000,
-            ContinuationToken: token,
-          }),
-        );
+      try {
+        do {
+          const listRes = await client.send(
+            new ListObjectsV2Command({
+              Bucket: bucket,
+              Prefix: prefix,
+              MaxKeys: 1000,
+              ContinuationToken: token,
+            }),
+          );
 
-        for (const obj of listRes.Contents ?? []) {
-          if (obj.Key) expandedKeys.add(obj.Key);
-        }
+          for (const obj of listRes.Contents ?? []) {
+            if (obj.Key) expandedKeys.add(obj.Key);
+          }
 
-        token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
-      } while (token);
+          token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+        } while (token);
+      } catch (err) {
+        errors.push({ key: prefix, message: `Listing failed: ${normalizeS3Error(err).message}` });
+      }
     }
 
     const targetList = [...expandedKeys];
 
     // Defense-in-depth: re-verify objects:delete on every expanded key before DeleteObjects
     for (const targetKey of targetList) {
-      const allowed = await hasScopePermission(db, currentUser, {
+      const allowed = scope.can({
         connectionId,
         bucket,
         key: targetKey,
@@ -823,22 +832,31 @@ export function createObjectsRoutes(deps: {
     }
 
     let deleted = 0;
-    const errors: Array<{ key: string; message: string }> = [];
     const deletedKeys: string[] = [];
 
-    // Execute in sequential 1,000-key S3 DeleteObjects batches
+    // Execute in sequential 1,000-key S3 DeleteObjects batches; a failed batch marks its keys
+    // as failed and the remaining batches still run
     for (let i = 0; i < targetList.length; i += 1000) {
       const batch = targetList.slice(i, i + 1000);
+      let res: DeleteObjectsCommandOutput;
 
-      const res = await client.send(
-        new DeleteObjectsCommand({
-          Bucket: bucket,
-          Delete: {
-            Objects: batch.map((Key) => ({ Key })),
-            Quiet: false,
-          },
-        }),
-      );
+      try {
+        res = await client.send(
+          new DeleteObjectsCommand({
+            Bucket: bucket,
+            Delete: {
+              Objects: batch.map((Key) => ({ Key })),
+              Quiet: false,
+            },
+          }),
+        );
+      } catch (err) {
+        const message = normalizeS3Error(err).message;
+
+        for (const key of batch) errors.push({ key, message });
+
+        continue;
+      }
 
       for (const d of res.Deleted ?? []) {
         if (d.Key) {
@@ -875,10 +893,16 @@ export function createObjectsRoutes(deps: {
         deleted_count: deleted,
         failed_count: errors.length,
         prefixes_count: prefixes.length,
+        failed_keys: errors.slice(0, 20).map((e) => e.key),
       },
     });
 
-    return c.json({ deleted, failed: errors.length, errors });
+    return c.json({
+      deleted,
+      failed: errors.length,
+      errors,
+      failedKeys: errors.map((e) => e.key),
+    });
   });
 
   // Pull-based streamed multi-file ZIP download (backpressure-aware S3 -> fflate Zip -> HTTP)
@@ -893,22 +917,11 @@ export function createObjectsRoutes(deps: {
 
     const { connectionId, bucket, keys, filename } = parsed.data;
     const uniqueKeys = [...new Set(keys)];
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+    const keyDenial = checkZipKeys(scope, parsed.data, uniqueKeys);
 
-    for (const key of uniqueKeys) {
-      if (!isSafeObjectKey(key)) {
-        return c.json({ error: `Invalid key: ${key}`, code: "INVALID_KEY" }, 400);
-      }
-
-      const allowed = await hasScopePermission(db, currentUser, {
-        connectionId,
-        bucket,
-        key,
-        permission: "objects:read",
-      });
-
-      if (!allowed) {
-        return c.json({ error: `Access denied for ${key}`, code: "FORBIDDEN" }, 403);
-      }
+    if (keyDenial) {
+      return c.json({ error: keyDenial.error, code: keyDenial.code }, keyDenial.status);
     }
 
     const conn = await loadConnection(connectionId);
@@ -920,32 +933,10 @@ export function createObjectsRoutes(deps: {
     const client = clientPool.getClient(conn);
 
     // Pre-flight aggregate size check (concurrency 8) to bound bandwidth & memory
-    let totalBytes = 0;
+    const sizeDenial = await checkZipSize(client, bucket, uniqueKeys);
 
-    for (let i = 0; i < uniqueKeys.length; i += 8) {
-      const batch = uniqueKeys.slice(i, i + 8);
-
-      const heads = await Promise.all(
-        batch.map((key) =>
-          client
-            .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
-            .catch(() => ({ ContentLength: 0 })),
-        ),
-      );
-
-      for (const h of heads) {
-        totalBytes += h.ContentLength ?? 0;
-      }
-
-      if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
-        return c.json(
-          {
-            error: "Selected files exceed the 512 MiB ZIP archive limit.",
-            code: "PAYLOAD_TOO_LARGE",
-          },
-          413,
-        );
-      }
+    if (sizeDenial) {
+      return c.json({ error: sizeDenial.error, code: sizeDenial.code }, sizeDenial.status);
     }
 
     const policy = await getAuditPolicy(db);
@@ -970,121 +961,7 @@ export function createObjectsRoutes(deps: {
       });
     }
 
-    const safeFilename = sanitizeDispositionFilename(filename.replace(/[^A-Za-z0-9._-]/g, "_"));
-    const usedNames = new Set<string>();
-    const outChunks: Uint8Array[] = [];
-    const abortController = new AbortController();
-    let zipError: Error | null = null;
-    let zipEnded = false;
-
-    const zip = new Zip((err, data, final) => {
-      if (err) {
-        zipError = err;
-
-        return;
-      }
-
-      if (data && data.length > 0) {
-        outChunks.push(data);
-      }
-
-      if (final) {
-        zipEnded = true;
-      }
-    });
-
-    let keyIndex = 0;
-    let currentEntry: ZipPassThrough | null = null;
-
-    let currentReader: {
-      read: () => Promise<{ done: boolean; value?: Uint8Array }>;
-      cancel: () => Promise<void>;
-    } | null = null;
-
-    const stream = new ReadableStream<Uint8Array>(
-      {
-        async pull(controller) {
-          try {
-            while (outChunks.length === 0 && !zipEnded && !zipError) {
-              if (!currentReader) {
-                if (keyIndex >= uniqueKeys.length) {
-                  zip.end();
-                  break;
-                }
-
-                const key = uniqueKeys[keyIndex++]!;
-
-                const obj = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
-                  abortSignal: abortController.signal,
-                });
-
-                const entry = new ZipPassThrough(sanitizeZipEntryName(key, usedNames));
-                zip.add(entry);
-
-                if (obj.Body) {
-                  currentEntry = entry;
-                  currentReader = obj.Body.transformToWebStream().getReader();
-                } else {
-                  entry.push(new Uint8Array(0), true);
-                }
-              } else {
-                const { done, value } = await currentReader.read();
-
-                if (done) {
-                  currentEntry?.push(new Uint8Array(0), true);
-                  currentReader = null;
-                  currentEntry = null;
-                } else if (value && value.byteLength > 0) {
-                  currentEntry?.push(value, false);
-                }
-              }
-            }
-
-            if (zipError) {
-              controller.error(zipError);
-
-              return;
-            }
-
-            if (outChunks.length > 0) {
-              controller.enqueue(outChunks.shift()!);
-
-              return;
-            }
-
-            if (zipEnded) {
-              controller.close();
-            }
-          } catch (err) {
-            abortController.abort();
-            controller.error(err);
-          }
-        },
-        async cancel() {
-          abortController.abort();
-
-          if (currentReader) {
-            try {
-              await currentReader.cancel();
-            } catch {
-              // Ignore stream cancel error during client disconnect
-            }
-
-            currentReader = null;
-          }
-        },
-      },
-      { highWaterMark: 1 },
-    );
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${safeFilename}"`,
-        "Cache-Control": "no-store",
-      },
-    });
+    return zipAttachmentResponse(client, bucket, uniqueKeys, filename);
   });
 
   // Streaming Proxy Fallback Upload (for buckets where users cannot set CORS)
@@ -1131,6 +1008,21 @@ export function createObjectsRoutes(deps: {
     const shouldStream =
       knownLen !== null && knownLen > PROXY_STREAM_THRESHOLD_BYTES && rawBodyStream !== null;
 
+    const client = clientPool.getClient(conn);
+
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
     let uploadBody: ReadableStream<Uint8Array> | Uint8Array;
     let uploadSize: number;
 
@@ -1144,8 +1036,6 @@ export function createObjectsRoutes(deps: {
     }
 
     try {
-      const client = clientPool.getClient(conn);
-
       const res = await client.send(
         new PutObjectCommand({
           Bucket: bucket,
@@ -1199,6 +1089,7 @@ export function createObjectsRoutes(deps: {
     const bucket = c.req.query("bucket");
     const key = c.req.query("key");
     const download = c.req.query("download") === "1";
+    const versionId = c.req.query("versionId") || undefined;
 
     if (!connectionId || !bucket || !key) {
       return c.json(
@@ -1237,6 +1128,7 @@ export function createObjectsRoutes(deps: {
       const getInput: ConstructorParameters<typeof GetObjectCommand>[0] = {
         Bucket: bucket,
         Key: key,
+        VersionId: versionId,
       };
 
       if (range) {
@@ -1284,6 +1176,7 @@ export function createObjectsRoutes(deps: {
             metadata: {
               mode: "proxy",
               download,
+              version_id: versionId,
             },
           });
         }
@@ -1442,40 +1335,70 @@ export function createObjectsRoutes(deps: {
     }
 
     const client = clientPool.getClient(conn);
+    const encoded = new TextEncoder().encode(content);
+    const stripQuotes = (v: string) => v.replace(/^W\//, "").replace(/^"+|"+$/g, "");
 
-    // Explicit ETag conflict check so providers without native PutObject IfMatch still guard against overwrites
+    const etagConflict = async () => {
+      const current = await client
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+        .catch(() => null);
+
+      return c.json(
+        {
+          error:
+            "This file was modified elsewhere since you opened it. Reload before saving to avoid overwriting changes.",
+          code: "ETAG_CONFLICT",
+          currentEtag: current?.ETag ?? null,
+        },
+        412,
+      );
+    };
+
+    // Pre-check catches conflicts on providers that silently ignore conditional PUT headers;
+    // a deleted file (404) is a conflict too, and other HEAD errors are surfaced, not ignored.
     if (ifMatch) {
       try {
         const current = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-        const stripQuotes = (v: string) => v.replace(/^"+|"+$/g, "");
 
         if (current.ETag && stripQuotes(current.ETag) !== stripQuotes(ifMatch)) {
-          return c.json(
-            {
-              error:
-                "This file was modified elsewhere since you opened it. Reload before saving to avoid overwriting changes.",
-              code: "ETAG_CONFLICT",
-              currentEtag: current.ETag,
-            },
-            412,
-          );
+          return await etagConflict();
         }
-      } catch {
-        // Object may have been deleted; proceed or let PutObject handle
+      } catch (err) {
+        if (isNotFoundError(err)) return await etagConflict();
+
+        const normalized = normalizeS3Error(err);
+
+        return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
       }
     }
 
-    try {
-      const encoded = new TextEncoder().encode(content);
+    const putInput: PutObjectCommandInput = {
+      Bucket: bucket,
+      Key: key,
+      Body: encoded,
+      ContentType: contentType,
+    };
 
-      const res = await client.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          Body: encoded,
-          ContentType: contentType,
-        }),
-      );
+    try {
+      let res: PutObjectCommandOutput;
+
+      try {
+        // If-Match makes the write atomic on providers with conditional writes (S3, R2, MinIO)
+        res = await client.send(
+          new PutObjectCommand(
+            ifMatch ? { ...putInput, IfMatch: `"${stripQuotes(ifMatch)}"` } : putInput,
+          ),
+        );
+      } catch (err) {
+        if (ifMatch && (isPreconditionFailedError(err) || isNotFoundError(err))) {
+          return await etagConflict();
+        }
+
+        // Provider rejects conditional writes: the HEAD pre-check above is the guard
+        if (!ifMatch || !isNotImplementedError(err)) throw err;
+
+        res = await client.send(new PutObjectCommand(putInput));
+      }
 
       await upsertObjectIndexEntry(db, {
         connectionId,

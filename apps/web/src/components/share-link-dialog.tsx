@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import {
   Check,
   Copy,
@@ -24,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FieldLabel } from "@/components/ui/field-label";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -33,10 +34,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useBucketOptions } from "@/hooks/use-bucket-options";
+import { ShareQrCode } from "@/components/share-qr-code";
 import { ApiError, sharesApi, type ShareLinkDto } from "@/lib/api";
+import { describeUploadLimits, formatAllowedTypes, parseAllowedTypes } from "@/lib/share-limits";
 import { resolveShareUrl } from "@/lib/share-url";
 
 type ShareUpdateBody = Parameters<typeof sharesApi.update>[1];
+
+const MB = 1024 * 1024;
+const MAX_FILE_SIZE_MB = 5 * 1024; // single presigned PUT limit (5 GiB)
 
 const PASSCODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
@@ -92,6 +98,21 @@ const EDIT_EXPIRY_OPTIONS: ReadonlyArray<{ id: ExpiryPreset; label: string }> = 
   { id: "keep", label: "Keep" },
   ...CREATE_EXPIRY_OPTIONS,
 ];
+
+/** One-line summary under the created link: expiry plus upload limits when set. */
+function describeShareSummary(
+  expiresAt: number | null,
+  maxFileSize: number | null,
+  allowedExtensions: string[] | null,
+): string {
+  const expiryText = expiresAt
+    ? `Expires ${new Date(expiresAt).toLocaleDateString()}`
+    : "Never expires";
+
+  const limits = describeUploadLimits({ maxFileSize, allowedExtensions });
+
+  return limits ? `${expiryText} · ${limits}` : expiryText;
+}
 
 function formatTargetDisplay(bucket: string, prefix: string, targetKind: "object" | "folder") {
   if (!prefix) return `${bucket}/`;
@@ -156,6 +177,8 @@ function ShareTargetPicker({
   onBucketChange,
   onPrefixChange,
 }: ShareTargetPickerProps) {
+  const fieldId = useId();
+
   const selectedConn = connections.find((c) => c.id === connectionId);
 
   const buckets = useBucketOptions(connectionId, selectedConn?.allowedBuckets);
@@ -168,10 +191,9 @@ function ShareTargetPicker({
   return (
     <>
       <div className="space-y-1">
-        <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-          Connection
-        </label>
+        <FieldLabel htmlFor={`${fieldId}-connection`}>Connection</FieldLabel>
         <Combobox
+          id={`${fieldId}-connection`}
           aria-label="Connection"
           options={connectionOptions}
           value={connectionId}
@@ -183,10 +205,9 @@ function ShareTargetPicker({
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1">
-          <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-            Bucket
-          </label>
+          <FieldLabel htmlFor={`${fieldId}-bucket`}>Bucket</FieldLabel>
           <Combobox
+            id={`${fieldId}-bucket`}
             aria-label="Bucket"
             options={buckets.options}
             value={bucket}
@@ -199,10 +220,9 @@ function ShareTargetPicker({
           />
         </div>
         <div className="space-y-1">
-          <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-            Folder path (optional)
-          </label>
+          <FieldLabel htmlFor={`${fieldId}-prefix`}>Folder path (optional)</FieldLabel>
           <Input
+            id={`${fieldId}-prefix`}
             mono
             value={prefix}
             onChange={(e) => onPrefixChange(e.target.value)}
@@ -227,6 +247,8 @@ function ShareLinkDialogInner({
   onChanged: () => Promise<void> | void;
   onClose: () => void;
 }) {
+  const fieldId = useId();
+
   const isEdit = existingShare !== null;
 
   const resolvedTargetKind: "object" | "folder" = existingShare
@@ -255,6 +277,16 @@ function ShareLinkDialogInner({
     existingShare?.maxDownloads ? String(existingShare.maxDownloads) : "",
   );
 
+  const [maxFileSizeMb, setMaxFileSizeMb] = useState(
+    existingShare?.maxFileSize
+      ? String(Math.round((existingShare.maxFileSize / MB) * 100) / 100)
+      : "",
+  );
+
+  const [allowedTypes, setAllowedTypes] = useState(
+    formatAllowedTypes(existingShare?.allowedExtensions),
+  );
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
@@ -265,6 +297,7 @@ function ShareLinkDialogInner({
     url: string;
     passcode: string | null;
     isEdit: boolean;
+    summary: string;
   } | null>(null);
 
   const copyWithFeedback = async (value: string, key: string, message: string) => {
@@ -343,16 +376,64 @@ function ShareLinkDialogInner({
       parsedMaxDownloads = n;
     }
 
+    const effectiveMode = resolvedTargetKind === "object" ? "download" : mode;
+    const acceptsUploads = effectiveMode !== "download";
+    let parsedMaxFileSize: number | null = null;
+    let parsedAllowedTypes: string[] | null = null;
+
+    if (acceptsUploads) {
+      const trimmedSize = maxFileSizeMb.trim();
+
+      if (trimmedSize !== "") {
+        const mb = Number(trimmedSize);
+
+        if (!Number.isFinite(mb) || mb <= 0 || mb > MAX_FILE_SIZE_MB) {
+          setErrorMsg(`Max file size must be between 0 and ${MAX_FILE_SIZE_MB} MB.`);
+
+          return;
+        }
+
+        parsedMaxFileSize = Math.max(1, Math.round(mb * MB));
+      }
+
+      const types = parseAllowedTypes(allowedTypes);
+
+      if (types === "INVALID") {
+        setErrorMsg("Allowed types must be file extensions like pdf, png, jpg.");
+
+        return;
+      }
+
+      parsedAllowedTypes = types;
+    }
+
+    const summaryExpiresAt =
+      expiresInHours === undefined
+        ? (existingShare?.expiresAt ?? null)
+        : expiresInHours === null
+          ? null
+          : Date.now() + expiresInHours * 3600_000;
+
+    const summary = describeShareSummary(
+      summaryExpiresAt,
+      acceptsUploads ? parsedMaxFileSize : null,
+      acceptsUploads ? parsedAllowedTypes : null,
+    );
+
     setSaving(true);
 
     try {
-      const effectiveMode = resolvedTargetKind === "object" ? "download" : mode;
-
       if (existingShare) {
         const updatePayload: ShareUpdateBody = {
           mode: effectiveMode,
           maxDownloads: parsedMaxDownloads,
         };
+
+        // Upload limits are only sent for links that accept uploads (download links keep them)
+        if (acceptsUploads) {
+          updatePayload.maxFileSize = parsedMaxFileSize;
+          updatePayload.allowedExtensions = parsedAllowedTypes;
+        }
 
         if (removePasscode) {
           updatePayload.password = null;
@@ -373,6 +454,7 @@ function ShareLinkDialogInner({
             url: resolvedUrl,
             passcode: trimmedPasscode,
             isEdit: true,
+            summary,
           });
           await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
           await onChanged();
@@ -394,7 +476,7 @@ function ShareLinkDialogInner({
               : `${trimmedPrefix}/`
             : "";
 
-        const res = await sharesApi.create({
+        const createBody: Parameters<typeof sharesApi.create>[0] = {
           connectionId: effectiveConnId,
           bucket: bucket.trim(),
           prefix: effectivePrefix,
@@ -403,7 +485,14 @@ function ShareLinkDialogInner({
           password: trimmedPasscode || null,
           expiresInHours: expiresInHours === undefined ? 168 : expiresInHours,
           maxDownloads: parsedMaxDownloads,
-        });
+        };
+
+        if (acceptsUploads) {
+          createBody.maxFileSize = parsedMaxFileSize;
+          createBody.allowedExtensions = parsedAllowedTypes;
+        }
+
+        const res = await sharesApi.create(createBody);
 
         const resolvedUrl = resolveShareUrl(res.share);
 
@@ -411,6 +500,7 @@ function ShareLinkDialogInner({
           url: resolvedUrl,
           passcode: trimmedPasscode || null,
           isEdit: false,
+          summary,
         });
         await navigator.clipboard?.writeText(resolvedUrl).catch(() => {});
         await onChanged();
@@ -456,24 +546,38 @@ function ShareLinkDialogInner({
         </DialogHeader>
 
         <div className="space-y-4 p-5">
-          <div className="space-y-1.5">
-            <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-              Share URL
-            </div>
-            <div className="flex items-center gap-2 rounded-lg border border-input bg-muted/40 p-2">
-              <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                {createdResult.url}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => void copyWithFeedback(createdResult.url, "url", "Copied share URL")}
-              >
-                {copiedKey === "url" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                <span>Copy</span>
-              </Button>
+          <div className="flex flex-wrap items-start gap-4">
+            <ShareQrCode url={createdResult.url} className="shrink-0" />
+            <div className="min-w-0 flex-1 basis-48 space-y-1.5">
+              <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                Share URL
+              </div>
+              <div className="flex items-center gap-2 rounded-lg border border-input bg-muted/40 p-2">
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                  {createdResult.url}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    void copyWithFeedback(createdResult.url, "url", "Copied share URL")
+                  }
+                >
+                  {copiedKey === "url" ? (
+                    <Check className="h-3 w-3" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>Copy</span>
+                </Button>
+              </div>
+              {createdResult.summary && (
+                <p className="font-mono text-[11px] text-muted-foreground">
+                  {createdResult.summary}
+                </p>
+              )}
             </div>
           </div>
 
@@ -543,6 +647,14 @@ function ShareLinkDialogInner({
   const fixedTarget = Boolean(existingShare || target);
   const displayTarget = formatTargetDisplay(bucket, prefix, resolvedTargetKind);
   const existingShareUrl = existingShare ? resolveShareUrl(existingShare) : "";
+
+  const existingLimitsText =
+    existingShare && existingShare.mode !== "download"
+      ? describeUploadLimits({
+          maxFileSize: existingShare.maxFileSize ?? null,
+          allowedExtensions: existingShare.allowedExtensions ?? null,
+        })
+      : "";
 
   return (
     <>
@@ -628,7 +740,9 @@ function ShareLinkDialogInner({
                         ? `exp ${new Date(existingShare.expiresAt).toLocaleDateString()}`
                         : "no expiry"}
                     </span>
+                    {existingLimitsText && <span>· {existingLimitsText}</span>}
                   </div>
+                  {existingShareUrl && <ShareQrCode url={existingShareUrl} />}
                 </div>
               )}
             </div>
@@ -755,11 +869,12 @@ function ShareLinkDialogInner({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Access mode
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-mode`}>Access mode</FieldLabel>
               {resolvedTargetKind === "object" ? (
-                <div className="flex h-8 items-center rounded-md border border-input bg-muted/40 px-2.5 font-mono text-xs text-muted-foreground">
+                <div
+                  id={`${fieldId}-mode`}
+                  className="flex h-8 items-center rounded-md border border-input bg-muted/40 px-2.5 font-mono text-xs text-muted-foreground"
+                >
                   Download only
                 </div>
               ) : (
@@ -772,6 +887,7 @@ function ShareLinkDialogInner({
                   }}
                 >
                   <SelectTrigger
+                    id={`${fieldId}-mode`}
                     size="sm"
                     aria-label="Access mode"
                     className="h-8 w-full font-mono text-xs"
@@ -813,11 +929,63 @@ function ShareLinkDialogInner({
             </div>
           </div>
 
+          {resolvedTargetKind === "folder" && mode !== "download" && (
+            <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                Upload limits
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="share-max-file-size"
+                    className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground"
+                  >
+                    Max file size (MB)
+                  </label>
+                  <Input
+                    id="share-max-file-size"
+                    mono
+                    type="number"
+                    min={1}
+                    max={MAX_FILE_SIZE_MB}
+                    step="any"
+                    value={maxFileSizeMb}
+                    onChange={(e) => setMaxFileSizeMb(e.target.value)}
+                    placeholder="No limit (5 GB)"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="share-allowed-types"
+                    className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground"
+                  >
+                    Allowed types
+                  </label>
+                  <Input
+                    id="share-allowed-types"
+                    mono
+                    value={allowedTypes}
+                    onChange={(e) => setAllowedTypes(e.target.value)}
+                    placeholder="Any type, e.g. .pdf, .jpg"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Uploads never replace existing files: duplicates are saved as “name (2).ext”. Kova
+                sets the stored file type, so uploaded HTML or SVG is never served as a web page.
+              </p>
+            </div>
+          )}
+
           <div className="space-y-1.5">
-            <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-              Expires
-            </label>
-            <div className="flex flex-wrap gap-1.5">
+            <FieldLabel id={`${fieldId}-expires`} asChild>
+              <span>Expires</span>
+            </FieldLabel>
+            <div
+              role="group"
+              aria-labelledby={`${fieldId}-expires`}
+              className="flex flex-wrap gap-1.5"
+            >
               {(isEdit ? EDIT_EXPIRY_OPTIONS : CREATE_EXPIRY_OPTIONS).map((opt) => {
                 const active = expiryPreset === opt.id;
 
@@ -827,6 +995,7 @@ function ShareLinkDialogInner({
                     type="button"
                     variant={active ? "ink" : "outline"}
                     size="xs"
+                    aria-pressed={active}
                     onClick={() => setExpiryPreset(opt.id)}
                   >
                     {opt.label}

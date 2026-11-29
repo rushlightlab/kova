@@ -13,14 +13,18 @@ import type { StorageCache } from "../cache/storage-cache";
 import type { DatabaseHandle, KovaDb } from "../db/client";
 import { connectionPermissions, connections } from "../db/schema";
 import type { KovaEnv } from "../env";
-import { clearBucketIndex, getBucketIndexStatus, reindexBucketObjects } from "../search/indexer";
+import { REINDEX_JOB_TYPE } from "../jobs/reindex-job";
+import { JobConflictError, type JobRecord, type JobRunner } from "../jobs/runner";
+import { clearBucketIndex, getBucketIndexStatus } from "../search/indexer";
 import {
   applyBucketCorsRules,
   cleanupIncompleteMultipartUploads,
   createBucketForConnection,
+  DEFAULT_MULTIPART_CLEANUP_HOURS,
   deleteBucketForConnection,
   getBucketCorsRules,
   listBucketsForConnection,
+  listIncompleteMultipartUploads,
 } from "../storage/buckets";
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
@@ -36,7 +40,7 @@ const putCorsBodySchema = z.object({
 });
 
 const cleanupMultipartBodySchema = z.object({
-  olderThanHours: z.number().min(0).max(8760).default(0),
+  olderThanHours: z.number().min(0).max(8760).default(DEFAULT_MULTIPART_CLEANUP_HOURS),
 });
 
 async function userHasConnectionPermission(
@@ -74,14 +78,25 @@ async function userHasConnectionPermission(
   });
 }
 
+function bucketActor(user: { id: string; name: string; email: string }, ipAddress: string) {
+  return {
+    actorType: "user" as const,
+    actorId: user.id,
+    actorName: user.name,
+    actorEmail: user.email,
+    ipAddress,
+  };
+}
+
 export function createBucketsRoutes(deps: {
   db: KovaDb;
   dbHandle?: DatabaseHandle;
   env: KovaEnv;
   clientPool: S3ClientPool;
   cache: StorageCache;
+  jobRunner?: JobRunner;
 }) {
-  const { db, dbHandle, env, clientPool, cache } = deps;
+  const { db, env, clientPool, cache, jobRunner } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
 
   // List buckets for a connection (cached 5m; ?refresh=1 bypasses cache)
@@ -207,9 +222,34 @@ export function createBucketsRoutes(deps: {
         baseUrl: env.KOVA_BASE_URL,
       });
 
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.create",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: {
+          cors_requested: configureCors,
+          cors_applied: result.corsApplied,
+          cors_warning: result.corsWarning ?? null,
+        },
+      });
+
       return c.json(result, 201);
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.create",
+        status: "failed",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { error_code: normalized.code },
+      });
 
       return c.json(
         {
@@ -255,11 +295,32 @@ export function createBucketsRoutes(deps: {
 
     try {
       await deleteBucketForConnection(conn, clientPool, cache, bucket);
-      await clearBucketIndex(db, connectionId, bucket);
+      const clearedIndexRows = await clearBucketIndex(db, connectionId, bucket);
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.delete",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { cleared_index_rows: clearedIndexRows },
+      });
 
       return c.json({ ok: true });
     } catch (err) {
       const normalized = normalizeS3Error(err);
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.delete",
+        status: "failed",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { error_code: normalized.code },
+      });
 
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
@@ -349,11 +410,81 @@ export function createBucketsRoutes(deps: {
     try {
       const rules = await applyBucketCorsRules(conn, clientPool, bucket, origins);
 
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.cors_update",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { origins },
+      });
+
       return c.json({ ok: true, rules });
     } catch (err) {
       // SAFETY: connections.provider is validated against ProviderKind on insert/update.
       const provider = conn.provider as ProviderKind;
       const normalized = normalizeS3Error(err, { provider, operation: "cors" });
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "bucket.cors_update",
+        status: "failed",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: { origins, error_code: normalized.code },
+      });
+
+      return c.json(
+        { error: normalized.message, code: normalized.code, hint: normalized.hint },
+        normalized.status,
+      );
+    }
+  });
+
+  // List unfinished multipart uploads with part sizes (count / size for the cleanup UI)
+  app.get("/:connectionId/:bucket/multipart-uploads", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const connectionId = c.req.param("connectionId");
+    const bucket = c.req.param("bucket");
+
+    const allowed = await userHasConnectionPermission(
+      db,
+      currentUser,
+      connectionId,
+      "buckets:manage",
+      bucket,
+    );
+
+    if (!allowed) {
+      return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
+    }
+
+    const [conn] = await db
+      .select()
+      .from(connections)
+      .where(eq(connections.id, connectionId))
+      .limit(1);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    const hoursRaw = Number.parseFloat(c.req.query("olderThanHours") ?? "");
+
+    const olderThanHours =
+      Number.isFinite(hoursRaw) && hoursRaw >= 0 ? hoursRaw : DEFAULT_MULTIPART_CLEANUP_HOURS;
+
+    try {
+      const summary = await listIncompleteMultipartUploads(conn, clientPool, bucket, {
+        olderThanHours,
+      });
+
+      return c.json({ ...summary, olderThanHours });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
 
       return c.json(
         { error: normalized.message, code: normalized.code, hint: normalized.hint },
@@ -392,7 +523,10 @@ export function createBucketsRoutes(deps: {
 
     const body = await c.req.json().catch(() => ({}));
     const parsed = cleanupMultipartBodySchema.safeParse(body);
-    const olderThanHours = parsed.success ? parsed.data.olderThanHours : 0;
+
+    const olderThanHours = parsed.success
+      ? parsed.data.olderThanHours
+      : DEFAULT_MULTIPART_CLEANUP_HOURS;
 
     try {
       const result = await cleanupIncompleteMultipartUploads(
@@ -401,6 +535,21 @@ export function createBucketsRoutes(deps: {
         bucket,
         olderThanHours,
       );
+
+      await recordActivity(db, {
+        category: "connection",
+        action: "multipart.cleanup",
+        status: result.failed > 0 ? "failed" : "ok",
+        ...bucketActor(currentUser, c.get("clientIp")),
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        metadata: {
+          older_than_hours: olderThanHours,
+          aborted: result.aborted,
+          failed: result.failed,
+        },
+      });
 
       return c.json(result);
     } catch (err) {
@@ -436,7 +585,8 @@ export function createBucketsRoutes(deps: {
     return c.json(status);
   });
 
-  // Trigger opt-in FTS5 trigram bucket reindex
+  // Start a background FTS5 trigram reindex job (Admin or bucket-wide objects:edit).
+  // `?wait=1` keeps the legacy synchronous response for scripts (up to ~100s).
   app.post("/:connectionId/:bucket/reindex", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const connectionId = c.req.param("connectionId");
@@ -446,16 +596,26 @@ export function createBucketsRoutes(deps: {
       db,
       currentUser,
       connectionId,
-      "objects:read",
+      "objects:edit",
       bucket,
     );
 
     if (!allowed) {
-      return c.json({ error: "Permission denied", code: "FORBIDDEN" }, 403);
+      return c.json(
+        {
+          error: "Reindexing needs edit access to the whole bucket",
+          code: "FORBIDDEN",
+        },
+        403,
+      );
+    }
+
+    if (!jobRunner) {
+      return c.json({ error: "Background jobs are unavailable", code: "JOBS_DISABLED" }, 503);
     }
 
     const [conn] = await db
-      .select()
+      .select({ id: connections.id, name: connections.name })
       .from(connections)
       .where(eq(connections.id, connectionId))
       .limit(1);
@@ -464,37 +624,53 @@ export function createBucketsRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
+    let job: JobRecord;
+
     try {
-      const client = clientPool.getClient(conn);
-      const result = await reindexBucketObjects(db, client, connectionId, bucket, dbHandle);
-      cache.invalidateBucketObjects(connectionId, bucket);
-
-      await recordActivity(db, {
-        category: "connection",
-        action: "bucket.reindex",
-        actorType: "user",
-        actorId: currentUser.id,
-        actorName: currentUser.name,
-        actorEmail: currentUser.email,
-        connectionId,
-        connectionName: conn.name,
-        bucket,
-        ipAddress: c.get("clientIp"),
-        metadata: {
-          indexed_count: result.indexedCount,
-          duration_ms: result.durationMs,
-        },
+      job = await jobRunner.enqueue({
+        type: REINDEX_JOB_TYPE,
+        params: { connectionId, bucket, connectionName: conn.name },
+        actor: { ...currentUser, ipAddress: c.get("clientIp") },
       });
-
-      return c.json(result);
     } catch (err) {
-      const normalized = normalizeS3Error(err);
+      if (err instanceof JobConflictError) {
+        const existing = await jobRunner.get(err.existingJobId);
 
+        return c.json(
+          {
+            error: "This bucket is already being reindexed",
+            code: err.code,
+            job: existing,
+          },
+          409,
+        );
+      }
+
+      throw err;
+    }
+
+    if (c.req.query("wait") !== "1") {
+      return c.json({ job }, 202);
+    }
+
+    const finished = (await jobRunner.waitFor(job.id, 100_000)) ?? job;
+
+    if (finished.status === "succeeded") {
+      return c.json({
+        indexedCount: Number(finished.result?.["indexedCount"] ?? 0),
+        durationMs: Number(finished.result?.["durationMs"] ?? 0),
+        job: finished,
+      });
+    }
+
+    if (finished.status === "failed") {
       return c.json(
-        { error: normalized.message, code: normalized.code, hint: normalized.hint },
-        normalized.status,
+        { error: finished.error ?? "Reindex failed", code: "JOB_FAILED", job: finished },
+        502,
       );
     }
+
+    return c.json({ job: finished }, 202);
   });
 
   return app;

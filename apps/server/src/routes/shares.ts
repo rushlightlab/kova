@@ -1,5 +1,10 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import {
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  type GetObjectCommandOutput,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
@@ -16,6 +21,9 @@ import {
 } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { deriveShareCookieKey, shareCookieVerifyKeys } from "../auth/secrets";
+import { hashLegacyShareTokens, hashShareToken, revealShareToken } from "../auth/share-tokens";
+import type { SecretCrypto } from "../crypto/aes";
 import { eq as eqShare } from "drizzle-orm";
 import {
   ruleMatchesScope as shareRuleMatchesScope,
@@ -35,6 +43,16 @@ import {
 } from "../http/table-query";
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
+import { objectExists } from "../storage/object-exists";
+import { createZipStream, MAX_ZIP_TOTAL_BYTES } from "../storage/zip-stream";
+import {
+  fileExtension,
+  MAX_SINGLE_PUT_BYTES,
+  normalizeAllowedExtensions,
+  numberedKeyVariant,
+  parseAllowedExtensions,
+  resolveUploadContentType,
+} from "../storage/upload-policy";
 
 const UNLOCK_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 12;
 const MAX_FAILED_UNLOCKS_PER_SHARE = 10;
@@ -43,6 +61,10 @@ const passcodeSchema = z
   .string()
   .min(4, "Passcode must be at least 4 characters")
   .max(128, "Passcode must be 128 characters or fewer");
+
+const maxFileSizeSchema = z.number().int().min(1).max(MAX_SINGLE_PUT_BYTES).nullable().optional();
+
+const allowedExtensionsSchema = z.array(z.string().max(20)).max(50).nullable().optional();
 
 const createShareSchema = z.object({
   connectionId: z.string().min(1),
@@ -59,6 +81,8 @@ const createShareSchema = z.object({
     .nullable()
     .optional(),
   maxDownloads: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  maxFileSize: maxFileSizeSchema,
+  allowedExtensions: allowedExtensionsSchema,
 });
 
 const updateShareSchema = z.object({
@@ -72,13 +96,18 @@ const updateShareSchema = z.object({
     .nullable()
     .optional(),
   maxDownloads: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  maxFileSize: maxFileSizeSchema,
+  allowedExtensions: allowedExtensionsSchema,
 });
 
-function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string) {
+function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string, crypto: SecretCrypto) {
+  // An undecryptable copy (lost KOVA_ENCRYPTION_KEY) keeps the link working but not re-copyable
+  const token = revealShareToken(crypto, row.tokenEnc) ?? "";
+
   return {
     id: row.id,
-    token: row.token,
-    url: `${baseUrl}/s/${row.token}`,
+    token,
+    url: token ? `${baseUrl}/s/${token}` : "",
     connectionId: row.connectionId,
     bucket: row.bucket,
     prefix: row.prefix,
@@ -88,6 +117,8 @@ function toShareDto(row: typeof shareLinks.$inferSelect, baseUrl: string) {
     expiresAt: row.expiresAt,
     maxDownloads: row.maxDownloads,
     downloadCount: row.downloadCount,
+    maxFileSize: row.maxFileSize,
+    allowedExtensions: parseAllowedExtensions(row.allowedExtensions),
     createdBy: row.createdBy,
     createdAt: row.createdAt,
   };
@@ -99,8 +130,44 @@ const unlockShareSchema = z.object({
 
 const publicUploadSchema = z.object({
   filename: z.string().min(1).max(255),
-  contentType: z.string().default("application/octet-stream"),
+  size: z.number().int().min(0),
+  // Ignored: Kova chooses the stored Content-Type from the file extension
+  contentType: z.string().optional(),
 });
+
+const MAX_UNIQUE_NAME_ATTEMPTS = 20;
+const PUBLIC_LIST_PAGE_SIZE = 500;
+const MAX_PUBLIC_ZIP_FILES = 1000;
+
+type ShareRow = typeof shareLinks.$inferSelect;
+
+interface ShareUnavailable {
+  status: 404 | 410;
+  code: "NOT_FOUND" | "SHARE_EXPIRED" | "DOWNLOAD_LIMIT_REACHED";
+  error: string;
+}
+
+type ShareLookup =
+  | { share: ShareRow; unavailable: null }
+  | { share: null; unavailable: ShareUnavailable };
+
+const SHARE_REVOKED: ShareUnavailable = {
+  status: 404,
+  code: "NOT_FOUND",
+  error: "This share link does not exist or was revoked.",
+};
+
+const SHARE_EXPIRED: ShareUnavailable = {
+  status: 410,
+  code: "SHARE_EXPIRED",
+  error: "This share link has expired.",
+};
+
+const SHARE_LIMIT_REACHED: ShareUnavailable = {
+  status: 410,
+  code: "DOWNLOAD_LIMIT_REACHED",
+  error: "This share link has reached its download limit.",
+};
 
 /**
  * Strict prefix jail sanitizer: blocks `.` and `..`, leading `/`, backslashes,
@@ -196,7 +263,7 @@ function passwordFingerprint(passwordHash: string | null): string {
 
 function signUnlockCookie(
   share: { token: string; passwordHash: string | null },
-  secret: string,
+  secret: Buffer | string,
   issuedAtSec = Math.floor(Date.now() / 1000),
 ): string {
   const sig = createHmac("sha256", secret)
@@ -211,7 +278,7 @@ function signUnlockCookie(
 function verifyUnlockCookie(
   cookieVal: string | undefined,
   share: { token: string; passwordHash: string | null },
-  secret: string,
+  secrets: ReadonlyArray<Buffer | string>,
 ): boolean {
   if (!cookieVal) return false;
   const dotIdx = cookieVal.indexOf(".");
@@ -227,15 +294,22 @@ function verifyUnlockCookie(
     return false;
   }
 
-  const expected = signUnlockCookie(share, secret, issuedAtSec);
   const a = Buffer.from(cookieVal);
-  const b = Buffer.from(expected);
 
-  return a.length === b.length && timingSafeEqual(a, b);
+  return secrets.some((secret) => {
+    const b = Buffer.from(signUnlockCookie(share, secret, issuedAtSec));
+
+    return a.length === b.length && timingSafeEqual(a, b);
+  });
 }
 
-export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool: S3ClientPool }) {
-  const { db, env } = deps;
+export function createSharesRoutes(deps: {
+  db: KovaDb;
+  env: KovaEnv;
+  clientPool: S3ClientPool;
+  crypto: SecretCrypto;
+}) {
+  const { db, env, crypto } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
 
   // List shares: Admins see all; Members see links matching their shares:manage scopes
@@ -332,13 +406,15 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         if (!statusFilter.has(st)) continue;
       }
 
+      const dto = toShareDto(row, baseUrl, crypto);
+
       if (tq.q) {
-        const haystack = `${row.bucket}/${row.prefix} ${row.token} ${row.mode}`.toLowerCase();
+        const haystack = `${row.bucket}/${row.prefix} ${dto.token} ${row.mode}`.toLowerCase();
 
         if (!haystack.includes(tq.q)) continue;
       }
 
-      visible.push(toShareDto(row, baseUrl));
+      visible.push(dto);
     }
 
     const dir = tq.sortDir === "asc" ? 1 : -1;
@@ -392,6 +468,17 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
 
     const data = parsed.data;
     const rawPrefix = data.prefix.trim();
+    const allowedExtensions = normalizeAllowedExtensions(data.allowedExtensions);
+
+    if (allowedExtensions === undefined) {
+      return c.json(
+        {
+          error: "Allowed file types must be plain extensions like pdf or png",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
 
     const targetKind =
       data.targetKind ?? (rawPrefix === "" || rawPrefix.endsWith("/") ? "folder" : "object");
@@ -454,7 +541,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    const token = randomBytes(12).toString("base64url");
+    // 128-bit token; only its SHA-256 hash (lookup) and an encrypted copy are stored
+    const token = randomBytes(16).toString("base64url");
 
     const passwordHash = data.password
       ? await Bun.password.hash(data.password, { algorithm: "argon2id" })
@@ -467,7 +555,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       .insert(shareLinks)
       .values({
         id: ulid(),
-        token,
+        token: hashShareToken(token),
+        tokenEnc: crypto.encrypt(token),
         connectionId: data.connectionId,
         bucket: data.bucket,
         prefix: effectivePrefix,
@@ -476,6 +565,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         passwordHash,
         expiresAt,
         maxDownloads: data.maxDownloads ?? null,
+        maxFileSize: data.maxFileSize ?? null,
+        allowedExtensions: allowedExtensions ? JSON.stringify(allowedExtensions) : null,
         downloadCount: 0,
         createdBy: currentUser.id,
         createdAt: now,
@@ -500,6 +591,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         target_kind: targetKind,
         expires_at: expiresAt,
         password_protected: Boolean(passwordHash),
+        max_file_size: data.maxFileSize ?? null,
+        allowed_extensions: allowedExtensions,
       },
     });
 
@@ -509,13 +602,15 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
       {
         share: {
           id: created!.id,
-          token: created!.token,
-          url: `${baseUrl}/s/${created!.token}`,
+          token,
+          url: `${baseUrl}/s/${token}`,
           targetKind: created!.targetKind,
           mode: created!.mode,
           passwordProtected: Boolean(passwordHash),
           expiresAt,
           maxDownloads: created!.maxDownloads,
+          maxFileSize: created!.maxFileSize,
+          allowedExtensions,
         },
       },
       201,
@@ -621,6 +716,26 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
     const maxDownloads =
       data.maxDownloads === undefined ? existing.maxDownloads : data.maxDownloads;
 
+    const maxFileSize = data.maxFileSize === undefined ? existing.maxFileSize : data.maxFileSize;
+    const nextExtensions = normalizeAllowedExtensions(data.allowedExtensions);
+
+    if (nextExtensions === undefined) {
+      return c.json(
+        {
+          error: "Allowed file types must be plain extensions like pdf or png",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
+
+    const allowedExtensions =
+      data.allowedExtensions === undefined
+        ? existing.allowedExtensions
+        : nextExtensions
+          ? JSON.stringify(nextExtensions)
+          : null;
+
     const [updated] = await db
       .update(shareLinks)
       .set({
@@ -628,6 +743,8 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         passwordHash,
         expiresAt,
         maxDownloads,
+        maxFileSize,
+        allowedExtensions,
       })
       .where(eq(shareLinks.id, id))
       .returning();
@@ -654,12 +771,14 @@ export function createSharesRoutes(deps: { db: KovaDb; env: KovaEnv; clientPool:
         password_protected: Boolean(updated.passwordHash),
         expires_at: updated.expiresAt,
         max_downloads: updated.maxDownloads,
+        max_file_size: updated.maxFileSize,
+        allowed_extensions: parseAllowedExtensions(updated.allowedExtensions),
       },
     });
 
     const baseUrl = resolveShareBaseUrl(c.req.raw.headers, env);
 
-    return c.json({ share: toShareDto(updated, baseUrl) });
+    return c.json({ share: toShareDto(updated, baseUrl, crypto) });
   });
 
   // Revoke share link
@@ -711,78 +830,107 @@ export function createPublicSharesRoutes(deps: {
   db: KovaDb;
   env: KovaEnv;
   clientPool: S3ClientPool;
+  crypto: SecretCrypto;
 }) {
-  const { db, env, clientPool } = deps;
+  const { db, env, clientPool, crypto } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
   const isHttps = env.KOVA_BASE_URL.startsWith("https://");
+
+  const cookieSigningKey = deriveShareCookieKey(env);
+  const cookieVerifyKeys = shareCookieVerifyKeys(env);
 
   const failedUnlocks = new LRUCache<string, { count: number; resetAt: number }>({
     max: 10_000,
     ttl: 15 * 60_000,
   });
 
+  /**
+   * Loads an active share or explains why it is unavailable. Orphaned links (creator
+   * deleted, `created_by` NULL) are treated as revoked; member-created links are
+   * re-checked against the creator's current scope rules on every request.
+   */
   async function resolveActiveShare(
     token: string,
     requiredPermission?: "list" | "objects:read" | "objects:upload",
-  ) {
-    const [share] = await db.select().from(shareLinks).where(eq(shareLinks.token, token)).limit(1);
+  ): Promise<ShareLookup> {
+    let [stored] = await db
+      .select()
+      .from(shareLinks)
+      .where(eq(shareLinks.token, hashShareToken(token)))
+      .limit(1);
 
-    if (!share) return null;
-
-    if (share.expiresAt && share.expiresAt < Date.now()) return null;
-
-    if (share.maxDownloads !== null && share.downloadCount >= share.maxDownloads) {
-      return null;
-    }
-
-    // Re-check that the share creator (if a non-admin member) still holds authority over this target
-    if (share.createdBy) {
-      const [creator] = await db
-        .select()
-        .from(userTable)
-        .where(eq(userTable.id, share.createdBy))
+    // A row the startup migration has not converted yet still holds the plaintext token
+    if (!stored && token.length < 64) {
+      const [legacy] = await db
+        .select({ id: shareLinks.id })
+        .from(shareLinks)
+        .where(and(eq(shareLinks.token, token), isNull(shareLinks.tokenEnc)))
         .limit(1);
 
-      if (!creator) return null;
-
-      if (creator.role !== "admin") {
-        const memberUser = { id: creator.id, role: "member" as const };
-
-        const canManage = await hasScopePermission(db, memberUser, {
-          connectionId: share.connectionId,
-          bucket: share.bucket,
-          key: share.prefix,
-          permission: "shares:manage",
-        });
-
-        if (!canManage) return null;
-
-        const effectivePerm: ScopePermission =
-          requiredPermission === "list"
-            ? share.mode === "upload"
-              ? "objects:upload"
-              : "objects:read"
-            : (requiredPermission ?? (share.mode === "upload" ? "objects:upload" : "objects:read"));
-
-        const hasObjPerm = await hasScopePermission(db, memberUser, {
-          connectionId: share.connectionId,
-          bucket: share.bucket,
-          key: share.prefix,
-          permission: effectivePerm,
-        });
-
-        if (!hasObjPerm) return null;
+      if (legacy) {
+        await hashLegacyShareTokens(db, crypto);
+        [stored] = await db.select().from(shareLinks).where(eq(shareLinks.id, legacy.id)).limit(1);
       }
     }
 
-    return share;
+    if (!stored || !stored.createdBy) return { share: null, unavailable: SHARE_REVOKED };
+
+    // Downstream code (unlock cookie name and HMAC) works with the presented plaintext token
+    const share: ShareRow = { ...stored, token };
+
+    if (share.expiresAt && share.expiresAt < Date.now()) {
+      return { share: null, unavailable: SHARE_EXPIRED };
+    }
+
+    if (share.maxDownloads !== null && share.downloadCount >= share.maxDownloads) {
+      return { share: null, unavailable: SHARE_LIMIT_REACHED };
+    }
+
+    const [creator] = await db
+      .select()
+      .from(userTable)
+      .where(eq(userTable.id, stored.createdBy))
+      .limit(1);
+
+    if (!creator) return { share: null, unavailable: SHARE_REVOKED };
+
+    if (creator.role !== "admin") {
+      const memberUser = { id: creator.id, role: "member" as const };
+
+      const canManage = await hasScopePermission(db, memberUser, {
+        connectionId: share.connectionId,
+        bucket: share.bucket,
+        key: share.prefix,
+        permission: "shares:manage",
+      });
+
+      if (!canManage) return { share: null, unavailable: SHARE_REVOKED };
+
+      const effectivePerm: ScopePermission =
+        requiredPermission === "list"
+          ? share.mode === "upload"
+            ? "objects:upload"
+            : "objects:read"
+          : (requiredPermission ?? (share.mode === "upload" ? "objects:upload" : "objects:read"));
+
+      const hasObjPerm = await hasScopePermission(db, memberUser, {
+        connectionId: share.connectionId,
+        bucket: share.bucket,
+        key: share.prefix,
+        permission: effectivePerm,
+      });
+
+      if (!hasObjPerm) return { share: null, unavailable: SHARE_REVOKED };
+    }
+
+    return { share, unavailable: null };
   }
 
   function isUnlocked(c: Context, share: typeof shareLinks.$inferSelect) {
     if (!share.passwordHash) return true;
     const cookieVal = getCookie(c, `kova_share_${share.token}`);
 
-    return verifyUnlockCookie(cookieVal, share, env.KOVA_ENCRYPTION_KEY);
+    return verifyUnlockCookie(cookieVal, share, cookieVerifyKeys);
   }
 
   function folderBasePrefix(share: typeof shareLinks.$inferSelect): string {
@@ -791,14 +939,54 @@ export function createPublicSharesRoutes(deps: {
     return share.prefix.endsWith("/") ? share.prefix : `${share.prefix}/`;
   }
 
+  /** Atomically counts one download; false when a concurrent request used the last slot. */
+  async function reserveDownloadSlot(shareId: string): Promise<boolean> {
+    const reserved = await db
+      .update(shareLinks)
+      .set({ downloadCount: sql`${shareLinks.downloadCount} + 1` })
+      .where(
+        and(
+          eq(shareLinks.id, shareId),
+          or(
+            isNull(shareLinks.maxDownloads),
+            lt(shareLinks.downloadCount, shareLinks.maxDownloads),
+          ),
+        ),
+      )
+      .returning({ id: shareLinks.id });
+
+    return reserved.length > 0;
+  }
+
+  async function recordShareDownload(
+    c: Context,
+    share: ShareRow,
+    conn: { id: string; name: string },
+    key: string,
+    kind: "file" | "zip",
+    extra: Record<string, number> = {},
+  ) {
+    await recordActivity(db, {
+      category: "share",
+      action: "share.download",
+      actorType: "share_link",
+      actorId: share.id,
+      actorName: `share:${share.id.slice(0, 8)}`,
+      connectionId: conn.id,
+      connectionName: conn.name,
+      bucket: share.bucket,
+      key,
+      ipAddress: c.get("clientIp"),
+      metadata: { token_id: share.id, downloaded_key: key, download_kind: kind, ...extra },
+    });
+  }
+
   // Public share metadata & prefix-jailed object listing
   app.get("/:token", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "list");
+    const { share, unavailable } = await resolveActiveShare(token, "list");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired", code: "NOT_FOUND" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     // Zero filename or bucket leakage before password unlock
     if (!isUnlocked(c, share)) {
@@ -809,6 +997,14 @@ export function createPublicSharesRoutes(deps: {
       });
     }
 
+    const uploadLimits =
+      share.mode === "download"
+        ? null
+        : {
+            maxFileSize: share.maxFileSize,
+            allowedExtensions: parseAllowedExtensions(share.allowedExtensions),
+          };
+
     // Blind dropzone: upload-only links do not list existing filenames in the bucket/prefix
     if (share.mode === "upload") {
       return c.json({
@@ -816,6 +1012,7 @@ export function createPublicSharesRoutes(deps: {
         mode: share.mode,
         targetKind: share.targetKind,
         expiresAt: share.expiresAt,
+        upload: uploadLimits,
         subPath: "",
         prefixes: [],
         objects: [],
@@ -881,26 +1078,31 @@ export function createPublicSharesRoutes(deps: {
       const basePrefix = folderBasePrefix(share);
       const fullPrefix = `${basePrefix}${safeSub}`;
 
+      const continuationToken = c.req.query("continuationToken")?.slice(0, 2048) || undefined;
+
       const res = await client.send(
         new ListObjectsV2Command({
           Bucket: share.bucket,
           Prefix: fullPrefix || undefined,
           Delimiter: "/",
-          MaxKeys: 500,
+          MaxKeys: PUBLIC_LIST_PAGE_SIZE,
+          ContinuationToken: continuationToken,
         }),
       );
 
-      const stripBase = (k: string) => (k.startsWith(basePrefix) ? k.slice(basePrefix.length) : k);
+      const stripBase = (k: string) => k.slice(basePrefix.length);
 
       return c.json({
         locked: false,
         mode: share.mode,
         targetKind: share.targetKind,
         expiresAt: share.expiresAt,
+        upload: uploadLimits,
         subPath: safeSub,
+        nextContinuationToken: res.IsTruncated ? (res.NextContinuationToken ?? null) : null,
         prefixes: (res.CommonPrefixes ?? [])
           .map((p) => p.Prefix)
-          .filter((p): p is string => Boolean(p))
+          .filter((p): p is string => Boolean(p?.startsWith(basePrefix)))
           .map(stripBase),
         objects: (res.Contents ?? [])
           .filter((o): o is NonNullable<typeof o> & { Key: string } =>
@@ -923,11 +1125,9 @@ export function createPublicSharesRoutes(deps: {
   // Password unlock endpoint -> sets signed HttpOnly cookie
   app.post("/:token/unlock", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "list");
+    const { share, unavailable } = await resolveActiveShare(token, "list");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     const now = Date.now();
     const failEntry = failedUnlocks.get(share.id);
@@ -980,7 +1180,7 @@ export function createPublicSharesRoutes(deps: {
 
     failedUnlocks.delete(share.id);
 
-    setCookie(c, `kova_share_${share.token}`, signUnlockCookie(share, env.KOVA_ENCRYPTION_KEY), {
+    setCookie(c, `kova_share_${share.token}`, signUnlockCookie(share, cookieSigningKey), {
       httpOnly: true,
       sameSite: "Lax",
       secure: isHttps,
@@ -994,11 +1194,9 @@ export function createPublicSharesRoutes(deps: {
   // Prefix-jailed download (atomic reservation; single-use proxy stream when capped, else 302 presign)
   app.get("/:token/download", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "objects:read");
+    const { share, unavailable } = await resolveActiveShare(token, "objects:read");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     if (share.mode === "upload") {
       return c.json({ error: "Downloads are disabled on this link" }, 403);
@@ -1045,72 +1243,61 @@ export function createPublicSharesRoutes(deps: {
       return c.json({ error: "Share target unavailable" }, 404);
     }
 
-    // Atomically reserve a download slot before issuing the object or presigned URL
-    const reserved = await db
-      .update(shareLinks)
-      .set({ downloadCount: sql`${shareLinks.downloadCount} + 1` })
-      .where(
-        and(
-          eq(shareLinks.id, share.id),
-          or(
-            isNull(shareLinks.maxDownloads),
-            lt(shareLinks.downloadCount, shareLinks.maxDownloads),
-          ),
-        ),
-      )
-      .returning({ id: shareLinks.id });
-
-    if (reserved.length === 0) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
-
-    await recordActivity(db, {
-      category: "share",
-      action: "share.download",
-      actorType: "share_link",
-      actorId: share.id,
-      actorName: `share:${share.id.slice(0, 8)}`,
-      connectionId: conn.id,
-      connectionName: conn.name,
-      bucket: share.bucket,
-      key: fullKey,
-      ipAddress: c.get("clientIp"),
-      metadata: { token_id: share.id, downloaded_key: fullKey },
-    });
-
     const client = clientPool.getClient(conn);
     const filename = sanitizeDispositionFilename(fullKey.split("/").pop() || "download");
 
-    // For download-capped shares, stream directly through Kova so one counted download equals one fetch
+    // For download-capped shares, stream directly through Kova so one counted download equals one
+    // fetch. The slot is reserved only once GetObject succeeded, so missing files never use it up.
     if (share.maxDownloads !== null) {
+      let obj: GetObjectCommandOutput;
+
       try {
-        const obj = await client.send(
-          new GetObjectCommand({
-            Bucket: share.bucket,
-            Key: fullKey,
-          }),
-        );
-
-        const headers = new Headers();
-        headers.set("Content-Type", "application/octet-stream");
-        headers.set("Content-Disposition", `attachment; filename="${filename}"`);
-        headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.set("Cache-Control", "no-store");
-
-        if (obj.ContentLength !== undefined) {
-          headers.set("Content-Length", String(obj.ContentLength));
-        }
-
-        const bodyStream = obj.Body ? obj.Body.transformToWebStream() : null;
-
-        return new Response(bodyStream, { status: 200, headers });
+        obj = await client.send(new GetObjectCommand({ Bucket: share.bucket, Key: fullKey }));
       } catch (err) {
         const normalized = normalizeS3Error(err);
 
         return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
       }
+
+      const bodyStream = obj.Body ? obj.Body.transformToWebStream() : null;
+
+      if (!(await reserveDownloadSlot(share.id))) {
+        await bodyStream?.cancel().catch(() => {});
+
+        return c.json(SHARE_LIMIT_REACHED, SHARE_LIMIT_REACHED.status);
+      }
+
+      await recordShareDownload(c, share, conn, fullKey, "file");
+
+      const headers = new Headers();
+      headers.set("Content-Type", "application/octet-stream");
+      headers.set("Content-Disposition", `attachment; filename="${filename}"`);
+      headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("Cache-Control", "no-store");
+
+      if (obj.ContentLength !== undefined) {
+        headers.set("Content-Length", String(obj.ContentLength));
+      }
+
+      return new Response(bodyStream, { status: 200, headers });
     }
+
+    try {
+      if (!(await objectExists(client, share.bucket, fullKey))) {
+        return c.json({ error: "File not found", code: "NOT_FOUND" }, 404);
+      }
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (!(await reserveDownloadSlot(share.id))) {
+      return c.json(SHARE_LIMIT_REACHED, SHARE_LIMIT_REACHED.status);
+    }
+
+    await recordShareDownload(c, share, conn, fullKey, "file");
 
     const url = await getSignedUrl(
       client,
@@ -1125,14 +1312,116 @@ export function createPublicSharesRoutes(deps: {
     return c.redirect(url, 302);
   });
 
+  // Streamed ZIP of a shared folder (or one of its sub-folders); counts as one download
+  app.get("/:token/zip", async (c) => {
+    const token = c.req.param("token");
+    const { share, unavailable } = await resolveActiveShare(token, "objects:read");
+
+    if (!share) return c.json(unavailable, unavailable.status);
+
+    if (share.mode === "upload" || share.targetKind === "object") {
+      return c.json({ error: "ZIP downloads are not available on this link" }, 403);
+    }
+
+    if (!isUnlocked(c, share)) {
+      return c.json({ error: "Passcode required", code: "LOCKED" }, 401);
+    }
+
+    const safeSub = sanitizeShareSubPath(c.req.query("subPath") ?? "");
+
+    if (safeSub === null || (safeSub !== "" && !safeSub.endsWith("/"))) {
+      return c.json({ error: "Invalid path", code: "INVALID_PATH" }, 400);
+    }
+
+    const [conn] = await db
+      .select()
+      .from(connections)
+      .where(eq(connections.id, share.connectionId))
+      .limit(1);
+
+    if (!conn) {
+      return c.json({ error: "Share target unavailable" }, 404);
+    }
+
+    const client = clientPool.getClient(conn);
+    const zipRoot = `${folderBasePrefix(share)}${safeSub}`;
+    const entries: Array<{ key: string; name: string }> = [];
+    let totalBytes = 0;
+
+    try {
+      let continuationToken: string | undefined;
+
+      do {
+        const res = await client.send(
+          new ListObjectsV2Command({
+            Bucket: share.bucket,
+            Prefix: zipRoot || undefined,
+            MaxKeys: 1000,
+            ContinuationToken: continuationToken,
+          }),
+        );
+
+        for (const obj of res.Contents ?? []) {
+          if (!obj.Key || obj.Key.endsWith("/") || !obj.Key.startsWith(zipRoot)) continue;
+
+          entries.push({ key: obj.Key, name: obj.Key.slice(zipRoot.length) });
+          totalBytes += obj.Size ?? 0;
+        }
+
+        if (entries.length > MAX_PUBLIC_ZIP_FILES || totalBytes > MAX_ZIP_TOTAL_BYTES) {
+          return c.json(
+            {
+              error: `This folder is too large to download as one ZIP (limit ${MAX_PUBLIC_ZIP_FILES} files / 512 MiB).`,
+              code: "PAYLOAD_TOO_LARGE",
+            },
+            413,
+          );
+        }
+
+        continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+      } while (continuationToken);
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (entries.length === 0) {
+      return c.json({ error: "This folder is empty", code: "NOT_FOUND" }, 404);
+    }
+
+    if (!(await reserveDownloadSlot(share.id))) {
+      return c.json(SHARE_LIMIT_REACHED, SHARE_LIMIT_REACHED.status);
+    }
+
+    await recordShareDownload(c, share, conn, zipRoot, "zip", {
+      files_count: entries.length,
+      size_bytes: totalBytes,
+    });
+
+    const folderName = zipRoot.replace(/\/+$/, "").split("/").pop() || share.bucket;
+
+    const filename = sanitizeDispositionFilename(
+      `${folderName}.zip`.replace(/[^A-Za-z0-9._ -]/g, "_"),
+    );
+
+    return new Response(createZipStream({ client, bucket: share.bucket, entries }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  });
+
   // Prefix-jailed public upload presign (for mode: upload | both on folder shares)
   app.post("/:token/upload-url", async (c) => {
     const token = c.req.param("token");
-    const share = await resolveActiveShare(token, "objects:upload");
+    const { share, unavailable } = await resolveActiveShare(token, "objects:upload");
 
-    if (!share) {
-      return c.json({ error: "Share link not found or expired" }, 404);
-    }
+    if (!share) return c.json(unavailable, unavailable.status);
 
     if (share.mode === "download" || share.targetKind === "object") {
       return c.json({ error: "Uploads are disabled on this link" }, 403);
@@ -1151,14 +1440,39 @@ export function createPublicSharesRoutes(deps: {
 
     const safeName = sanitizeShareSubPath(parsed.data.filename);
 
-    if (!safeName) {
+    if (!safeName || safeName.endsWith("/")) {
       return c.json({ error: "Invalid filename", code: "INVALID_PATH" }, 400);
     }
 
-    const basePrefix = folderBasePrefix(share);
-    const fullKey = `${basePrefix}${safeName}`;
+    const allowedExtensions = parseAllowedExtensions(share.allowedExtensions);
 
-    if (!isSafeObjectKey(fullKey)) {
+    if (allowedExtensions && !allowedExtensions.includes(fileExtension(safeName))) {
+      return c.json(
+        {
+          error: `This link only accepts: ${allowedExtensions.map((e) => `.${e}`).join(", ")}`,
+          code: "FILE_TYPE_NOT_ALLOWED",
+        },
+        415,
+      );
+    }
+
+    const sizeCap = Math.min(share.maxFileSize ?? MAX_SINGLE_PUT_BYTES, MAX_SINGLE_PUT_BYTES);
+
+    if (parsed.data.size > sizeCap) {
+      return c.json(
+        {
+          error: "File exceeds this link's size limit",
+          code: "FILE_TOO_LARGE",
+          maxFileSize: sizeCap,
+        },
+        413,
+      );
+    }
+
+    const basePrefix = folderBasePrefix(share);
+    const requestedKey = `${basePrefix}${safeName}`;
+
+    if (!isSafeObjectKey(requestedKey)) {
       return c.json({ error: "Invalid filename", code: "INVALID_PATH" }, 400);
     }
 
@@ -1173,15 +1487,52 @@ export function createPublicSharesRoutes(deps: {
     }
 
     const client = clientPool.getClient(conn);
+    let fullKey: string | null = null;
 
+    // Never overwrite: pick the first free "name (n).ext" variant. The signed If-None-Match
+    // header below closes the remaining race on providers that honor conditional writes.
+    try {
+      for (let attempt = 0; attempt < MAX_UNIQUE_NAME_ATTEMPTS && !fullKey; attempt++) {
+        const candidate =
+          attempt === 0 ? requestedKey : numberedKeyVariant(requestedKey, attempt + 1);
+
+        if (!(await objectExists(client, share.bucket, candidate))) {
+          fullKey = candidate;
+        }
+      }
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (!fullKey || !isSafeObjectKey(fullKey)) {
+      return c.json(
+        {
+          error: "A file with this name already exists. Rename it and try again.",
+          code: "CONFLICT",
+        },
+        409,
+      );
+    }
+
+    const contentType = resolveUploadContentType(fullKey);
+
+    // Signed headers: the browser must send exactly this Content-Type, Content-Length and
+    // If-None-Match, so the uploader cannot change the type, the size, or replace an object.
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({
         Bucket: share.bucket,
         Key: fullKey,
-        ContentType: parsed.data.contentType,
+        ContentType: contentType,
+        ContentLength: parsed.data.size,
+        IfNoneMatch: "*",
       }),
-      { expiresIn: 600 },
+      {
+        expiresIn: 600,
+        signableHeaders: new Set(["content-type", "content-length", "if-none-match"]),
+      },
     );
 
     await recordActivity(db, {
@@ -1195,10 +1546,25 @@ export function createPublicSharesRoutes(deps: {
       bucket: share.bucket,
       key: fullKey,
       ipAddress: c.get("clientIp"),
-      metadata: { token_id: share.id },
+      metadata: {
+        token_id: share.id,
+        size_bytes: parsed.data.size,
+        content_type: contentType,
+        renamed: fullKey !== requestedKey,
+      },
     });
 
-    return c.json({ url, key: fullKey });
+    const storedName = fullKey.slice(basePrefix.length);
+
+    return c.json({
+      url,
+      key: storedName,
+      renamed: fullKey !== requestedKey,
+      headers: {
+        "Content-Type": contentType,
+        "If-None-Match": "*",
+      },
+    });
   });
 
   return app;

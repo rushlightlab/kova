@@ -31,6 +31,22 @@ function parseCidr(entry: string): CidrRange | null {
   return { base: (base & mask) >>> 0, mask };
 }
 
+/**
+ * Internal header carrying Kova's resolved client IP into Better Auth. Kova always
+ * overwrites it, so a value sent by the client is never trusted.
+ */
+export const CLIENT_IP_HEADER = "x-kova-client-ip";
+
+/** Copies `headers`, dropping any client-sent {@link CLIENT_IP_HEADER} and setting the resolved IP. */
+export function withClientIpHeader(headers: Headers, clientIp: string | null | undefined): Headers {
+  const next = new Headers(headers);
+  next.delete(CLIENT_IP_HEADER);
+
+  if (clientIp && clientIp !== "unknown") next.set(CLIENT_IP_HEADER, clientIp);
+
+  return next;
+}
+
 export interface ClientIpResolver {
   resolve: (headers: Headers, directPeerIp?: string | null) => string;
 }

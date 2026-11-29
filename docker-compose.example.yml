@@ -7,7 +7,7 @@
 
 services:
   kova:
-    image: ghcr.io/rushlightlab/kova:0.1.0
+    image: ghcr.io/rushlightlab/kova:0.1
     container_name: kova
     restart: unless-stopped
     read_only: true

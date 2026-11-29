@@ -1,4 +1,4 @@
-import { count, eq } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { KovaDb } from "../db/client";
 import { user } from "../db/schema";
 
@@ -13,10 +13,13 @@ export class LastAdminConflictError extends Error {
 }
 
 /**
- * Counts how many active Admin accounts exist in the database.
+ * Counts how many active (not disabled) Admin accounts exist in the database.
  */
 export async function countAdmins(db: KovaDb): Promise<number> {
-  const rows = await db.select({ total: count() }).from(user).where(eq(user.role, "admin"));
+  const rows = await db
+    .select({ total: count() })
+    .from(user)
+    .where(and(eq(user.role, "admin"), eq(user.disabled, false)));
 
   return rows[0]?.total ?? 0;
 }
@@ -27,12 +30,13 @@ export async function countAdmins(db: KovaDb): Promise<number> {
  */
 export async function assertNotLastAdmin(db: KovaDb, targetUserId: string): Promise<void> {
   const [target] = await db
-    .select({ id: user.id, role: user.role })
+    .select({ id: user.id, role: user.role, disabled: user.disabled })
     .from(user)
     .where(eq(user.id, targetUserId))
     .limit(1);
 
-  if (!target || target.role !== "admin") {
+  // Disabled admins don't count toward the active-admin total, so removing one never strands the instance.
+  if (!target || target.role !== "admin" || target.disabled) {
     return;
   }
 
@@ -41,4 +45,13 @@ export async function assertNotLastAdmin(db: KovaDb, targetUserId: string): Prom
   if (adminTotal <= 1) {
     throw new LastAdminConflictError();
   }
+}
+
+/**
+ * SQL predicate that is true only while more than one active Admin exists. Used inside the same
+ * UPDATE/DELETE statement that demotes or removes an Admin, so concurrent requests cannot
+ * both pass a separate check-then-act count and leave the instance with zero Admins.
+ */
+export function moreThanOneAdminSql() {
+  return sql`(SELECT count(*) FROM ${user} WHERE ${user.role} = 'admin' AND ${user.disabled} = 0) > 1`;
 }

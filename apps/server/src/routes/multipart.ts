@@ -2,6 +2,7 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
+  HeadObjectCommand,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -11,6 +12,7 @@ import { z } from "zod";
 import { isSafeObjectKey } from "@kova/shared";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
+import { checkOverwriteAllowed } from "../auth/overwrite-guard";
 import { hasScopePermission } from "../auth/rbac-check";
 import type { StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
@@ -39,7 +41,8 @@ const completeMultipartSchema = z.object({
   bucket: z.string().min(1),
   key: z.string().min(1),
   uploadId: z.string().min(1),
-  size: z.number().int().min(0).default(0),
+  // Accepted for older clients but ignored: the server HEADs the completed object instead
+  size: z.number().int().min(0).optional(),
   parts: z
     .array(
       z.object({
@@ -55,6 +58,20 @@ const abortMultipartSchema = z.object({
   bucket: z.string().min(1),
   key: z.string().min(1),
   uploadId: z.string().min(1),
+});
+
+/**
+ * Largest part accepted by the proxied part endpoint. Stays below Bun's 128 MiB
+ * `maxRequestBodySize` so each part is one bounded, streamed request.
+ */
+export const MAX_PROXY_PART_BYTES = 100 * 1024 * 1024;
+
+const proxyPartQuerySchema = z.object({
+  connectionId: z.string().min(1),
+  bucket: z.string().min(1),
+  key: z.string().min(1),
+  uploadId: z.string().min(1),
+  partNumber: z.coerce.number().int().min(1).max(10_000),
 });
 
 function parentPrefixOf(key: string): string {
@@ -113,9 +130,22 @@ export function createMultipartRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    try {
-      const client = clientPool.getClient(conn);
+    const client = clientPool.getClient(conn);
 
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
+    try {
       const res = await client.send(
         new CreateMultipartUploadCommand({
           Bucket: bucket,
@@ -180,6 +210,93 @@ export function createMultipartRoutes(deps: {
     return c.json({ url, partNumber });
   });
 
+  // Proxied part upload for proxy-mode connections (no bucket CORS): streams one part through
+  // Kova to UploadPart so files larger than a single proxied PUT can still be uploaded
+  app.put("/proxy-part", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+
+    const parsed = proxyPartQuerySchema.safeParse({
+      connectionId: c.req.query("connectionId"),
+      bucket: c.req.query("bucket"),
+      key: c.req.query("key"),
+      uploadId: c.req.query("uploadId"),
+      partNumber: c.req.query("partNumber"),
+    });
+
+    if (!parsed.success) {
+      return c.json({ error: "Invalid part upload request", code: "VALIDATION_ERROR" }, 400);
+    }
+
+    const { connectionId, bucket, key, uploadId, partNumber } = parsed.data;
+
+    if (!isSafeObjectKey(key)) {
+      return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
+    }
+
+    const contentLength = Number(c.req.header("content-length"));
+
+    if (!Number.isInteger(contentLength) || contentLength <= 0) {
+      return c.json({ error: "Content-Length is required", code: "LENGTH_REQUIRED" }, 411);
+    }
+
+    if (contentLength > MAX_PROXY_PART_BYTES) {
+      return c.json(
+        {
+          error: "Part exceeds the proxied part size limit",
+          code: "PAYLOAD_TOO_LARGE",
+          maxPartBytes: MAX_PROXY_PART_BYTES,
+        },
+        413,
+      );
+    }
+
+    const allowed = await hasScopePermission(db, currentUser, {
+      connectionId,
+      bucket,
+      key,
+      permission: "objects:upload",
+    });
+
+    if (!allowed) {
+      return c.json({ error: "Upload permission required", code: "FORBIDDEN" }, 403);
+    }
+
+    const conn = await loadConnection(connectionId);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    const body = c.req.raw.body;
+
+    if (!body) {
+      return c.json({ error: "Part body is required", code: "VALIDATION_ERROR" }, 400);
+    }
+
+    try {
+      const res = await clientPool.getClient(conn).send(
+        new UploadPartCommand({
+          Bucket: bucket,
+          Key: key,
+          UploadId: uploadId,
+          PartNumber: partNumber,
+          Body: body,
+          ContentLength: contentLength,
+        }),
+      );
+
+      if (!res.ETag) {
+        return c.json({ error: "Storage did not return a part ETag", code: "S3Error" }, 502);
+      }
+
+      return c.json({ partNumber, etag: res.ETag });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+  });
+
   app.post("/complete", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
@@ -189,7 +306,7 @@ export function createMultipartRoutes(deps: {
       return c.json({ error: "Invalid request", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, key, uploadId, parts, size } = parsed.data;
+    const { connectionId, bucket, key, uploadId, parts } = parsed.data;
 
     if (!isSafeObjectKey(key)) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
@@ -212,9 +329,23 @@ export function createMultipartRoutes(deps: {
       return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
     }
 
-    try {
-      const client = clientPool.getClient(conn);
+    const client = clientPool.getClient(conn);
 
+    // Re-check at completion: the key may have been created since the upload started
+    const overwriteDenial = await checkOverwriteAllowed(db, currentUser, client, {
+      connectionId,
+      bucket,
+      key,
+    });
+
+    if (overwriteDenial) {
+      return c.json(
+        { error: overwriteDenial.error, code: overwriteDenial.code },
+        overwriteDenial.status,
+      );
+    }
+
+    try {
       const sortedParts = [...parts]
         .sort((a, b) => a.partNumber - b.partNumber)
         .map((p) => ({ PartNumber: p.partNumber, ETag: p.etag }));
@@ -228,13 +359,25 @@ export function createMultipartRoutes(deps: {
         }),
       );
 
-      await upsertObjectIndexEntry(db, {
-        connectionId,
-        bucket,
-        key,
-        size,
-        etag: res.ETag ?? null,
-      });
+      // Index/audit the provider's view of the object, not client-reported values
+      const head = await client
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+        .catch(() => null);
+
+      const size = head?.ContentLength ?? null;
+      const etag = head?.ETag ?? res.ETag ?? null;
+
+      if (size !== null) {
+        await upsertObjectIndexEntry(db, {
+          connectionId,
+          bucket,
+          key,
+          size,
+          etag,
+          lastModified: head?.LastModified?.getTime(),
+        });
+      }
+
       cache.invalidateBucketObjects(connectionId, bucket, parentPrefixOf(key));
 
       await recordActivity(db, {
@@ -251,13 +394,13 @@ export function createMultipartRoutes(deps: {
         ipAddress: c.get("clientIp"),
         metadata: {
           size_bytes: size,
-          etag: res.ETag ?? null,
+          etag,
           parts_count: sortedParts.length,
           upload_mode: "multipart",
         },
       });
 
-      return c.json({ ok: true, etag: res.ETag ?? null, key });
+      return c.json({ ok: true, etag, key, size });
     } catch (err) {
       const normalized = normalizeS3Error(err);
 

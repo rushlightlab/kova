@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ComboboxOption } from "@/components/ui/combobox";
-import { bucketsApi } from "@/lib/api";
+import { bucketsQueryOptions } from "@/lib/queries";
 
 /**
  * Bucket picker options for one connection: the buckets the server lists, plus any
@@ -12,8 +12,7 @@ export function useBucketOptions(
   enabled = true,
 ) {
   const bucketsQuery = useQuery({
-    queryKey: ["buckets", connectionId],
-    queryFn: () => bucketsApi.list(connectionId),
+    ...bucketsQueryOptions(connectionId),
     enabled: enabled && Boolean(connectionId),
   });
 

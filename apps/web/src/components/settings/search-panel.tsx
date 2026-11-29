@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Database, Eye, HardDrive, Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -11,6 +11,7 @@ import { useServerTable } from "@/components/data-table/use-server-table";
 import { InlineError } from "@/components/inline-error";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
+import { FieldLabel } from "@/components/ui/field-label";
 import { ShortcutKbd } from "@/components/ui/kbd";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { HintTooltip } from "@/components/ui/tooltip";
@@ -382,6 +383,8 @@ function IndexBucketDialog({
   connections: ConnectionDto[];
   onIndexed: () => Promise<void>;
 }) {
+  const fieldId = useId();
+
   const [connectionId, setConnectionId] = useState(connections[0]?.id ?? "");
   const effectiveConnId = connectionId || connections[0]?.id || "";
   const [bucket, setBucket] = useState("");
@@ -427,10 +430,9 @@ function IndexBucketDialog({
         <form onSubmit={handleSubmit}>
           <div className="space-y-3 p-5">
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Connection
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-connection`}>Connection</FieldLabel>
               <Combobox
+                id={`${fieldId}-connection`}
                 aria-label="Connection"
                 options={connectionOptions}
                 value={effectiveConnId}
@@ -445,10 +447,9 @@ function IndexBucketDialog({
             </div>
 
             <div className="space-y-1">
-              <label className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                Bucket
-              </label>
+              <FieldLabel htmlFor={`${fieldId}-bucket`}>Bucket</FieldLabel>
               <Combobox
+                id={`${fieldId}-bucket`}
                 aria-label="Bucket"
                 options={bucketOptions}
                 value={effectiveBucket}

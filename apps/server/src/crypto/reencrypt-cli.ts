@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { createDatabase } from "../db/client";
 import { runAutoMigrations } from "../db/migrate";
-import { connections } from "../db/schema";
+import { connections, shareLinks } from "../db/schema";
 import { getEnv } from "../env";
 import { createSecretCrypto } from "./aes";
 
@@ -46,8 +46,26 @@ async function main() {
       }
     }
 
+    // Encrypted share-token copies (used to re-display existing share URLs)
+    const shareRows = await handle.db.select().from(shareLinks);
+    let rotatedShares = 0;
+
+    for (const row of shareRows) {
+      if (!row.tokenEnc) continue;
+
+      const token = crypto.decrypt(row.tokenEnc);
+
+      if (token.usedPreviousKey) {
+        await handle.db
+          .update(shareLinks)
+          .set({ tokenEnc: crypto.encrypt(token.plaintext) })
+          .where(eq(shareLinks.id, row.id));
+        rotatedShares++;
+      }
+    }
+
     console.log(
-      `Key rotation complete. Scanned ${rows.length} connection(s), re-encrypted ${rotated}.`,
+      `Key rotation complete. Scanned ${rows.length} connection(s), re-encrypted ${rotated}; re-encrypted ${rotatedShares} share link token(s).`,
     );
   } finally {
     await handle.close();

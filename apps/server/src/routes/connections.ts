@@ -7,6 +7,7 @@ import {
   type ConnectionCapabilities,
   type ProviderKind,
 } from "@kova/shared";
+import { recordActivity } from "../audit/writer";
 import { requireAdmin, requireAuth, type AppVariables } from "../auth/middleware";
 import type { StorageCache } from "../cache/storage-cache";
 import { maskSecret, type SecretCrypto } from "../crypto/aes";
@@ -21,11 +22,42 @@ import {
   parseTableQuery,
 } from "../http/table-query";
 import { validateEndpointUrl } from "../security/ssrf";
+import { buildRecommendedCorsRules } from "../storage/buckets";
 import type { S3ClientPool } from "../storage/client-pool";
 import { validateConnectionIcon } from "../storage/icons";
-import { probeConnectionCapabilities } from "../storage/probe";
+import { probeConnectionCapabilities, type ProbeResult } from "../storage/probe";
 
 const updateConnectionSchema = createConnectionSchema.partial();
+
+/** Outcome of the last connection test, shown as the Health column. */
+export interface ConnectionHealth {
+  ok: boolean;
+  corsConfigured: boolean | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  latencyMs: number;
+}
+
+function toConnectionHealth(probe: ProbeResult): ConnectionHealth {
+  return {
+    ok: probe.ok,
+    corsConfigured: probe.corsConfigured,
+    errorCode: probe.error?.code ?? null,
+    errorMessage: probe.error?.message ?? null,
+    latencyMs: probe.latencyMs,
+  };
+}
+
+function parseConnectionHealth(raw: string | null): ConnectionHealth | null {
+  if (!raw) return null;
+
+  try {
+    // SAFETY: last_test_json is only written from toConnectionHealth().
+    return JSON.parse(raw) as ConnectionHealth;
+  } catch {
+    return null;
+  }
+}
 
 function serializeConnection(row: typeof connections.$inferSelect, crypto: SecretCrypto) {
   let accessKeyPreview = "••••";
@@ -61,6 +93,7 @@ function serializeConnection(row: typeof connections.$inferSelect, crypto: Secre
     allowedBuckets,
     capabilities,
     lastTestedAt: row.lastTestedAt,
+    health: parseConnectionHealth(row.lastTestJson),
     accessKeyPreview,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -246,11 +279,31 @@ export function createConnectionsRoutes(deps: {
       })
       .returning();
 
+    await recordActivity(db, {
+      category: "connection",
+      action: "connection.create",
+      actorType: "user",
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      actorEmail: currentUser.email,
+      connectionId: id,
+      connectionName: data.name,
+      ipAddress: c.get("clientIp"),
+      metadata: {
+        provider: data.provider,
+        endpoint: data.endpoint ?? null,
+        region: data.region,
+        proxy_mode: data.proxyMode,
+        allowed_buckets: data.allowedBuckets ?? null,
+      },
+    });
+
     return c.json({ connection: serializeConnection(created!, crypto) }, 201);
   });
 
   // Update connection (Admin only)
   app.patch("/:id", requireAdmin(), async (c) => {
+    const currentUser = c.get("user")!;
     const id = c.req.param("id");
     const [existing] = await db.select().from(connections).where(eq(connections.id, id)).limit(1);
 
@@ -272,7 +325,14 @@ export function createConnectionsRoutes(deps: {
       );
     }
 
-    const data = parsed.data;
+    // `.partial()` keeps field defaults, so drop keys the client did not send
+    // (otherwise a PATCH of one field resets region, icon and path-style).
+    const providedKeys = new Set(body && Object(body) === body ? Object.keys(body) : []);
+
+    // SAFETY: filtering entries of the parsed object only removes optional keys.
+    const data = Object.fromEntries(
+      Object.entries(parsed.data).filter(([key]) => providedKeys.has(key)),
+    ) as typeof parsed.data;
 
     if (data.endpoint) {
       const ssrf = await validateEndpointUrl(data.endpoint, {
@@ -332,15 +392,46 @@ export function createConnectionsRoutes(deps: {
     clientPool.invalidate(id);
     cache.invalidateConnection(id);
 
+    // SAFETY: Object.keys of the typed partial update yields only its declared column keys.
+    const updateKeys = Object.keys(updates) as Array<keyof typeof updates>;
+
+    const changedFields = updateKeys
+      .filter(
+        (field) =>
+          field !== "updatedAt" &&
+          field !== "accessKeyEnc" &&
+          field !== "secretKeyEnc" &&
+          updates[field] !== existing[field],
+      )
+      .sort();
+
+    await recordActivity(db, {
+      category: "connection",
+      action: "connection.update",
+      actorType: "user",
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      actorEmail: currentUser.email,
+      connectionId: id,
+      connectionName: updated?.name ?? existing.name,
+      ipAddress: c.get("clientIp"),
+      metadata: {
+        changed: changedFields,
+        keys_rotated: Boolean(data.accessKeyId || data.secretAccessKey),
+        proxy_mode: updates.proxyMode,
+      },
+    });
+
     return c.json({ connection: serializeConnection(updated!, crypto) });
   });
 
   // Delete connection (Admin only)
   app.delete("/:id", requireAdmin(), async (c) => {
+    const currentUser = c.get("user")!;
     const id = c.req.param("id");
 
     const [existing] = await db
-      .select({ id: connections.id })
+      .select({ id: connections.id, name: connections.name, provider: connections.provider })
       .from(connections)
       .where(eq(connections.id, id))
       .limit(1);
@@ -353,6 +444,19 @@ export function createConnectionsRoutes(deps: {
     clientPool.invalidate(id);
     cache.invalidateConnection(id);
 
+    await recordActivity(db, {
+      category: "connection",
+      action: "connection.delete",
+      actorType: "user",
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      actorEmail: currentUser.email,
+      connectionId: id,
+      connectionName: existing.name,
+      ipAddress: c.get("clientIp"),
+      metadata: { provider: existing.provider },
+    });
+
     return c.json({ ok: true });
   });
 
@@ -360,6 +464,7 @@ export function createConnectionsRoutes(deps: {
   // Accepts optional unsaved form overrides (allowedBuckets, endpoint, region, forcePathStyle)
   // so testing inside the Edit modal works before clicking Save changes.
   app.post("/:id/test", requireAdmin(), async (c) => {
+    const currentUser = c.get("user")!;
     const id = c.req.param("id");
     const [conn] = await db.select().from(connections).where(eq(connections.id, id)).limit(1);
 
@@ -436,13 +541,39 @@ export function createConnectionsRoutes(deps: {
         .set({
           capabilitiesJson: JSON.stringify(probe.capabilities),
           lastTestedAt: testedAt,
+          lastTestJson: JSON.stringify(toConnectionHealth(probe)),
           updatedAt: testedAt,
         })
         .where(eq(connections.id, id));
 
       cache.invalidateBuckets(id);
 
-      return c.json({ ...probe, lastTestedAt: testedAt });
+      if (!probe.ok) {
+        await recordActivity(db, {
+          category: "connection",
+          action: "connection.test_failed",
+          status: "failed",
+          actorType: "user",
+          actorId: currentUser.id,
+          actorName: currentUser.name,
+          actorEmail: currentUser.email,
+          connectionId: id,
+          connectionName: conn.name,
+          ipAddress: c.get("clientIp"),
+          metadata: {
+            error_code: probe.error?.code ?? null,
+            error_message: probe.error?.message ?? null,
+            latency_ms: probe.latencyMs,
+          },
+        });
+      }
+
+      return c.json({
+        ...probe,
+        lastTestedAt: testedAt,
+        corsOrigin: env.KOVA_BASE_URL,
+        recommendedCors: buildRecommendedCorsRules(env.KOVA_BASE_URL),
+      });
     } finally {
       if (body) client.destroy();
     }
@@ -491,7 +622,11 @@ export function createConnectionsRoutes(deps: {
         allowedBuckets: data.allowedBuckets ?? null,
       });
 
-      return c.json(probe);
+      return c.json({
+        ...probe,
+        corsOrigin: env.KOVA_BASE_URL,
+        recommendedCors: buildRecommendedCorsRules(env.KOVA_BASE_URL),
+      });
     } finally {
       client.destroy();
     }
