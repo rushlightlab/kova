@@ -1455,6 +1455,7 @@ export function BrowserPage() {
           <InspectorPanel
             open={Boolean(inspector && inspectedKey)}
             docked={isDesktop}
+            motion={viewMode === "grid" ? "overlay" : "resize"}
             mobile={isMobile}
             objectKey={inspectedKey ?? ""}
             width={inspectorResize.width}

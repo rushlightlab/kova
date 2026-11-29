@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { INSPECTOR_SLIDE_MS, InspectorPanel } from "@/components/browser/inspector-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-function Panel({ open }: { open: boolean }) {
+function Panel({ open, motion }: { open: boolean; motion?: "resize" | "overlay" }) {
   return (
     <TooltipProvider>
       <InspectorPanel
         open={open}
         docked
+        motion={motion}
         objectKey={open ? "examples/images/sample.png" : ""}
         width={420}
         resizing={false}
@@ -46,5 +47,20 @@ describe("InspectorPanel (docked)", () => {
     rerender(<Panel open={false} />);
     expect(slot.style.width).toBe("0px");
     expect(slot).toHaveAttribute("inert");
+  });
+
+  it("overlay motion reserves the final width at once and slides the panel over the list", () => {
+    const { container, rerender } = render(<Panel open motion="overlay" />);
+    const slot = container.querySelector<HTMLElement>("[style*='width']")!;
+    const panel = screen.getByRole("separator", { name: "Resize inspector panel" }).parentElement!;
+
+    expect(slot.style.width).toBe("426px");
+    expect(slot.className).not.toContain("transition-[width]");
+    expect(panel.className).toContain("translate-x-0");
+
+    rerender(<Panel open={false} motion="overlay" />);
+    expect(slot.style.width).toBe("0px");
+    expect(panel.className).toContain("translate-x-full");
+    expect(screen.getByText("sample.png details")).toBeInTheDocument();
   });
 });

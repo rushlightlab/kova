@@ -21,6 +21,12 @@ export interface InspectorPanelProps {
   open: boolean;
   /** Docked beside the list (desktop) or in a drawer (tablet and phone). */
   docked: boolean;
+  /**
+   * How the docked panel opens and closes. `resize` animates its width so the list narrows
+   * with it (cheap for text rows). `overlay` gives the list its final width at once and slides
+   * the panel over it, so heavier layouts (grid cards, thumbnails) re-layout only once.
+   */
+  motion?: "resize" | "overlay";
   /** Phone: the drawer becomes a bottom sheet. */
   mobile?: boolean;
   objectKey: string;
@@ -39,6 +45,7 @@ export interface InspectorPanelProps {
 export function InspectorPanel({
   open,
   docked,
+  motion = "resize",
   mobile = false,
   objectKey,
   width,
@@ -101,22 +108,31 @@ export function InspectorPanel({
     );
   }
 
-  // The outer width animates; the panel inside keeps its full width and is anchored to the
-  // right edge, so it slides in instead of its contents reflowing every frame.
+  const overlay = motion === "overlay";
+
+  // The outer box reserves the panel's space in the layout; the panel inside keeps its full
+  // width, anchored to the right edge, so its contents never reflow while it moves.
+  //  - resize: the box's width animates and clips the panel as it grows or shrinks.
+  //  - overlay: the box jumps to its final width and the panel slides over the list.
   return (
     <div
       inert={!open}
       style={{ width: open ? `${width + 6}px` : "0px" }}
       className={cn(
-        "relative h-full shrink-0 overflow-hidden transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        "relative z-10 h-full shrink-0",
+        overlay
+          ? "overflow-visible"
+          : "overflow-hidden transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
         resizing && "transition-none",
       )}
     >
       <div
         style={{ width: `${width + 6}px` }}
         className={cn(
-          "absolute inset-y-0 right-0 flex transition-opacity duration-[220ms] motion-reduce:transition-none",
+          "absolute inset-y-0 right-0 flex bg-background duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          overlay ? "transition-[translate,opacity]" : "transition-opacity",
           open ? "opacity-100" : "opacity-0",
+          overlay && (open ? "translate-x-0" : "translate-x-full"),
         )}
       >
         <HintTooltip content="Drag to resize · Double-click to reset" side="left">
