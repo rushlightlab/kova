@@ -422,7 +422,7 @@ export function BrowserSidebar({
                 <div
                   key={bm.id}
                   className={cn(
-                    "group flex items-start justify-between gap-1 rounded-md px-2 py-1.5 text-xs transition-colors",
+                    "group/pin flex items-start justify-between gap-1 rounded-md px-2 py-1.5 text-xs transition-colors",
                     isActivePin
                       ? "bg-sidebar-accent text-foreground"
                       : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
@@ -448,7 +448,7 @@ export function BrowserSidebar({
                       </span>
                     </button>
                   </HintTooltip>
-                  <div className="flex shrink-0 items-center gap-0.5 pt-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                  <div className="flex shrink-0 items-center gap-0.5 pt-0.5 opacity-0 transition-opacity group-hover/pin:opacity-100 group-has-[:focus-visible]/pin:opacity-100 [@media(hover:none)]:opacity-100">
                     <HintTooltip content="Rename pin">
                       <button
                         type="button"

@@ -150,13 +150,13 @@ export function InspectorPanel({
             }}
             onDoubleClick={onResetWidth}
             className={cn(
-              "group relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
+              "group/handle relative z-20 flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-border bg-transparent transition-colors hover:bg-primary/25",
               resizing && "bg-primary/30",
             )}
           >
             <div
               className={cn(
-                "h-8 w-0.5 rounded-full bg-border transition-colors group-hover:bg-primary",
+                "h-8 w-0.5 rounded-full bg-border transition-colors group-hover/handle:bg-primary",
                 resizing && "bg-primary",
               )}
             />
