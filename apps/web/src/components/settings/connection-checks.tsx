@@ -107,7 +107,7 @@ interface CapabilityCheck {
 }
 
 /** Per-capability rows for the test results, including the browser CORS check. */
-export function capabilityChecks(probe: ProbeResultDto): CapabilityCheck[] {
+export function capabilityChecks(probe: ProbeResultDto, proxyMode = false): CapabilityCheck[] {
   const caps = probe.capabilities;
   const corsBucket = probe.discoveredBuckets[0];
 
@@ -122,8 +122,9 @@ export function capabilityChecks(probe: ProbeResultDto): CapabilityCheck[] {
           }
         : { label: "Create bucket", tone: "muted", detail: "checked on first use" };
 
-  const cors: CapabilityCheck =
-    probe.corsConfigured === true
+  const cors: CapabilityCheck = proxyMode
+    ? { label: "Browser CORS", tone: "muted", detail: "not needed (server proxy)" }
+    : probe.corsConfigured === true
       ? { label: "Browser CORS", tone: "ok", detail: `configured on ${corsBucket}` }
       : probe.corsConfigured === false
         ? { label: "Browser CORS", tone: "fail", detail: `not configured on ${corsBucket}` }
@@ -150,13 +151,13 @@ export function capabilityChecks(probe: ProbeResultDto): CapabilityCheck[] {
 }
 
 function CheckIcon({ tone }: { tone: CheckTone }) {
-  if (tone === "ok") return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />;
+  if (tone === "ok") return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />;
 
-  if (tone === "fail") return <XCircle className="h-3.5 w-3.5 text-destructive" />;
+  if (tone === "fail") return <XCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />;
 
-  if (tone === "warn") return <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />;
+  if (tone === "warn") return <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" />;
 
-  return <Minus className="h-3.5 w-3.5 text-muted-foreground" />;
+  return <Minus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
 }
 
 /**
@@ -189,7 +190,10 @@ export function ConnectionTestChecks({
 
   const [applying, setApplying] = useState(false);
   const corsJson = JSON.stringify(probe.recommendedCors ?? [], null, 2);
-  const showChecker = probe.ok && probe.corsConfigured === false;
+  const showChecker = probe.ok && probe.corsConfigured === false && !proxyMode;
+
+  const applyLabel =
+    targets.length === 1 ? `Apply to ${targets[0]}` : `Apply to ${targets.length} buckets`;
 
   const copyJson = async () => {
     try {
@@ -224,17 +228,18 @@ export function ConnectionTestChecks({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2">
       <ul className="grid gap-1" aria-label="Capability checks">
-        {capabilityChecks(probe).map((check) => (
-          <li key={check.label} className="flex items-center justify-between gap-3">
-            <span className="flex items-center gap-1.5">
+        {capabilityChecks(probe, proxyMode).map((check) => (
+          <li key={check.label} className="flex items-start justify-between gap-3">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
               <CheckIcon tone={check.tone} />
               <span>{check.label}</span>
             </span>
             <span
+              title={check.detail}
               className={cn(
-                "truncate text-right text-[10.5px]",
+                "min-w-0 text-right text-[10.5px] leading-snug break-words",
                 check.tone === "fail" ? "text-destructive" : "text-muted-foreground",
               )}
             >
@@ -245,17 +250,15 @@ export function ConnectionTestChecks({
       </ul>
 
       {showChecker && (
-        <div className="space-y-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5">
+        <div className="min-w-0 space-y-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5">
           <p className="text-[10.5px] leading-relaxed text-muted-foreground">
-            Without CORS, browser uploads and previews can&apos;t talk to storage directly.
-            {proxyMode
-              ? " Transfers already go through Kova, so this connection works as is."
-              : " Turn on Transfer files through Kova, or add this rule to the bucket:"}
+            Without CORS, browser uploads and previews can&apos;t talk to storage directly. Turn on
+            Transfer files through Kova, or add this rule to the bucket:
           </p>
-          <pre className="max-h-40 overflow-auto rounded border border-border bg-background p-2 text-[10px] leading-snug">
+          <pre className="max-h-40 max-w-full overflow-auto rounded border border-border bg-background p-2 text-[10px] leading-snug">
             {corsJson}
           </pre>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="xs" onClick={() => void copyJson()}>
               <Copy strokeWidth={1.5} className="h-3 w-3" />
               <span>Copy JSON</span>
@@ -266,7 +269,7 @@ export function ConnectionTestChecks({
                 values={targets}
                 onValuesChange={setTargets}
                 placeholder="Buckets"
-                className="h-6 w-44"
+                className="w-full sm:w-44"
               />
             )}
             <Button
@@ -274,10 +277,15 @@ export function ConnectionTestChecks({
               variant="outline"
               size="xs"
               disabled={!connectionId || targets.length === 0 || applying}
-              title={connectionId ? undefined : "Save the connection first to apply CORS"}
+              title={
+                connectionId
+                  ? targets.join(", ") || undefined
+                  : "Save the connection first to apply CORS"
+              }
+              className="min-w-0 max-w-full"
               onClick={() => void apply()}
             >
-              {applying ? "Applying…" : `Apply to ${targets.join(", ") || "buckets"}`}
+              <span className="truncate">{applying ? "Applying…" : applyLabel}</span>
             </Button>
             {!proxyMode && (
               <Button type="button" variant="ghost" size="xs" onClick={onUseProxy}>

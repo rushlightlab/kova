@@ -619,13 +619,13 @@ function ConnectionFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle className="font-display text-base font-bold">
+          <DialogTitle className="pr-7 font-display text-base font-bold break-words">
             {isEdit ? `Edit connection · ${editing.name}` : "Add storage connection"}
           </DialogTitle>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit}>
-          <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
+        <form onSubmit={handleSubmit} className="min-w-0">
+          <div className="max-h-[70vh] min-w-0 space-y-4 overflow-x-hidden overflow-y-auto p-4 sm:p-5">
             <div className="space-y-1.5">
               <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
                 Storage provider
@@ -636,14 +636,14 @@ function ConnectionFormDialog({
                     key={kind}
                     type="button"
                     onClick={() => selectProvider(kind)}
-                    className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                    className={`flex min-w-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
                       provider === kind
                         ? "border-primary bg-accent text-foreground"
                         : "border-input bg-background text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    <ProviderLogo provider={kind} className="h-3.5 w-3.5" />
-                    <span className="truncate">{PROVIDER_PRESETS[kind].label}</span>
+                    <ProviderLogo provider={kind} className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{PROVIDER_PRESETS[kind].label}</span>
                   </button>
                 ))}
               </div>
@@ -730,14 +730,14 @@ function ConnectionFormDialog({
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <FieldLabel htmlFor={`${fieldId}-buckets`}>Specific buckets</FieldLabel>
                 <span className="font-mono text-[10px] text-muted-foreground">
                   Optional — required for bucket-limited keys
                 </span>
               </div>
 
-              <div className="flex gap-1.5">
+              <div className="flex min-w-0 gap-1.5">
                 <Input
                   id={`${fieldId}-buckets`}
                   mono
@@ -783,15 +783,15 @@ function ConnectionFormDialog({
                   {allowedBuckets.map((bucket) => (
                     <span
                       key={bucket}
-                      className="inline-flex items-center gap-1.5 rounded border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-foreground"
+                      className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-foreground"
                     >
-                      <Folder strokeWidth={1.5} className="h-3 w-3 text-primary" />
-                      <span>{bucket}</span>
+                      <Folder strokeWidth={1.5} className="h-3 w-3 shrink-0 text-primary" />
+                      <span className="min-w-0 break-all">{bucket}</span>
                       <button
                         type="button"
                         onClick={() => removeBucketTag(bucket)}
                         aria-label={`Remove ${bucket}`}
-                        className="rounded text-muted-foreground transition-colors hover:text-destructive"
+                        className="shrink-0 rounded text-muted-foreground transition-colors hover:text-destructive"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -841,14 +841,14 @@ function ConnectionFormDialog({
             </div>
 
             {probeResult && (
-              <div className="space-y-2 rounded-lg border border-border bg-muted/50 p-3 font-mono text-[11px]">
-                <div className="flex items-center gap-2">
+              <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/50 p-3 font-mono text-[11px]">
+                <div className="flex min-w-0 items-start gap-2">
                   {probeResult.ok ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                   ) : (
-                    <XCircle className="h-4 w-4 shrink-0 text-destructive" />
+                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
                   )}
-                  <span className="font-medium">
+                  <span className="min-w-0 break-words font-medium">
                     {probeResult.ok
                       ? `Connected · ${probeResult.discoveredBuckets.length} bucket${probeResult.discoveredBuckets.length === 1 ? "" : "s"} discovered · ${probeResult.latencyMs}ms`
                       : (probeResult.error?.message ?? "Connection test failed")}
@@ -888,11 +888,13 @@ function ConnectionFormDialog({
                               if (pinned) removeBucketTag(b);
                               else setAllowedBuckets((prev) => [...new Set([...prev, b])]);
                             }}
-                            className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:border-primary"
+                            className="inline-flex max-w-full min-w-0 items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-left font-mono text-[10px] transition-colors hover:border-primary"
                           >
-                            <Folder className="h-2.5 w-2.5 text-primary" />
-                            <span>{b}</span>
-                            {!pinned && <Plus className="h-2.5 w-2.5 text-muted-foreground" />}
+                            <Folder className="h-2.5 w-2.5 shrink-0 text-primary" />
+                            <span className="min-w-0 break-all">{b}</span>
+                            {!pinned && (
+                              <Plus className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />
+                            )}
                           </button>
                         </HintTooltip>
                       );
@@ -914,7 +916,7 @@ function ConnectionFormDialog({
             )}
           </div>
 
-          <DialogFooter className="flex-row items-center justify-between sm:justify-between">
+          <DialogFooter className="flex-col-reverse items-stretch gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <Button
               type="button"
               variant="outline"
@@ -924,11 +926,23 @@ function ConnectionFormDialog({
             >
               {probing ? "Testing..." : "Test & detect buckets"}
             </Button>
-            <div className="flex gap-2">
-              <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            <div className="flex w-full gap-2 sm:w-auto">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="flex-1 sm:flex-none"
+                onClick={() => onOpenChange(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit" variant="signal" size="sm" disabled={saving}>
+              <Button
+                type="submit"
+                variant="signal"
+                size="sm"
+                className="flex-1 sm:flex-none"
+                disabled={saving}
+              >
                 {saving ? "Saving..." : isEdit ? "Save changes" : "Save connection"}
               </Button>
             </div>

@@ -338,11 +338,30 @@ describe("Connections health and CORS checker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use server proxy instead" }));
     expect(onUseProxy).toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Apply to kova, abraham" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply to 2 buckets" }));
 
     await waitFor(() => expect(applySpy).toHaveBeenCalledTimes(2));
     expect(applySpy).toHaveBeenNthCalledWith(1, "conn_1", "kova");
     expect(applySpy).toHaveBeenNthCalledWith(2, "conn_1", "abraham");
+  });
+
+  it("treats browser CORS as not needed when transfers use the server proxy", () => {
+    const onUseProxy = vi.fn();
+
+    renderWithClient(
+      <ConnectionTestChecks
+        probe={corsMissingProbe}
+        connectionId="conn_1"
+        proxyMode
+        defaultBuckets={["kova", "abraham"]}
+        onUseProxy={onUseProxy}
+      />,
+    );
+
+    expect(screen.getByText("not needed (server proxy)")).toBeInTheDocument();
+    expect(screen.queryByText(/Without CORS/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Apply to/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use server proxy instead" })).toBeNull();
   });
 
   it("asks to save a draft connection before applying CORS", () => {
