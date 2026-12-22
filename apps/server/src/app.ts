@@ -53,6 +53,7 @@ import { createAccountLockout, readSignInEmail } from "./security/account-lockou
 import { createRateLimiter } from "./security/rate-limit";
 import { createEndpointGuard } from "./security/ssrf";
 import { S3ClientPool } from "./storage/client-pool";
+import { ActiveZipLimiter } from "./storage/zip-download";
 
 export interface CreateAppOptions {
   env: KovaEnv;
@@ -216,6 +217,7 @@ export function createApp(options: CreateAppOptions) {
   app.use("/api/public/*", sizeLimitMiddleware(64 * 1024));
   app.use("/api/objects/zip", sizeLimitMiddleware(256 * 1024));
   app.use("/api/objects/zip-link", sizeLimitMiddleware(256 * 1024));
+  app.use("/api/objects/presign-get-batch", sizeLimitMiddleware(128 * 1024));
   app.use("/api/multipart/abort", sizeLimitMiddleware(256 * 1024));
   app.use("/api/objects/content", sizeLimitMiddleware(10 * 1024 * 1024));
   app.use("/api/connections/*/icon", sizeLimitMiddleware(128 * 1024));
@@ -321,6 +323,8 @@ export function createApp(options: CreateAppOptions) {
     app.use("/api/buckets/:connectionId/:bucket/reindex", heavyLimiter("reindex", 5, 10 * 60_000));
     app.use("/api/objects/zip", heavyLimiter("zip", 20));
     app.use("/api/objects/zip-link", heavyLimiter("zip-link", 20));
+    app.use("/api/objects/presign-get-batch", heavyLimiter("presign-batch", 240));
+    app.use("/api/objects/recursive", heavyLimiter("list-recursive", 240));
     app.use("/api/object-jobs/*", heavyLimiter("object-jobs", 60));
     app.use("/api/search", heavyLimiter("search", 120));
     app.use("/api/activity/export", heavyLimiter("activity-export", 10));
@@ -424,15 +428,33 @@ export function createApp(options: CreateAppOptions) {
       jobRunner,
     }),
   );
+  const activeZipLimiter = new ActiveZipLimiter();
+
   app.route(
     "/api/objects",
     createObjectsRoutes({
       db: dbHandle.db,
       clientPool,
       cache: storageCache,
+      zipLimits: {
+        maxFiles: env.KOVA_ZIP_MAX_FILES,
+        maxBytes: env.KOVA_ZIP_MAX_BYTES,
+      },
+      activeZipLimiter,
     }),
   );
-  app.route("/api/objects/zip-link", createZipLinkRoutes({ db: dbHandle.db, clientPool }));
+  app.route(
+    "/api/objects/zip-link",
+    createZipLinkRoutes({
+      db: dbHandle.db,
+      clientPool,
+      limits: {
+        maxFiles: env.KOVA_ZIP_MAX_FILES,
+        maxBytes: env.KOVA_ZIP_MAX_BYTES,
+      },
+      activeLimiter: activeZipLimiter,
+    }),
+  );
   app.route(
     "/api/versions",
     createVersionsRoutes({ db: dbHandle.db, clientPool, cache: storageCache }),

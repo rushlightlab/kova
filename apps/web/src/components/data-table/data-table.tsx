@@ -209,7 +209,9 @@ export function DataTable<TData extends RowData>({
                     {isExpanded && renderExpandedRow && (
                       <TableRow className="bg-muted/25 hover:bg-muted/25">
                         <TableCell colSpan={visibleColumnCount} className="whitespace-normal p-3">
-                          {renderExpandedRow(row.original)}
+                          <div className="sticky left-3 w-[calc(100cqw-1.5rem)] max-w-full">
+                            {renderExpandedRow(row.original)}
+                          </div>
                         </TableCell>
                       </TableRow>
                     )}

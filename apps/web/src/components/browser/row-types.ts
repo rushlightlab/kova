@@ -21,6 +21,7 @@ export interface BrowserRowHandlers {
   onCheckboxClick?: (item: BrowserItemRow, index: number, event: MouseEvent) => void;
   onOpenItem: (item: BrowserItemRow) => void;
   onDownloadFile: (key: string) => void;
+  onDownloadFolder?: (prefix: string) => void;
   onShareFolder?: (key: string) => void;
   /** Keys dragged when a row starts dragging (null: the row can't be dragged). */
   getDragKeys?: (item: BrowserItemRow) => string[] | null;

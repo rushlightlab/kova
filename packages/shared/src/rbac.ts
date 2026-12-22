@@ -127,6 +127,43 @@ export function sanitizeDispositionFilename(raw: string): string {
   return noCtl.replace(/["\\/]/g, "_").trim() || "download";
 }
 
+function encodeRfc5987(value: string): string {
+  return encodeURIComponent(value).replace(
+    /['()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+/**
+ * Builds a `Content-Disposition` header value that is always valid ASCII via an
+ * RFC 5987 `filename*` fallback for Unicode names. Safe for HTTP headers and
+ * presigned `ResponseContentDisposition` parameters.
+ */
+export function buildContentDisposition(
+  disposition: "inline" | "attachment",
+  rawFilename: string,
+): string {
+  const sanitized = sanitizeDispositionFilename(rawFilename);
+  let ascii = "";
+
+  for (let i = 0; i < sanitized.length; i++) {
+    const ch = sanitized[i]!;
+    const code = ch.charCodeAt(0);
+
+    ascii += code >= 0x20 && code <= 0x7e ? ch : "_";
+  }
+
+  ascii = ascii.trim();
+
+  if (!/[A-Za-z0-9]/.test(ascii)) ascii = "download";
+
+  if (ascii === sanitized) {
+    return `${disposition}; filename="${ascii}"`;
+  }
+
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(sanitized)}`;
+}
+
 /**
  * Checks whether a single scope rule grants `required` permission for
  * `(connectionId, bucket, keyOrPrefix)`.

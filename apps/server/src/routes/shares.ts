@@ -13,6 +13,7 @@ import { LRUCache } from "lru-cache";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import {
+  buildContentDisposition,
   isSafeObjectKey,
   sanitizeDispositionFilename,
   shareModeSchema,
@@ -1271,7 +1272,7 @@ export function createPublicSharesRoutes(deps: {
 
       const headers = new Headers();
       headers.set("Content-Type", "application/octet-stream");
-      headers.set("Content-Disposition", `attachment; filename="${filename}"`);
+      headers.set("Content-Disposition", buildContentDisposition("attachment", filename));
       headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
       headers.set("X-Content-Type-Options", "nosniff");
       headers.set("Cache-Control", "no-store");
@@ -1304,7 +1305,7 @@ export function createPublicSharesRoutes(deps: {
       new GetObjectCommand({
         Bucket: share.bucket,
         Key: fullKey,
-        ResponseContentDisposition: `attachment; filename="${filename}"`,
+        ResponseContentDisposition: buildContentDisposition("attachment", filename),
       }),
       { expiresIn: 300 },
     );
@@ -1345,7 +1346,7 @@ export function createPublicSharesRoutes(deps: {
 
     const client = clientPool.getClient(conn);
     const zipRoot = `${folderBasePrefix(share)}${safeSub}`;
-    const entries: Array<{ key: string; name: string }> = [];
+    const entries: Array<{ key: string; name: string; size?: number; lastModified?: Date }> = [];
     let totalBytes = 0;
 
     try {
@@ -1364,7 +1365,12 @@ export function createPublicSharesRoutes(deps: {
         for (const obj of res.Contents ?? []) {
           if (!obj.Key || obj.Key.endsWith("/") || !obj.Key.startsWith(zipRoot)) continue;
 
-          entries.push({ key: obj.Key, name: obj.Key.slice(zipRoot.length) });
+          entries.push({
+            key: obj.Key,
+            name: obj.Key.slice(zipRoot.length),
+            size: obj.Size,
+            lastModified: obj.LastModified,
+          });
           totalBytes += obj.Size ?? 0;
         }
 
@@ -1412,6 +1418,7 @@ export function createPublicSharesRoutes(deps: {
         "Content-Disposition": `attachment; filename="${filename}"`,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "X-Accel-Buffering": "no",
       },
     });
   });

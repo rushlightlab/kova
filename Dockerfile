@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-alpine AS base
 WORKDIR /app

@@ -261,6 +261,21 @@ function GridCard({
               Shared
             </Badge>
           )}
+          {item.kind === "folder" && handlers.onDownloadFolder && (
+            <HintTooltip content="Download folder as ZIP">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlers.onDownloadFolder?.(item.key);
+                }}
+                aria-label={`Download ${item.name} as ZIP`}
+                className="rounded p-1 text-muted-foreground transition-colors outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+              </button>
+            </HintTooltip>
+          )}
           {item.kind === "folder" && handlers.onShareFolder && (
             <HintTooltip content={shared ? "Manage share & passcode" : "Share folder"}>
               <button

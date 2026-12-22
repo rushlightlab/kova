@@ -142,7 +142,7 @@ export function ShareLinkDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="flex max-h-[calc(100dvh-1rem)] flex-col sm:max-w-lg">
         {open && (
           <ShareLinkDialogInner
             key={innerKey}
@@ -534,7 +534,7 @@ function ShareLinkDialogInner({
   if (createdResult) {
     return (
       <>
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="font-display text-base font-bold">
             {createdResult.isEdit ? "Passcode updated" : "Share link ready"}
           </DialogTitle>
@@ -545,7 +545,7 @@ function ShareLinkDialogInner({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 p-5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4 sm:p-5">
           <div className="flex flex-wrap items-start gap-4">
             <ShareQrCode url={createdResult.url} className="shrink-0" />
             <div className="min-w-0 flex-1 basis-48 space-y-1.5">
@@ -614,7 +614,7 @@ function ShareLinkDialogInner({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           {createdResult.passcode && (
             <Button
               type="button"
@@ -658,7 +658,7 @@ function ShareLinkDialogInner({
 
   return (
     <>
-      <DialogHeader>
+      <DialogHeader className="shrink-0">
         <DialogTitle className="font-display text-base font-bold">
           {isEdit ? "Manage share link" : "Create share link"}
         </DialogTitle>
@@ -667,8 +667,8 @@ function ShareLinkDialogInner({
         </DialogDescription>
       </DialogHeader>
 
-      <form onSubmit={handleSubmit}>
-        <div className="space-y-4 p-5">
+      <form onSubmit={handleSubmit} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4 sm:p-5">
           {errorMsg && (
             <div
               role="alert"
@@ -1021,7 +1021,7 @@ function ShareLinkDialogInner({
           </div>
         </div>
 
-        <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
+        <DialogFooter className="shrink-0 items-center justify-between gap-2 sm:justify-between">
           <div>
             {isEdit &&
               (confirmRevoke ? (

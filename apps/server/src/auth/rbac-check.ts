@@ -1,5 +1,11 @@
 import { and, eq } from "drizzle-orm";
-import { ruleMatchesScope, type ScopePermission, type ScopeRule } from "@kova/shared";
+import {
+  isSafeObjectKey,
+  ruleMatchesScope,
+  stripControlChars,
+  type ScopePermission,
+  type ScopeRule,
+} from "@kova/shared";
 import type { KovaDb } from "../db/client";
 import { connectionPermissions } from "../db/schema";
 import type { AuthUser } from "./middleware";
@@ -68,4 +74,35 @@ export async function hasScopePermission(
   const evaluator = await loadScopeEvaluator(db, user, target.connectionId);
 
   return evaluator.can(target);
+}
+
+/**
+ * Read check for one object key. Safe keys go through the normal scope match;
+ * unusual S3 keys (double slashes, `..` segments, backslashes) are allowed when
+ * an authorized parent folder prefix contains them. Control bytes are rejected.
+ */
+export function scopeAllowsObjectRead(
+  scope: ScopeEvaluator,
+  request: { connectionId: string; bucket: string },
+  key: string,
+): boolean {
+  if (stripControlChars(key) !== key) return false;
+
+  if (scope.can({ ...request, key, permission: "objects:read" })) return true;
+
+  if (isSafeObjectKey(key)) return false;
+
+  for (let idx = key.lastIndexOf("/"); idx > 0; idx = key.lastIndexOf("/", idx - 1)) {
+    const parent = key.slice(0, idx + 1);
+
+    if (
+      isSafeObjectKey(parent) &&
+      parent.endsWith("/") &&
+      scope.can({ ...request, key: parent, permission: "objects:read" })
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }

@@ -2,6 +2,28 @@
 
 All notable changes to Kova are documented in this file.
 
+## [Unreleased]
+
+## [0.3.0] — 2026-12-21
+
+Folder and bucket ZIP64 downloads, direct-to-folder sync, and CLI helpers, plus connection and mobile fixes.
+
+### Upgrading from 0.2
+
+- Back up the `/data` volume, then change the image tag from `:0.2` to `:0.3` (`:0.2` only receives 0.2.x patches). Keep the same `KOVA_ENCRYPTION_KEY` and volume.
+- Database migrations run automatically on start. Existing sessions, share links and saved credentials keep working.
+- ZIP downloads now allow archives larger than 512 MiB by default (up to 100,000 files and no total byte limit). Set `KOVA_ZIP_MAX_FILES` or `KOVA_ZIP_MAX_BYTES` to enforce caps.
+- Direct-to-folder sync requires a Chromium browser; other browsers can still download ZIPs or stream through Kova.
+
+### Added
+
+- **Folder & Bucket Downloads**: The toolbar **Download** menu streams selected files and folders (recursively), the current folder, or the whole bucket as a **ZIP64** archive (supports >65,535 files and >4 GiB archives, preserves `LastModified` timestamps, prefetches objects in parallel after slow start, strips parent prefixes for single-folder archives, skips objects deleted mid-stream, and supports Unicode filenames). Archives larger than 512 MiB are allowed by default, with optional `KOVA_ZIP_MAX_FILES` and `KOVA_ZIP_MAX_BYTES` caps.
+- **Direct-to-Folder Sync & CLI Commands**: Chromium browsers can sync selected items, the current folder, or a whole bucket straight into a local folder via the File System Access API (with skip-existing resume, pause/resume, cancel, retry, and automatic proxy fallback on CORS errors). The **Download** menu also copies credential-free `rclone copy` and `aws s3 sync` commands, and folder rows include a quick ZIP download button.
+
+### Fixed
+
+- Connection test results mark **Browser CORS** as not needed instead of a failure when **Transfer files through Kova** is enabled, and the connection and share-link dialogs scroll their content instead of being clipped on narrow or short screens. Expanded Activity log and job details stay visible on mobile. The container runtime is updated to Bun 1.5.0 (patched Debian `libc6`).
+
 ## [0.2.0] — 2026-11-29
 
 Version history, background jobs for folder operations, bulk rename, copying between providers, and a System tab for backups and maintenance, plus security, reliability and browser improvements.
