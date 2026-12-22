@@ -617,15 +617,15 @@ function ConnectionFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[calc(100dvh-1rem)] flex-col sm:max-w-xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="pr-7 font-display text-base font-bold break-words">
             {isEdit ? `Edit connection · ${editing.name}` : "Add storage connection"}
           </DialogTitle>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="min-w-0">
-          <div className="max-h-[70vh] min-w-0 space-y-4 overflow-x-hidden overflow-y-auto p-4 sm:p-5">
+        <form onSubmit={handleSubmit} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4 sm:p-5">
             <div className="space-y-1.5">
               <div className="font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
                 Storage provider
@@ -916,7 +916,7 @@ function ConnectionFormDialog({
             )}
           </div>
 
-          <DialogFooter className="flex-col-reverse items-stretch gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <DialogFooter className="shrink-0 flex-col-reverse items-stretch gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <Button
               type="button"
               variant="outline"
