@@ -11,7 +11,11 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
+import {
+  buildContentDisposition,
+  isSafeObjectKey,
+  sanitizeDispositionFilename,
+} from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
 import { recordActivity } from "../audit/writer";
 import { requireAuth, type AppVariables, type AuthUser } from "../auth/middleware";
@@ -413,7 +417,9 @@ export function createVersionsRoutes(deps: {
           Bucket: bucket,
           Key: key,
           VersionId: versionId,
-          ResponseContentDisposition: download ? `attachment; filename="${filename}"` : "inline",
+          ResponseContentDisposition: download
+            ? buildContentDisposition("attachment", filename)
+            : "inline",
         }),
         { expiresIn },
       );

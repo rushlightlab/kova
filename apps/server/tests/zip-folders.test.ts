@@ -374,6 +374,32 @@ describe("ZIP downloads for folders and whole buckets", () => {
     expect((await readJson<{ error: string }>(tooBig)).error).toContain("10 B ZIP archive");
   });
 
+  it("streams Unicode object names through the proxy with an RFC 5987 Content-Disposition", async () => {
+    const key = "docs/unicode-😀.txt";
+    const store = new Map<string, StoredObject>([[key, text("Unicode proxy body\n")]]);
+    const { h, connectionId } = await setup(store);
+
+    const qs = new URLSearchParams({
+      connectionId,
+      bucket: "assets",
+      key,
+      download: "1",
+    });
+
+    const res = await h.app.request(`/api/objects/proxy?${qs.toString()}`, {
+      headers: { cookie: h.adminCookie },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("Unicode proxy body\n");
+
+    const disposition = res.headers.get("content-disposition") ?? "";
+
+    expect(disposition).toContain('attachment; filename="unicode-__.txt"');
+    expect(disposition).toContain("filename*=UTF-8''");
+    expect(disposition).toContain(encodeURIComponent("unicode-😀.txt"));
+  });
+
   it("counts explicit file selections against a byte limit using HEADs", async () => {
     const store = new Map<string, StoredObject>([
       ["a.bin", { body: new Uint8Array([1]), size: 400 * 1024 * 1024 }],

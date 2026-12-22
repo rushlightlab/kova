@@ -1,7 +1,11 @@
 import { HeadObjectCommand, ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
-import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
+import {
+  buildContentDisposition,
+  isSafeObjectKey,
+  sanitizeDispositionFilename,
+} from "@kova/shared";
 import type { ScopeEvaluator } from "../auth/rbac-check";
 import { isNotFoundError } from "./errors";
 import { createZipStream, type ZipStreamEntry } from "./zip-stream";
@@ -162,24 +166,11 @@ function ensureZipExtension(name: string): string {
   return name.toLowerCase().endsWith(".zip") ? name : `${name}.zip`;
 }
 
-function encodeRfc5987(value: string): string {
-  return encodeURIComponent(value).replace(
-    /['()*]/g,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-}
-
 /** Builds a safe Content-Disposition header with RFC 5987 UTF-8 filename support for Unicode names. */
 export function buildZipContentDisposition(filename: string): string {
   const sanitized = ensureZipExtension(sanitizeDispositionFilename(filename));
-  const rawAscii = sanitized.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._]+/, "");
-  const ascii = ensureZipExtension(rawAscii || "kova-download.zip");
 
-  if (ascii === sanitized) {
-    return `attachment; filename="${ascii}"`;
-  }
-
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(sanitized)}`;
+  return buildContentDisposition("attachment", sanitized);
 }
 
 /**

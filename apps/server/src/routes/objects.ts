@@ -15,7 +15,12 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { isSafeObjectKey, sanitizeDispositionFilename, stripControlChars } from "@kova/shared";
+import {
+  buildContentDisposition,
+  isSafeObjectKey,
+  sanitizeDispositionFilename,
+  stripControlChars,
+} from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
 import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
@@ -553,7 +558,9 @@ export function createObjectsRoutes(deps: {
       new GetObjectCommand({
         Bucket: bucket,
         Key: key,
-        ResponseContentDisposition: download ? `attachment; filename="${filename}"` : "inline",
+        ResponseContentDisposition: download
+          ? buildContentDisposition("attachment", filename)
+          : "inline",
       }),
       { expiresIn },
     );
@@ -1449,10 +1456,10 @@ export function createObjectsRoutes(deps: {
           headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
         }
 
-        headers.set("Content-Disposition", `inline; filename="${safeName}"`);
+        headers.set("Content-Disposition", buildContentDisposition("inline", safeName));
       } else {
         headers.set("Content-Type", "application/octet-stream");
-        headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
+        headers.set("Content-Disposition", buildContentDisposition("attachment", safeName));
         headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
       }
 

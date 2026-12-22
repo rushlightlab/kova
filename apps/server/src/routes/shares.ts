@@ -13,6 +13,7 @@ import { LRUCache } from "lru-cache";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import {
+  buildContentDisposition,
   isSafeObjectKey,
   sanitizeDispositionFilename,
   shareModeSchema,
@@ -1271,7 +1272,7 @@ export function createPublicSharesRoutes(deps: {
 
       const headers = new Headers();
       headers.set("Content-Type", "application/octet-stream");
-      headers.set("Content-Disposition", `attachment; filename="${filename}"`);
+      headers.set("Content-Disposition", buildContentDisposition("attachment", filename));
       headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
       headers.set("X-Content-Type-Options", "nosniff");
       headers.set("Cache-Control", "no-store");
@@ -1304,7 +1305,7 @@ export function createPublicSharesRoutes(deps: {
       new GetObjectCommand({
         Bucket: share.bucket,
         Key: fullKey,
-        ResponseContentDisposition: `attachment; filename="${filename}"`,
+        ResponseContentDisposition: buildContentDisposition("attachment", filename),
       }),
       { expiresIn: 300 },
     );
