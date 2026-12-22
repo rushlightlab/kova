@@ -15,7 +15,7 @@ Replace `X.Y.Z` with the new version (for example `0.4.0`) and `PREV` with the p
 
 On `next`, edit `CHANGELOG.md`:
 
-1. Move the `## [Unreleased]` entries under a new `## [X.Y.Z] — YYYY-MM-DD` section (keep an empty `## [Unreleased]` heading at the top).
+1. Move the `## [Unreleased]` entries under a new `## [X.Y.Z] — YYYY-MM-DD` section and remove the now-empty `## [Unreleased]` heading. (Add `## [Unreleased]` back above it when the next batch of unreleased changes starts.)
 2. Start the section with a one-line summary, then `### Upgrading from <previous minor>` notes if anything needs care (image tag, new optional env vars, behaviour changes).
 3. Keep `### Added`, `### Changed`, `### Security`, and `### Fixed` sections as needed. The GitHub Release body is copied verbatim from this section, so write it for users.
 
@@ -108,7 +108,7 @@ The documentation site lives in the separate `rushlightlab/kova-site` repository
 1. On `kova-site` `next`, create `release/vX.Y.Z`.
 2. Update `src/consts.ts` (`KOVA_VERSION = "X.Y.Z"` and the minor tag comment).
 3. Move current-minor examples from `:PREV_MINOR` to `:X.Y` and `:PREV_MINOR.0` to `:X.Y.0` in `src/content/docs/docs/deploy/`, `getting-started/quickstart.mdx`, and `self-hosting/`. Move “next minor” examples (for example `:0.4`) up one minor, and point the rollback example in `self-hosting/upgrading.md` at the previous exact tag.
-4. Mirror the new `CHANGELOG.md` section into `src/content/docs/docs/reference/changelog.md` (keep its em-dash heading style).
+4. Mirror the new `CHANGELOG.md` section into `src/content/docs/docs/reference/changelog.md` (keep its em-dash heading style and remove the empty `## [Unreleased]` heading so it doesn't show as a blank section on the docs site).
 5. Run `bun run format:check`, `bun run lint`, `bun run build`, and `bun run check:links`.
 6. Commit (`docs: release Kova X.Y.Z`), PR into `next`, merge, then PR `next` into `main` and merge.
 7. Verify the live site shows the new version on the landing page and the new section at `/docs/reference/changelog/`. If the site is not picked up automatically by its Cloudflare integration, deploy it from `kova-site` as described in its README.

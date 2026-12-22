@@ -2,8 +2,6 @@
 
 All notable changes to Kova are documented in this file.
 
-## [Unreleased]
-
 ## [0.3.0] — 2026-12-21
 
 Folder and bucket ZIP64 downloads, direct-to-folder sync, and CLI helpers, plus connection and mobile fixes.
