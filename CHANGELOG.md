@@ -2,6 +2,18 @@
 
 All notable changes to Kova are documented in this file.
 
+## [0.3.1] — 2026-12-21
+
+Patch release for the copied `rclone` command generator.
+
+### Upgrading from 0.3
+
+- Pull `:0.3.1` (or the moving `:0.3` / `:latest` tags) and recreate the container with the same env file and volume. No config changes or database migrations are required.
+
+### Fixed
+
+- Copied **rclone** commands now quote custom endpoint values containing `:` or `,`, fixing `Custom endpoint "https" was not a valid URI` errors.
+
 ## [0.3.0] — 2026-12-21
 
 Folder and bucket ZIP64 downloads, direct-to-folder sync, and CLI helpers, plus connection and mobile fixes.
