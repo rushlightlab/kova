@@ -36,10 +36,13 @@ import {
   normalizeS3Error,
 } from "../storage/errors";
 import {
-  checkZipKeys,
-  checkZipSize,
+  checkZipSelection,
+  normalizeZipSelection,
+  resolveZipEntries,
   zipAttachmentResponse,
   zipDownloadSchema,
+  zipSelectionKind,
+  type ZipLimits,
 } from "../storage/zip-download";
 
 export { sanitizeZipEntryName } from "../storage/zip-stream";
@@ -160,6 +163,7 @@ export function createObjectsRoutes(deps: {
   db: KovaDb;
   clientPool: S3ClientPool;
   cache: StorageCache;
+  zipLimits?: ZipLimits;
 }) {
   const { db, clientPool, cache } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
@@ -923,13 +927,16 @@ export function createObjectsRoutes(deps: {
       return c.json({ error: "Invalid zip request", code: "VALIDATION_ERROR" }, 400);
     }
 
-    const { connectionId, bucket, keys, filename } = parsed.data;
-    const uniqueKeys = [...new Set(keys)];
+    const { connectionId, bucket, filename } = parsed.data;
+    const selection = normalizeZipSelection(parsed.data.keys, parsed.data.prefixes);
     const scope = await loadScopeEvaluator(db, currentUser, connectionId);
-    const keyDenial = checkZipKeys(scope, parsed.data, uniqueKeys);
+    const selectionDenial = checkZipSelection(scope, parsed.data, selection);
 
-    if (keyDenial) {
-      return c.json({ error: keyDenial.error, code: keyDenial.code }, keyDenial.status);
+    if (selectionDenial) {
+      return c.json(
+        { error: selectionDenial.error, code: selectionDenial.code },
+        selectionDenial.status,
+      );
     }
 
     const conn = await loadConnection(connectionId);
@@ -940,12 +947,29 @@ export function createObjectsRoutes(deps: {
 
     const client = clientPool.getClient(conn);
 
-    // Pre-flight aggregate size check (concurrency 8) to bound bandwidth & memory
-    const sizeDenial = await checkZipSize(client, bucket, uniqueKeys);
+    let resolved;
 
-    if (sizeDenial) {
-      return c.json({ error: sizeDenial.error, code: sizeDenial.code }, sizeDenial.status);
+    try {
+      resolved = await resolveZipEntries(client, bucket, selection, {
+        scope,
+        connectionId,
+        limits: deps.zipLimits,
+        signal: c.req.raw.signal,
+      });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
+
+    if (!resolved.ok) {
+      return c.json(
+        { error: resolved.denial.error, code: resolved.denial.code },
+        resolved.denial.status,
+      );
+    }
+
+    const source = zipSelectionKind(selection);
 
     const policy = await getAuditPolicy(db);
 
@@ -960,16 +984,17 @@ export function createObjectsRoutes(deps: {
         connectionId,
         connectionName: conn.name,
         bucket,
-        key: uniqueKeys[0] ?? null,
+        key: resolved.keys[0] ?? null,
         ipAddress: c.get("clientIp"),
         metadata: {
           mode: "zip",
-          keys_count: uniqueKeys.length,
+          keys_count: resolved.keys.length,
+          selection: source,
         },
       });
     }
 
-    return zipAttachmentResponse(client, bucket, uniqueKeys, filename);
+    return zipAttachmentResponse(client, bucket, resolved.keys, filename);
   });
 
   // Streaming Proxy Fallback Upload (for buckets where users cannot set CORS)

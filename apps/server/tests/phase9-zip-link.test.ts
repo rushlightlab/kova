@@ -152,8 +152,9 @@ describe("POST /api/objects/zip-link", () => {
     expect(own.status).toBe(200);
   });
 
-  it("rejects selections over the ZIP size limit before issuing a link", async () => {
+  it("rejects selections over the configured ZIP size limit before issuing a link", async () => {
     const h = await createOpsHarness({
+      env: { KOVA_ZIP_MAX_BYTES: String(512 * 1024 * 1024) },
       s3Handler: async (name) =>
         name === "HeadObjectCommand" ? { ContentLength: 400 * 1024 * 1024 } : {},
     });

@@ -430,9 +430,23 @@ export function createApp(options: CreateAppOptions) {
       db: dbHandle.db,
       clientPool,
       cache: storageCache,
+      zipLimits: {
+        maxFiles: env.KOVA_ZIP_MAX_FILES,
+        maxBytes: env.KOVA_ZIP_MAX_BYTES,
+      },
     }),
   );
-  app.route("/api/objects/zip-link", createZipLinkRoutes({ db: dbHandle.db, clientPool }));
+  app.route(
+    "/api/objects/zip-link",
+    createZipLinkRoutes({
+      db: dbHandle.db,
+      clientPool,
+      limits: {
+        maxFiles: env.KOVA_ZIP_MAX_FILES,
+        maxBytes: env.KOVA_ZIP_MAX_BYTES,
+      },
+    }),
+  );
   app.route(
     "/api/versions",
     createVersionsRoutes({ db: dbHandle.db, clientPool, cache: storageCache }),

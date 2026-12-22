@@ -3,7 +3,10 @@ import { apiFetch } from "@/lib/api";
 export interface ZipRequest {
   connectionId: string;
   bucket: string;
-  keys: string[];
+  /** Explicit files to include. */
+  keys?: string[];
+  /** Folders (slash-terminated prefixes) to include recursively; `""` is the whole bucket. */
+  prefixes?: string[];
   filename: string;
 }
 
@@ -11,11 +14,12 @@ export interface ZipRequest {
 const FRAME_CLEANUP_MS = 5 * 60_000;
 
 /**
- * Downloads a ZIP of the selected files. The server checks access and size and hands
+ * Downloads a ZIP of the selected files and folders (or the whole bucket).
+ * The server expands folders recursively, checks access and size, and hands
  * back a single-use link valid for about a minute; loading it in a hidden frame lets
  * the browser's own download manager stream the archive to disk in every browser,
  * with progress and without holding it in memory. Errors before the link is issued
- * (permissions, the 512 MiB cap) reject with the server's message.
+ * (permissions, limits, an empty folder) reject with the server's message.
  */
 export async function downloadZip(request: ZipRequest, win: Window = window): Promise<void> {
   const { url } = await apiFetch<{ url: string; expiresIn: number }>("/api/objects/zip-link", {

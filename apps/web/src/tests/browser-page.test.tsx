@@ -149,6 +149,26 @@ function jobJson(overrides: FakeJob) {
   };
 }
 
+/** ZIP link endpoint used by download flows. */
+function zipRoutes() {
+  return {
+    "/api/objects/zip-link": () => json({ url: "/api/objects/zip-link/tok_123", expiresIn: 60 }),
+  } satisfies FakeRoutes;
+}
+
+function zipPayload(requests: RecordedRequest[], index = 0) {
+  const zipRequests = requests.filter((r) => r.path === "/api/objects/zip-link");
+
+  // SAFETY: test inspects the JSON payload the browser page sends to /api/objects/zip-link.
+  return JSON.parse(zipRequests[index]?.body ?? "{}") as {
+    connectionId?: string;
+    bucket?: string;
+    keys?: string[];
+    prefixes?: string[];
+    filename?: string;
+  };
+}
+
 /** Preview, folder delete/move and job polling endpoints for the folder job flows. */
 function folderJobRoutes() {
   return {
@@ -249,6 +269,8 @@ describe("browser page", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+
+    for (const frame of document.querySelectorAll("iframe[data-kova-download]")) frame.remove();
 
     if (clientSize.height)
       Object.defineProperty(HTMLElement.prototype, "clientHeight", clientSize.height);
@@ -431,6 +453,102 @@ describe("browser page", () => {
     renderBrowser();
 
     expect(await screen.findByText("login page")).toBeInTheDocument();
+  });
+
+  it("includes selected folders in the selection ZIP download", async () => {
+    const requests = installFakeApi(undefined, zipRoutes());
+    renderBrowser();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select docs" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select a.png" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download selection as ZIP" }));
+
+    await waitFor(() =>
+      expect(requests.some((r) => r.path === "/api/objects/zip-link")).toBe(true),
+    );
+
+    expect(zipPayload(requests)).toEqual({
+      connectionId: "c1",
+      bucket: "media",
+      keys: ["a.png"],
+      prefixes: ["docs/"],
+      filename: "media-selection.zip",
+    });
+    expect(document.querySelector("iframe[data-kova-download]")?.getAttribute("src")).toBe(
+      "/api/objects/zip-link/tok_123",
+    );
+  });
+
+  it("downloads the whole bucket from the toolbar menu", async () => {
+    const requests = installFakeApi(undefined, zipRoutes());
+    renderBrowser();
+
+    await screen.findByRole("button", { name: "a.png" });
+
+    const trigger = screen.getByRole("button", { name: "Download" });
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Download bucket (ZIP)" }));
+
+    await waitFor(() =>
+      expect(requests.some((r) => r.path === "/api/objects/zip-link")).toBe(true),
+    );
+
+    expect(zipPayload(requests)).toEqual({
+      connectionId: "c1",
+      bucket: "media",
+      keys: [],
+      prefixes: [""],
+      filename: "media.zip",
+    });
+  });
+
+  it("downloads the current folder or the whole bucket from inside a folder", async () => {
+    const requests = installFakeApi(
+      (url) =>
+        url.searchParams.get("prefix") === "docs/"
+          ? json({
+              ...objectPage,
+              prefixes: [],
+              objects: [
+                { key: "docs/a.png", size: 100, etag: '"a"', lastModified: null },
+                { key: "docs/b.txt", size: 200, etag: '"b"', lastModified: null },
+              ],
+            })
+          : json(objectPage),
+      zipRoutes(),
+    );
+
+    renderBrowser("/?c=c1&b=media&p=docs%2F");
+
+    await screen.findByRole("button", { name: "a.png" });
+
+    const openMenu = async (itemName: string) => {
+      const trigger = screen.getByRole("button", { name: "Download" });
+
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole("menuitem", { name: itemName }));
+    };
+
+    await openMenu("Download this folder (ZIP)");
+    await waitFor(() =>
+      expect(requests.filter((r) => r.path === "/api/objects/zip-link")).toHaveLength(1),
+    );
+    expect(zipPayload(requests, 0)).toMatchObject({
+      keys: [],
+      prefixes: ["docs/"],
+      filename: "docs.zip",
+    });
+
+    await openMenu("Download whole bucket (ZIP)");
+    await waitFor(() =>
+      expect(requests.filter((r) => r.path === "/api/objects/zip-link")).toHaveLength(2),
+    );
+    expect(zipPayload(requests, 1)).toMatchObject({
+      keys: [],
+      prefixes: [""],
+      filename: "media.zip",
+    });
   });
 
   it("loads the next page with the continuation token near the end of the list", async () => {

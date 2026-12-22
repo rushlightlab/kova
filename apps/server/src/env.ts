@@ -83,6 +83,10 @@ const envSchema = z.object({
   KOVA_ADMIN_EMAIL: z.string().email().optional(),
   KOVA_ADMIN_PASSWORD: z.string().optional(),
   KOVA_MAX_UPLOAD_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
+  /** Most files one authenticated ZIP download can include (folders expand to their files). */
+  KOVA_ZIP_MAX_FILES: z.coerce.number().int().min(1).max(1_000_000).default(100_000),
+  /** Most bytes one authenticated ZIP download can include; 0 means no aggregate size cap. */
+  KOVA_ZIP_MAX_BYTES: z.coerce.number().int().min(0).default(0),
   KOVA_OIDC_ISSUER: z.string().url().optional(),
   KOVA_OIDC_CLIENT_ID: z.string().optional(),
   KOVA_OIDC_CLIENT_SECRET: z.string().optional(),

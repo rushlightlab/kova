@@ -207,6 +207,7 @@ export function BrowserPage() {
   const [renameKey, setRenameKey] = useState<string | null>(null);
   const [bulkRenameKeys, setBulkRenameKeys] = useState<string[] | null>(null);
   const [copySource, setCopySource] = useState<CopySource | null>(null);
+  const [creatingZip, setCreatingZip] = useState(false);
   // A file opened any way (row click, ⌘K palette, `?f=` link) becomes the focused row,
   // so it is highlighted like a clicked row and scrolled into view once its row loads.
   const [focusFollowsFile, setFocusFollowsFile] = useState<string | null>(null);
@@ -838,27 +839,57 @@ export function BrowserPage() {
     }
   };
 
-  const handleDownloadZip = async () => {
-    if (!activeConnection || !activeBucket) return;
+  // Creates the ZIP link and starts the browser download; folders expand on the server.
+  const requestZipDownload = async (
+    selection: { keys: string[]; prefixes: string[] },
+    filename: string,
+  ) => {
+    if (!activeConnection || !activeBucket || creatingZip) return;
 
-    const fileKeys = [...visibleSelectedKeys].filter((k) => !k.endsWith("/"));
+    if (selection.keys.length === 0 && selection.prefixes.length === 0) return;
 
-    if (fileKeys.length === 0) {
-      toast.error("Select at least one file to download as ZIP");
-
-      return;
-    }
+    setCreatingZip(true);
 
     try {
       await downloadZip({
         connectionId: activeConnection.id,
         bucket: activeBucket,
-        keys: fileKeys,
-        filename: `${activeBucket}-selection.zip`,
+        ...selection,
+        filename,
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "ZIP download failed");
+    } finally {
+      setCreatingZip(false);
     }
+  };
+
+  const handleDownloadZip = async () => {
+    const selected = [...visibleSelectedKeys];
+    const keys = selected.filter((k) => !k.endsWith("/"));
+    const prefixes = selected.filter((k) => k.endsWith("/"));
+
+    if (keys.length === 0 && prefixes.length === 0) {
+      toast.error("Select at least one file or folder to download as ZIP");
+
+      return;
+    }
+
+    await requestZipDownload({ keys, prefixes }, `${activeBucket}-selection.zip`);
+  };
+
+  const handleDownloadFolderZip = async (folderPrefix: string) => {
+    if (!activeBucket) return;
+
+    const folderName = folderPrefix.replace(/\/+$/, "").split("/").pop() || activeBucket;
+
+    await requestZipDownload({ keys: [], prefixes: [folderPrefix] }, `${folderName}.zip`);
+  };
+
+  const handleDownloadBucketZip = async () => {
+    if (!activeBucket) return;
+
+    await requestZipDownload({ keys: [], prefixes: [""] }, `${activeBucket}.zip`);
   };
 
   const handleReindexBucket = async () => {
@@ -1272,6 +1303,12 @@ export function BrowserPage() {
                 onClearSelection={selection.clear}
                 permissions={permissions}
                 onDownloadZip={() => void handleDownloadZip()}
+                downloadingZip={creatingZip}
+                currentFolderName={
+                  prefix ? (prefix.replace(/\/+$/, "").split("/").pop() ?? null) : null
+                }
+                onDownloadFolder={() => void handleDownloadFolderZip(prefix)}
+                onDownloadBucket={() => void handleDownloadBucketZip()}
                 onDeleteSelected={() => setConfirmDeleteOpen(true)}
                 onRename={() => {
                   const keys = [...visibleSelectedKeys];

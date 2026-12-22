@@ -1,10 +1,14 @@
 import {
+  Archive,
+  ChevronDown,
   Copy,
   Download,
+  FolderDown,
   FolderPlus,
   LayoutGrid,
   Link2,
   List,
+  Loader2,
   MoreHorizontal,
   PencilLine,
   RefreshCw,
@@ -41,6 +45,12 @@ export interface BrowserToolbarProps {
   onClearSelection: () => void;
   permissions: BrowserPermissions;
   onDownloadZip: () => void;
+  /** True while the server is expanding a selection and issuing the ZIP link. */
+  downloadingZip?: boolean;
+  /** Current folder's name, or null at the bucket root. */
+  currentFolderName: string | null;
+  onDownloadFolder: () => void;
+  onDownloadBucket: () => void;
   onDeleteSelected: () => void;
   /** Rename/move the selection; disabled with this reason when not available. */
   onRename?: () => void;
@@ -77,6 +87,10 @@ export function BrowserToolbar({
   onClearSelection,
   permissions,
   onDownloadZip,
+  downloadingZip = false,
+  currentFolderName,
+  onDownloadFolder,
+  onDownloadBucket,
   onDeleteSelected,
   onRename,
   renameDisabledReason = null,
@@ -115,16 +129,29 @@ export function BrowserToolbar({
                 </span>
               </HintTooltip>
             )}
-            <Button
-              variant="outline"
-              size="xs"
-              className="h-7 px-2.5"
-              disabled={selectedCount === 0}
-              onClick={onDownloadZip}
+            <HintTooltip
+              content={
+                downloadingZip ? "Preparing ZIP..." : "Download selected files and folders as ZIP"
+              }
+              wrapDisabled={downloadingZip}
             >
-              <Download strokeWidth={1.5} className="h-3 w-3" />
-              <span>ZIP</span>
-            </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-7 px-2.5"
+                aria-label="Download selection as ZIP"
+                aria-busy={downloadingZip || undefined}
+                disabled={selectedCount === 0 || downloadingZip}
+                onClick={onDownloadZip}
+              >
+                {downloadingZip ? (
+                  <Loader2 strokeWidth={1.5} className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Download strokeWidth={1.5} className="h-3 w-3" />
+                )}
+                <span>ZIP</span>
+              </Button>
+            </HintTooltip>
             {onRename && (
               <HintTooltip
                 content={renameDisabledReason ?? "Rename or move"}
@@ -221,6 +248,21 @@ export function BrowserToolbar({
               <Link2 className="h-3.5 w-3.5" />
               <span>{folderShared ? "Manage folder share" : "Share folder"}</span>
             </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={downloadingZip}
+              onSelect={currentFolderName ? onDownloadFolder : onDownloadBucket}
+            >
+              <FolderDown className="h-3.5 w-3.5" />
+              <span>
+                {currentFolderName ? "Download this folder (ZIP)" : "Download bucket (ZIP)"}
+              </span>
+            </DropdownMenuItem>
+            {currentFolderName && (
+              <DropdownMenuItem disabled={downloadingZip} onSelect={onDownloadBucket}>
+                <Archive className="h-3.5 w-3.5" />
+                <span>Download whole bucket (ZIP)</span>
+              </DropdownMenuItem>
+            )}
             {onViewModeChange && (
               <DropdownMenuItem
                 onSelect={() => onViewModeChange(viewMode === "list" ? "grid" : "list")}
@@ -253,6 +295,43 @@ export function BrowserToolbar({
       ) : (
         <div className="flex shrink-0 items-center gap-1.5">
           {filters && <div className="hidden min-w-0 @5xl:flex">{filters}</div>}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-7 px-2.5"
+                aria-label="Download"
+                aria-busy={downloadingZip || undefined}
+                disabled={downloadingZip}
+              >
+                {downloadingZip ? (
+                  <Loader2 strokeWidth={1.5} className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">Download</span>
+                <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-80" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuItem
+                disabled={downloadingZip}
+                onSelect={currentFolderName ? onDownloadFolder : onDownloadBucket}
+              >
+                <FolderDown className="h-3.5 w-3.5" />
+                <span>
+                  {currentFolderName ? "Download this folder (ZIP)" : "Download bucket (ZIP)"}
+                </span>
+              </DropdownMenuItem>
+              {currentFolderName && (
+                <DropdownMenuItem disabled={downloadingZip} onSelect={onDownloadBucket}>
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>Download whole bucket (ZIP)</span>
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <HintTooltip
             content={permissions.reason("createFolder")}
             wrapDisabled={!permissions.can("createFolder")}

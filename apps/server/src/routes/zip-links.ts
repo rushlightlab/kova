@@ -8,11 +8,17 @@ import { loadScopeEvaluator } from "../auth/rbac-check";
 import type { KovaDb } from "../db/client";
 import { connections } from "../db/schema";
 import type { S3ClientPool } from "../storage/client-pool";
+import { normalizeS3Error } from "../storage/errors";
 import {
   checkZipKeys,
-  checkZipSize,
+  checkZipSelection,
+  normalizeZipSelection,
+  resolveZipEntries,
   zipAttachmentResponse,
   zipDownloadSchema,
+  zipSelectionKind,
+  type ZipLimits,
+  type ZipSelectionKind,
 } from "../storage/zip-download";
 
 export const ZIP_LINK_TTL_MS = 60_000;
@@ -25,6 +31,8 @@ export interface ZipLinkGrant {
   keys: string[];
   filename: string;
   expiresAt: number;
+  /** What the user picked in the browser (for the activity log). */
+  source?: ZipSelectionKind;
 }
 
 export interface ZipLinkStoreOptions {
@@ -117,6 +125,7 @@ export function createZipLinkRoutes(deps: {
   db: KovaDb;
   clientPool: S3ClientPool;
   store?: ZipLinkStore;
+  limits?: ZipLimits;
 }) {
   const { db, clientPool } = deps;
   const store = deps.store ?? new ZipLinkStore();
@@ -144,22 +153,43 @@ export function createZipLinkRoutes(deps: {
     if (!session) return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
 
     const { connectionId, bucket, filename } = parsed.data;
-    const keys = [...new Set(parsed.data.keys)];
+    const selection = normalizeZipSelection(parsed.data.keys, parsed.data.prefixes);
     const scope = await loadScopeEvaluator(db, currentUser, connectionId);
-    const keyDenial = checkZipKeys(scope, parsed.data, keys);
+    const selectionDenial = checkZipSelection(scope, parsed.data, selection);
 
-    if (keyDenial) {
-      return c.json({ error: keyDenial.error, code: keyDenial.code }, keyDenial.status);
+    if (selectionDenial) {
+      return c.json(
+        { error: selectionDenial.error, code: selectionDenial.code },
+        selectionDenial.status,
+      );
     }
 
     const conn = await loadConnection(connectionId);
 
     if (!conn) return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
 
-    const sizeDenial = await checkZipSize(clientPool.getClient(conn), bucket, keys);
+    // Folders expand to their files now, so size/file limits and access are
+    // settled before the single-use link is issued.
+    let resolved;
 
-    if (sizeDenial) {
-      return c.json({ error: sizeDenial.error, code: sizeDenial.code }, sizeDenial.status);
+    try {
+      resolved = await resolveZipEntries(clientPool.getClient(conn), bucket, selection, {
+        scope,
+        connectionId,
+        limits: deps.limits,
+        signal: c.req.raw.signal,
+      });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+    }
+
+    if (!resolved.ok) {
+      return c.json(
+        { error: resolved.denial.error, code: resolved.denial.code },
+        resolved.denial.status,
+      );
     }
 
     const token = store.issue({
@@ -167,8 +197,9 @@ export function createZipLinkRoutes(deps: {
       sessionId: session.id,
       connectionId,
       bucket,
-      keys,
+      keys: resolved.keys,
       filename,
+      source: zipSelectionKind(selection),
     });
 
     if (!token) {
@@ -234,7 +265,11 @@ export function createZipLinkRoutes(deps: {
         bucket: grant.bucket,
         key: grant.keys[0] ?? null,
         ipAddress: c.get("clientIp"),
-        metadata: { mode: "zip", keys_count: grant.keys.length },
+        metadata: {
+          mode: "zip",
+          keys_count: grant.keys.length,
+          selection: grant.source ?? "files",
+        },
       });
     }
 
