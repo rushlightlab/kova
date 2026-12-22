@@ -166,6 +166,7 @@ function zipPayload(requests: RecordedRequest[], index = 0) {
     bucket?: string;
     keys?: string[];
     prefixes?: string[];
+    basePrefix?: string;
     filename?: string;
   };
 }
@@ -485,6 +486,48 @@ describe("browser page", () => {
     expect(document.querySelector("iframe[data-kova-download]")?.getAttribute("src")).toBe(
       "/api/objects/zip-link/tok_123",
     );
+  });
+
+  it("uses the folder scope when all rows are selected even if more pages remain unloaded", async () => {
+    const manyObjects = Array.from({ length: 100 }, (_, index) => ({
+      key: `file-${String(index).padStart(3, "0")}.txt`,
+      size: 10,
+      etag: null,
+      lastModified: "2026-11-27T12:00:00.000Z",
+    }));
+
+    const requests = installFakeApi(
+      () =>
+        json({
+          prefixes: [],
+          prefixStats: {},
+          objects: manyObjects,
+          nextContinuationToken: "next-page",
+          isTruncated: true,
+        }),
+      zipRoutes(),
+    );
+
+    renderBrowser();
+
+    await screen.findByRole("checkbox", { name: "Select file-000.txt" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all items" }));
+
+    const trigger = screen.getByRole("button", { name: "Download" });
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Download selected as ZIP" }));
+
+    await waitFor(() =>
+      expect(requests.some((r) => r.path === "/api/objects/zip-link")).toBe(true),
+    );
+
+    expect(zipPayload(requests)).toMatchObject({
+      keys: [],
+      prefixes: [""],
+      basePrefix: "",
+      filename: "media-selection.zip",
+    });
   });
 
   it("downloads the whole bucket from the Download menu when nothing is selected at the root", async () => {

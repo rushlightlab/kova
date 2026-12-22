@@ -5,7 +5,8 @@ const RCLONE_PROVIDERS = new Map<string, string>([
   ["cloudflare-r2", "Cloudflare"],
   ["minio", "Minio"],
   ["wasabi", "Wasabi"],
-  ["digitalocean", "DigitalOcean"],
+  ["digitalocean-spaces", "DigitalOcean"],
+  ["hetzner", "Hetzner"],
 ]);
 
 /** POSIX single-quote escaping safe for pasting into sh/bash/zsh. */

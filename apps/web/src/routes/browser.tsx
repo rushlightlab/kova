@@ -949,8 +949,7 @@ export function BrowserPage() {
     rows.length > 0 &&
     visibleSelectedKeys.size === rows.length &&
     !quickFilter.trim() &&
-    typeFilter === "all" &&
-    !hasNextPage;
+    typeFilter === "all";
 
   const canDownloadBucket =
     user.role === "admin" ||
@@ -1008,7 +1007,15 @@ export function BrowserPage() {
   ) => {
     if (!activeConnection || !activeBucket) return;
 
-    const dirHandle = await pickLocalDirectory();
+    let dirHandle;
+
+    try {
+      dirHandle = await pickLocalDirectory();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not open the folder picker");
+
+      return;
+    }
 
     if (!dirHandle) return;
 

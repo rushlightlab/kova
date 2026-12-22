@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { objectsApi, type ConnectionDto } from "@/lib/api";
 import { downloadObjectToLocalDirectory, type LocalDirectoryHandle } from "@/lib/folder-download";
@@ -127,6 +127,23 @@ export function useFolderDownloads() {
   const [jobs, setJobs] = useState<FolderDownloadJob[]>([]);
   const jobsRef = useRef(new Map<string, FolderDownloadJob>());
   const runtimeRef = useRef(new Map<string, JobRuntime>());
+
+  // Leaving the browser cancels in-flight syncs instead of orphaning workers
+  // that can no longer be seen or cancelled in the downloads tray.
+  useEffect(() => {
+    const runtimes = runtimeRef.current;
+    const savedJobs = jobsRef.current;
+
+    return () => {
+      for (const runtime of runtimes.values()) {
+        runtime.controller.abort();
+        wakeWaiters(runtime);
+      }
+
+      runtimes.clear();
+      savedJobs.clear();
+    };
+  }, []);
 
   const commit = useCallback(() => setJobs([...jobsRef.current.values()]), []);
 

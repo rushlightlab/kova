@@ -41,6 +41,51 @@ describe("CLI download command builders", () => {
     expect(
       buildRcloneCopyCommand(
         {
+          provider: "digitalocean-spaces",
+          endpoint: "https://nyc3.digitaloceanspaces.com",
+          region: "nyc3",
+          forcePathStyle: false,
+        },
+        "media",
+        "",
+      ),
+    ).toBe(
+      "rclone copy ':s3,provider=DigitalOcean,env_auth=true,region=nyc3,endpoint=https://nyc3.digitaloceanspaces.com:media/' ./media --progress",
+    );
+
+    expect(
+      buildRcloneCopyCommand(
+        {
+          provider: "hetzner",
+          endpoint: "https://fsn1.your-objectstorage.com",
+          region: "fsn1",
+          forcePathStyle: false,
+        },
+        "media",
+        "",
+      ),
+    ).toBe(
+      "rclone copy ':s3,provider=Hetzner,env_auth=true,region=fsn1,endpoint=https://fsn1.your-objectstorage.com:media/' ./media --progress",
+    );
+
+    expect(
+      buildRcloneCopyCommand(
+        {
+          provider: "rustfs",
+          endpoint: "http://127.0.0.1:9000",
+          region: "us-east-1",
+          forcePathStyle: true,
+        },
+        "media",
+        "",
+      ),
+    ).toBe(
+      "rclone copy ':s3,provider=Other,env_auth=true,region=us-east-1,endpoint=http://127.0.0.1:9000,force_path_style=true:media/' ./media --progress",
+    );
+
+    expect(
+      buildRcloneCopyCommand(
+        {
           provider: "minio",
           endpoint: "http://127.0.0.1:9000",
           region: "us-east-1",

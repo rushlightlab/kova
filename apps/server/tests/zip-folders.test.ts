@@ -314,6 +314,32 @@ describe("ZIP downloads for folders and whole buckets", () => {
     expect((await readJson<{ code: string }>(emptyFolder)).code).toBe("EMPTY_ZIP");
   });
 
+  it("does not treat a truncated pre-flight probe as empty when its first page holds only folder markers", async () => {
+    const store = new Map<string, StoredObject>();
+
+    for (let i = 0; i < 1000; i++) {
+      store.set(`docs/${String(i).padStart(4, "0")}/`, text(""));
+    }
+
+    store.set("docs/z-file.txt", text("found"));
+
+    const { h, connectionId } = await setup(store, { env: { KOVA_ZIP_MAX_FILES: "10001" } });
+
+    const issued = await issueLink(h, h.adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefixes: ["docs/"],
+    });
+
+    expect(issued.status).toBe(200);
+
+    const { url } = await readJson<{ url: string }>(issued);
+    const { files } = await downloadZip(h, url);
+
+    expect(Object.keys(files)).toEqual(["docs/z-file.txt"]);
+    expect(strFromU8(files["docs/z-file.txt"]!)).toBe("found");
+  });
+
   it("reports an empty bucket clearly", async () => {
     const store = new Map<string, StoredObject>();
     const { h, connectionId } = await setup(store);
@@ -444,6 +470,41 @@ describe("ZIP downloads for folders and whole buckets", () => {
     expect(strFromU8(files["logs/app.log"]!)).toBe("double-slash");
   });
 
+  it("authorizes unusual S3 keys under an allowed folder for batch presigns and proxy downloads", async () => {
+    const key = "logs//app.log";
+    const store = new Map<string, StoredObject>([[key, text("compact")]]);
+    const { h, connectionId } = await setup(store);
+
+    const member = await h.createMember("logs@example.com", [
+      { connectionId, bucket: "assets", prefix: "logs/", permissions: ["objects:read"] },
+    ]);
+
+    const batchRes = await h.jsonRequest("/api/objects/presign-get-batch", "POST", member.cookie, {
+      connectionId,
+      bucket: "assets",
+      keys: [key],
+    });
+
+    expect(batchRes.status).toBe(200);
+
+    const qs = new URLSearchParams({ connectionId, bucket: "assets", key, download: "1" });
+
+    const proxyRes = await h.app.request(`/api/objects/proxy?${qs.toString()}`, {
+      headers: { cookie: member.cookie },
+    });
+
+    expect(proxyRes.status).toBe(200);
+    expect(await proxyRes.text()).toBe("compact");
+
+    const denied = await h.jsonRequest("/api/objects/presign-get-batch", "POST", member.cookie, {
+      connectionId,
+      bucket: "assets",
+      keys: ["private//secret.log"],
+    });
+
+    expect(denied.status).toBe(403);
+  });
+
   it("strips basePrefix when requested and keeps full paths when omitted", async () => {
     const store = new Map<string, StoredObject>([
       ["a/b/docs/readme.txt", text("hi")],
@@ -544,6 +605,43 @@ describe("ZIP downloads for folders and whole buckets", () => {
     release?.();
     release?.();
     expect(limiter.hasCapacity("u1")).toBe(true);
+
+    // A failed issue must not evict the user's existing valid link first.
+    const bounded = new ZipLinkStore({ maxTotalKeys: 2, maxPerUser: 1 });
+
+    const held = bounded.issue({
+      userId: "u1",
+      sessionId: "s1",
+      connectionId,
+      bucket: "assets",
+      keys: ["mine"],
+      filename: "mine.zip",
+    });
+
+    expect(
+      bounded.issue({
+        userId: "u2",
+        sessionId: "s2",
+        connectionId,
+        bucket: "assets",
+        keys: ["theirs"],
+        filename: "theirs.zip",
+      }),
+    ).not.toBeNull();
+    expect(
+      bounded.issue({
+        userId: "u1",
+        sessionId: "s1",
+        connectionId,
+        bucket: "assets",
+        keys: ["too", "many"],
+        filename: "too-many.zip",
+      }),
+    ).toBeNull();
+    expect(bounded.size).toBe(2);
+    expect(bounded.redeem(held!, { userId: "u1", sessionId: "s1" })).toMatchObject({
+      keys: ["mine"],
+    });
   });
 
   it("supports GET /api/objects/recursive and POST /api/objects/presign-get-batch with RBAC", async () => {

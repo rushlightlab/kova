@@ -6,7 +6,7 @@ import {
   isSafeObjectKey,
   sanitizeDispositionFilename,
 } from "@kova/shared";
-import type { ScopeEvaluator } from "../auth/rbac-check";
+import { scopeAllowsObjectRead, type ScopeEvaluator } from "../auth/rbac-check";
 import { isNotFoundError } from "./errors";
 import { createZipStream, type ZipStreamEntry } from "./zip-stream";
 
@@ -311,20 +311,6 @@ function emptyDenial(selection: ZipSelection): ZipDenial {
   };
 }
 
-function canReadListedKey(
-  scope: ScopeEvaluator,
-  request: Pick<ZipDownloadRequest, "connectionId" | "bucket">,
-  prefix: string,
-  key: string,
-): boolean {
-  // Unusual real-world S3 keys (e.g. "logs//app.log") cannot pass isSafeObjectKey,
-  // so verify scope against their already-authorized parent prefix; sanitizeZipEntryName
-  // normalizes the archive path safely.
-  const scopeKey = isSafeObjectKey(key) ? key : prefix;
-
-  return scope.can({ ...request, key: scopeKey, permission: "objects:read" });
-}
-
 export type ZipPreflightResult =
   | { ok: true; selection: ZipSelection; files: number; bytes: number; truncated: boolean }
   | { ok: false; denial: ZipDenial };
@@ -504,7 +490,7 @@ export async function preflightZipSelection(
                   continue;
                 }
 
-                if (!canReadListedKey(options.scope, request, prefix, key)) {
+                if (!scopeAllowsObjectRead(options.scope, request, key)) {
                   recordDenial({
                     status: 403,
                     error: `Access denied for ${key}`,
@@ -557,7 +543,7 @@ export async function preflightZipSelection(
     if (state.firstError) throw state.firstError;
   }
 
-  if (files === 0) {
+  if (files === 0 && !truncated) {
     return { ok: false, denial: emptyDenial(selection) };
   }
 
@@ -642,7 +628,7 @@ export async function* iterateZipEntries(
 
         if (!key || key.endsWith("/") || !key.startsWith(prefix) || seen.has(key)) continue;
 
-        if (!canReadListedKey(options.scope, request, prefix, key)) {
+        if (!scopeAllowsObjectRead(options.scope, request, key)) {
           throw new Error(`Access denied for ${key}`);
         }
 

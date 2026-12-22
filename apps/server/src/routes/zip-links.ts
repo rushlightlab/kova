@@ -97,11 +97,26 @@ export class ZipLinkStore {
 
     if (grant.keys.length > this.maxTotalKeys) return null;
 
-    this.evictExcessForUser(grant.userId);
+    const userEntries: Array<[string, ZipLinkGrant]> = [];
 
-    if (this.grants.size >= this.maxEntries) return null;
+    for (const [hash, existing] of this.grants) {
+      if (existing.userId === grant.userId) {
+        userEntries.push([hash, existing]);
+      }
+    }
 
-    if (this.totalKeys + grant.keys.length > this.maxTotalKeys) return null;
+    // Only evict this user's oldest link when the new grant will actually fit.
+    const toEvict = Math.max(0, userEntries.length - (this.maxPerUser - 1));
+    const evicted = userEntries.slice(0, toEvict);
+    const freedKeys = evicted.reduce((sum, [, entry]) => sum + entry.keys.length, 0);
+
+    if (this.grants.size - evicted.length >= this.maxEntries) return null;
+
+    if (this.totalKeys - freedKeys + grant.keys.length > this.maxTotalKeys) return null;
+
+    for (const [hash, entry] of evicted) {
+      this.deleteGrant(hash, entry);
+    }
 
     const token = randomBytes(32).toString("base64url");
 
@@ -142,24 +157,6 @@ export class ZipLinkStore {
   private deleteGrant(hash: string, grant: ZipLinkGrant): void {
     this.grants.delete(hash);
     this.totalKeys = Math.max(0, this.totalKeys - grant.keys.length);
-  }
-
-  private evictExcessForUser(userId: string): void {
-    const userEntries: Array<[string, ZipLinkGrant]> = [];
-
-    for (const [hash, grant] of this.grants) {
-      if (grant.userId === userId) {
-        userEntries.push([hash, grant]);
-      }
-    }
-
-    while (userEntries.length >= this.maxPerUser) {
-      const oldest = userEntries.shift();
-
-      if (!oldest) break;
-
-      this.deleteGrant(oldest[0], oldest[1]);
-    }
   }
 
   private sweep(): void {

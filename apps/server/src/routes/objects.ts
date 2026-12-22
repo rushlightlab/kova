@@ -25,7 +25,7 @@ import { getAuditPolicy } from "../audit/policy";
 import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { checkOverwriteAllowed } from "../auth/overwrite-guard";
-import { hasScopePermission, loadScopeEvaluator } from "../auth/rbac-check";
+import { hasScopePermission, loadScopeEvaluator, scopeAllowsObjectRead } from "../auth/rbac-check";
 import type { CachedObjectPage, PrefixStat, StorageCache } from "../cache/storage-cache";
 import type { KovaDb } from "../db/client";
 import { connections, objectIndex } from "../db/schema";
@@ -460,11 +460,7 @@ export function createObjectsRoutes(deps: {
         return c.json({ error: `Invalid object key: ${key}`, code: "INVALID_KEY" }, 400);
       }
 
-      if (currentUser.role !== "admin" && !isSafeObjectKey(key)) {
-        return c.json({ error: `Invalid object key: ${key}`, code: "INVALID_KEY" }, 400);
-      }
-
-      if (!scope.can({ connectionId, bucket, key, permission: "objects:read" })) {
+      if (!scopeAllowsObjectRead(scope, { connectionId, bucket }, key)) {
         return c.json({ error: `Access denied for ${key}`, code: "FORBIDDEN" }, 403);
       }
     }
@@ -1352,16 +1348,12 @@ export function createObjectsRoutes(deps: {
       );
     }
 
-    if (!isSafeObjectKey(key)) {
+    if (stripControlChars(key) !== key) {
       return c.json({ error: "Invalid object key", code: "INVALID_KEY" }, 400);
     }
 
-    const allowed = await hasScopePermission(db, currentUser, {
-      connectionId,
-      bucket,
-      key,
-      permission: "objects:read",
-    });
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+    const allowed = scopeAllowsObjectRead(scope, { connectionId, bucket }, key);
 
     if (!allowed) {
       return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
