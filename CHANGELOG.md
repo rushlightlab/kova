@@ -2,7 +2,13 @@
 
 All notable changes to Kova are documented in this file.
 
-## [Unreleased]
+## [0.3.1] — 2026-12-21
+
+Patch release for the copied `rclone` command generator.
+
+### Upgrading from 0.3
+
+- Pull `:0.3.1` (or the moving `:0.3` / `:latest` tags) and recreate the container with the same env file and volume. No config changes or database migrations are required.
 
 ### Fixed
 
