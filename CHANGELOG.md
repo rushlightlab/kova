@@ -6,7 +6,7 @@ All notable changes to Kova are documented in this file.
 
 ### Added
 
-- **Folder & Bucket ZIP Downloads**: The selection **ZIP** button now includes selected folders recursively, and the toolbar **Download** menu downloads the current folder or the whole bucket as a streamed ZIP. Archives larger than 512 MiB are allowed by default, with optional `KOVA_ZIP_MAX_FILES` and `KOVA_ZIP_MAX_BYTES` caps.
+- **Folder & Bucket ZIP Downloads**: ZIP downloads now live under the toolbar **Download** control: download selected files and folders (folders expand recursively), the current folder, or the whole bucket as a streamed ZIP. Archives larger than 512 MiB are allowed by default, with optional `KOVA_ZIP_MAX_FILES` and `KOVA_ZIP_MAX_BYTES` caps.
 
 ## [0.2.0] — 2026-11-29
 

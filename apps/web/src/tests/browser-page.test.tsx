@@ -461,7 +461,13 @@ describe("browser page", () => {
 
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select docs" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Select a.png" }));
-    fireEvent.click(screen.getByRole("button", { name: "Download selection as ZIP" }));
+
+    expect(screen.queryByRole("button", { name: "Download selection as ZIP" })).toBeNull();
+
+    const trigger = screen.getByRole("button", { name: "Download" });
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Download selected as ZIP" }));
 
     await waitFor(() =>
       expect(requests.some((r) => r.path === "/api/objects/zip-link")).toBe(true),
@@ -479,16 +485,13 @@ describe("browser page", () => {
     );
   });
 
-  it("downloads the whole bucket from the toolbar menu", async () => {
+  it("downloads the whole bucket directly when nothing is selected at the root", async () => {
     const requests = installFakeApi(undefined, zipRoutes());
     renderBrowser();
 
     await screen.findByRole("button", { name: "a.png" });
 
-    const trigger = screen.getByRole("button", { name: "Download" });
-
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Download bucket (ZIP)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download bucket as ZIP" }));
 
     await waitFor(() =>
       expect(requests.some((r) => r.path === "/api/objects/zip-link")).toBe(true),
@@ -530,7 +533,7 @@ describe("browser page", () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: itemName }));
     };
 
-    await openMenu("Download this folder (ZIP)");
+    await openMenu("Download this folder as ZIP");
     await waitFor(() =>
       expect(requests.filter((r) => r.path === "/api/objects/zip-link")).toHaveLength(1),
     );
@@ -540,7 +543,7 @@ describe("browser page", () => {
       filename: "docs.zip",
     });
 
-    await openMenu("Download whole bucket (ZIP)");
+    await openMenu("Download whole bucket as ZIP");
     await waitFor(() =>
       expect(requests.filter((r) => r.path === "/api/objects/zip-link")).toHaveLength(2),
     );

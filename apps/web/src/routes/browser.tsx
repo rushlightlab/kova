@@ -864,7 +864,7 @@ export function BrowserPage() {
     }
   };
 
-  const handleDownloadZip = async () => {
+  const handleDownloadSelectionZip = async () => {
     const selected = [...visibleSelectedKeys];
     const keys = selected.filter((k) => !k.endsWith("/"));
     const prefixes = selected.filter((k) => k.endsWith("/"));
@@ -1302,7 +1302,7 @@ export function BrowserPage() {
                 }}
                 onClearSelection={selection.clear}
                 permissions={permissions}
-                onDownloadZip={() => void handleDownloadZip()}
+                onDownloadSelection={() => void handleDownloadSelectionZip()}
                 downloadingZip={creatingZip}
                 currentFolderName={
                   prefix ? (prefix.replace(/\/+$/, "").split("/").pop() ?? null) : null
