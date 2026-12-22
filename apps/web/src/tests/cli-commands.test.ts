@@ -35,7 +35,7 @@ describe("CLI download command builders", () => {
         "",
       ),
     ).toBe(
-      "rclone copy ':s3,provider=Cloudflare,env_auth=true,endpoint=https://acct.r2.cloudflarestorage.com:assets/' ./assets --progress",
+      "rclone copy ':s3,provider=Cloudflare,env_auth=true,endpoint=\"https://acct.r2.cloudflarestorage.com\":assets/' ./assets --progress",
     );
 
     expect(
@@ -50,7 +50,7 @@ describe("CLI download command builders", () => {
         "",
       ),
     ).toBe(
-      "rclone copy ':s3,provider=DigitalOcean,env_auth=true,region=nyc3,endpoint=https://nyc3.digitaloceanspaces.com:media/' ./media --progress",
+      "rclone copy ':s3,provider=DigitalOcean,env_auth=true,region=nyc3,endpoint=\"https://nyc3.digitaloceanspaces.com\":media/' ./media --progress",
     );
 
     expect(
@@ -65,7 +65,7 @@ describe("CLI download command builders", () => {
         "",
       ),
     ).toBe(
-      "rclone copy ':s3,provider=Hetzner,env_auth=true,region=fsn1,endpoint=https://fsn1.your-objectstorage.com:media/' ./media --progress",
+      "rclone copy ':s3,provider=Hetzner,env_auth=true,region=fsn1,endpoint=\"https://fsn1.your-objectstorage.com\":media/' ./media --progress",
     );
 
     expect(
@@ -80,7 +80,7 @@ describe("CLI download command builders", () => {
         "",
       ),
     ).toBe(
-      "rclone copy ':s3,provider=Other,env_auth=true,region=us-east-1,endpoint=http://127.0.0.1:9000,force_path_style=true:media/' ./media --progress",
+      "rclone copy ':s3,provider=Other,env_auth=true,region=us-east-1,endpoint=\"http://127.0.0.1:9000\",force_path_style=true:media/' ./media --progress",
     );
 
     expect(
@@ -95,7 +95,22 @@ describe("CLI download command builders", () => {
         "my folder/",
       ),
     ).toBe(
-      "rclone copy ':s3,provider=Minio,env_auth=true,region=us-east-1,endpoint=http://127.0.0.1:9000,force_path_style=true:dev-bucket/my folder/' './my folder' --progress",
+      "rclone copy ':s3,provider=Minio,env_auth=true,region=us-east-1,endpoint=\"http://127.0.0.1:9000\",force_path_style=true:dev-bucket/my folder/' './my folder' --progress",
+    );
+
+    expect(
+      buildRcloneCopyCommand(
+        {
+          provider: "custom",
+          endpoint: "https://pksjyvhgcrvtahejvqim.storage.supabase.co/storage/v1/s3",
+          region: "us-west-1",
+          forcePathStyle: true,
+        },
+        "tess-track",
+        "",
+      ),
+    ).toBe(
+      "rclone copy ':s3,provider=Other,env_auth=true,region=us-west-1,endpoint=\"https://pksjyvhgcrvtahejvqim.storage.supabase.co/storage/v1/s3\",force_path_style=true:tess-track/' ./tess-track --progress",
     );
   });
 

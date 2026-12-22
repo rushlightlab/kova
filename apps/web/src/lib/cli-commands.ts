@@ -16,6 +16,17 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * rclone connection strings split parameters on `,` and values on `:`, so values
+ * with those characters (every `https://...` endpoint) must be quoted. The
+ * whole remote is then shell-quoted, leaving these inner double quotes intact.
+ */
+function rcloneParamValue(value: string): string {
+  if (!/[:,]/.test(value)) return value;
+
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
 function targetDirName(bucket: string, prefix: string): string {
   const folder = prefix.replace(/\/+$/, "").split("/").pop();
 
@@ -32,14 +43,14 @@ export function buildRcloneCopyCommand(
   prefix: string,
 ): string {
   const provider = RCLONE_PROVIDERS.get(connection.provider) ?? "Other";
-  const remoteParts = [`:s3`, `provider=${provider}`, `env_auth=true`];
+  const remoteParts = [`:s3`, `provider=${rcloneParamValue(provider)}`, `env_auth=true`];
 
   if (connection.region && connection.region !== "auto") {
-    remoteParts.push(`region=${connection.region}`);
+    remoteParts.push(`region=${rcloneParamValue(connection.region)}`);
   }
 
   if (connection.endpoint) {
-    remoteParts.push(`endpoint=${connection.endpoint.replace(/\/+$/, "")}`);
+    remoteParts.push(`endpoint=${rcloneParamValue(connection.endpoint.replace(/\/+$/, ""))}`);
   }
 
   if (connection.forcePathStyle) {

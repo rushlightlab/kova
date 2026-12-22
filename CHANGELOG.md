@@ -2,6 +2,12 @@
 
 All notable changes to Kova are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Copied **rclone** commands now quote custom endpoint values containing `:` or `,`, fixing `Custom endpoint "https" was not a valid URI` errors.
+
 ## [0.3.0] — 2026-12-21
 
 Folder and bucket ZIP64 downloads, direct-to-folder sync, and CLI helpers, plus connection and mobile fixes.
