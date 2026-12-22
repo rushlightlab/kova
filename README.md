@@ -76,3 +76,4 @@ bun run dev
 - `bun run format` / `bun run format:check` — Fast formatting with `oxfmt`
 - `bun run build` — Production Vite SPA (with React Compiler) + Bun server bundle
 - `bun run test` — Server API tests (`bun test`) + Web component tests (`Vitest`)
+- [`RELEASE.md`](./RELEASE.md) — Full release checklist (versioning, changelog, tagging, and publishing + docs site)
