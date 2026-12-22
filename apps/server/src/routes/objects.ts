@@ -15,9 +15,9 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { isSafeObjectKey, sanitizeDispositionFilename } from "@kova/shared";
+import { isSafeObjectKey, sanitizeDispositionFilename, stripControlChars } from "@kova/shared";
 import { getAuditPolicy } from "../audit/policy";
-import { recordActivity } from "../audit/writer";
+import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { checkOverwriteAllowed } from "../auth/overwrite-guard";
 import { hasScopePermission, loadScopeEvaluator } from "../auth/rbac-check";
@@ -36,9 +36,11 @@ import {
   normalizeS3Error,
 } from "../storage/errors";
 import {
-  checkZipSelection,
-  normalizeZipSelection,
-  resolveZipEntries,
+  ActiveZipLimiter,
+  isZipFolderPrefix,
+  iterateZipEntries,
+  preflightZipSelection,
+  zipActivityKey,
   zipAttachmentResponse,
   zipDownloadSchema,
   zipSelectionKind,
@@ -55,6 +57,13 @@ const presignGetSchema = z.object({
   key: z.string().min(1),
   download: z.boolean().default(false),
   expiresIn: z.number().int().min(60).max(604800).default(900),
+});
+
+const presignGetBatchSchema = z.object({
+  connectionId: z.string().min(1),
+  bucket: z.string().min(1),
+  keys: z.array(z.string().min(1)).min(1).max(100),
+  expiresIn: z.number().int().min(60).max(3600).default(900),
 });
 
 const presignPutSchema = z.object({
@@ -164,8 +173,10 @@ export function createObjectsRoutes(deps: {
   clientPool: S3ClientPool;
   cache: StorageCache;
   zipLimits?: ZipLimits;
+  activeZipLimiter?: ActiveZipLimiter;
 }) {
   const { db, clientPool, cache } = deps;
+  const activeZipLimiter = deps.activeZipLimiter ?? new ActiveZipLimiter();
   const app = new Hono<{ Variables: AppVariables }>();
 
   async function loadConnection(connectionId: string) {
@@ -336,6 +347,163 @@ export function createObjectsRoutes(deps: {
         normalized.status,
       );
     }
+  });
+
+  // Recursive object listing (no Delimiter) for direct-to-folder browser sync
+  app.get("/recursive", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const connectionId = c.req.query("connectionId");
+    const bucket = c.req.query("bucket");
+    const prefix = c.req.query("prefix") ?? "";
+    const continuationToken = c.req.query("continuationToken") || undefined;
+
+    if (!connectionId || !bucket) {
+      return c.json({ error: "connectionId and bucket are required", code: "BAD_REQUEST" }, 400);
+    }
+
+    if (!isZipFolderPrefix(prefix)) {
+      return c.json({ error: "Invalid prefix", code: "INVALID_KEY" }, 400);
+    }
+
+    const allowed = await hasScopePermission(db, currentUser, {
+      connectionId,
+      bucket,
+      key: prefix,
+      permission: "objects:read",
+    });
+
+    if (!allowed) {
+      return c.json({ error: "Access denied", code: "FORBIDDEN" }, 403);
+    }
+
+    const conn = await loadConnection(connectionId);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    try {
+      const res = await clientPool.getClient(conn).send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: prefix || undefined,
+          MaxKeys: 1000,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      const objects: Array<{
+        key: string;
+        size: number;
+        etag: string | null;
+        lastModified: string | null;
+      }> = [];
+
+      for (const obj of res.Contents ?? []) {
+        if (!obj.Key || obj.Key.endsWith("/")) continue;
+
+        objects.push({
+          key: obj.Key,
+          size: obj.Size ?? 0,
+          etag: obj.ETag ?? null,
+          lastModified: obj.LastModified?.toISOString() ?? null,
+        });
+      }
+
+      return c.json({
+        objects,
+        nextContinuationToken: res.NextContinuationToken ?? null,
+        isTruncated: Boolean(res.IsTruncated),
+      });
+    } catch (err) {
+      const normalized = normalizeS3Error(err);
+
+      return c.json(
+        { error: normalized.message, code: normalized.code, hint: normalized.hint },
+        normalized.status,
+      );
+    }
+  });
+
+  // Batch presigned GET URLs for direct-to-folder browser sync
+  app.post("/presign-get-batch", requireAuth(), async (c) => {
+    const currentUser = c.get("user")!;
+    const body = await c.req.json().catch(() => null);
+    const parsed = presignGetBatchSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message ?? "Invalid request",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
+    }
+
+    const { connectionId, bucket, keys } = parsed.data;
+
+    const expiresIn =
+      currentUser.role === "admin"
+        ? parsed.data.expiresIn
+        : Math.min(parsed.data.expiresIn, MAX_MEMBER_PRESIGN_SECONDS);
+
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+
+    for (const key of keys) {
+      if (stripControlChars(key) !== key) {
+        return c.json({ error: `Invalid object key: ${key}`, code: "INVALID_KEY" }, 400);
+      }
+
+      if (currentUser.role !== "admin" && !isSafeObjectKey(key)) {
+        return c.json({ error: `Invalid object key: ${key}`, code: "INVALID_KEY" }, 400);
+      }
+
+      if (!scope.can({ connectionId, bucket, key, permission: "objects:read" })) {
+        return c.json({ error: `Access denied for ${key}`, code: "FORBIDDEN" }, 403);
+      }
+    }
+
+    const conn = await loadConnection(connectionId);
+
+    if (!conn) {
+      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    }
+
+    const client = clientPool.getClient(conn);
+
+    const urls = await Promise.all(
+      keys.map(async (key) => ({
+        key,
+        url: await getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: key }), {
+          expiresIn,
+        }),
+      })),
+    );
+
+    const policy = await getAuditPolicy(db);
+
+    if (policy.trackDirectDownloads) {
+      await recordActivity(db, {
+        category: "object",
+        action: "object.download",
+        actorType: "user",
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorEmail: currentUser.email,
+        connectionId,
+        connectionName: conn.name,
+        bucket,
+        key: keys.length === 1 ? (keys[0] ?? null) : null,
+        ipAddress: c.get("clientIp"),
+        metadata: {
+          mode: "folder-sync",
+          keys_count: keys.length,
+        },
+      });
+    }
+
+    return c.json({ urls, expiresIn });
   });
 
   // Presigned GET URL for direct download or preview
@@ -917,84 +1085,130 @@ export function createObjectsRoutes(deps: {
     });
   });
 
-  // Pull-based streamed multi-file ZIP download (backpressure-aware S3 -> fflate Zip -> HTTP)
+  // Pull-based streamed multi-file ZIP64 download (backpressure-aware S3 -> ZIP64 Store -> HTTP)
   app.post("/zip", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const body = await c.req.json().catch(() => null);
     const parsed = zipDownloadSchema.safeParse(body);
 
     if (!parsed.success) {
-      return c.json({ error: "Invalid zip request", code: "VALIDATION_ERROR" }, 400);
-    }
-
-    const { connectionId, bucket, filename } = parsed.data;
-    const selection = normalizeZipSelection(parsed.data.keys, parsed.data.prefixes);
-    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
-    const selectionDenial = checkZipSelection(scope, parsed.data, selection);
-
-    if (selectionDenial) {
       return c.json(
-        { error: selectionDenial.error, code: selectionDenial.code },
-        selectionDenial.status,
+        {
+          error: parsed.error.issues[0]?.message ?? "Invalid zip request",
+          code: "VALIDATION_ERROR",
+        },
+        400,
       );
     }
 
-    const conn = await loadConnection(connectionId);
+    const release = activeZipLimiter.acquire(currentUser.id);
 
-    if (!conn) {
-      return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+    if (!release) {
+      return c.json(
+        {
+          error: "Too many active ZIP downloads. Wait for one to finish and try again.",
+          code: "TOO_MANY_DOWNLOADS",
+        },
+        429,
+      );
     }
-
-    const client = clientPool.getClient(conn);
-
-    let resolved;
 
     try {
-      resolved = await resolveZipEntries(client, bucket, selection, {
-        scope,
-        connectionId,
-        limits: deps.zipLimits,
-        signal: c.req.raw.signal,
-      });
-    } catch (err) {
-      const normalized = normalizeS3Error(err);
+      const { connectionId, bucket, filename, basePrefix } = parsed.data;
+      const scope = await loadScopeEvaluator(db, currentUser, connectionId);
+      const conn = await loadConnection(connectionId);
 
-      return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
-    }
+      if (!conn) {
+        release();
 
-    if (!resolved.ok) {
-      return c.json(
-        { error: resolved.denial.error, code: resolved.denial.code },
-        resolved.denial.status,
-      );
-    }
+        return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+      }
 
-    const source = zipSelectionKind(selection);
+      const client = clientPool.getClient(conn);
+      let preflight;
 
-    const policy = await getAuditPolicy(db);
+      try {
+        preflight = await preflightZipSelection(
+          client,
+          bucket,
+          { keys: parsed.data.keys, prefixes: parsed.data.prefixes },
+          {
+            scope,
+            connectionId,
+            limits: deps.zipLimits,
+            signal: c.req.raw.signal,
+          },
+        );
+      } catch (err) {
+        release();
+        const normalized = normalizeS3Error(err);
 
-    if (policy.trackDirectDownloads) {
-      await recordActivity(db, {
-        category: "object",
-        action: "object.download",
-        actorType: "user",
-        actorId: currentUser.id,
-        actorName: currentUser.name,
-        actorEmail: currentUser.email,
-        connectionId,
-        connectionName: conn.name,
-        bucket,
-        key: resolved.keys[0] ?? null,
-        ipAddress: c.get("clientIp"),
-        metadata: {
+        return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
+      }
+
+      if (!preflight.ok) {
+        release();
+
+        return c.json(
+          { error: preflight.denial.error, code: preflight.denial.code },
+          preflight.denial.status,
+        );
+      }
+
+      const { selection } = preflight;
+      const source = zipSelectionKind(selection);
+      const policy = await getAuditPolicy(db);
+
+      if (policy.trackDirectDownloads) {
+        const metadata: AuditMetadata = {
           mode: "zip",
-          keys_count: resolved.keys.length,
           selection: source,
-        },
-      });
-    }
+        };
 
-    return zipAttachmentResponse(client, bucket, resolved.keys, filename);
+        if (!preflight.truncated) {
+          metadata.keys_count = preflight.files;
+          metadata.size_bytes = preflight.bytes;
+        } else {
+          metadata.truncated = true;
+        }
+
+        if (selection.prefixes.length > 0) {
+          metadata.prefixes_count = selection.prefixes.length;
+        }
+
+        await recordActivity(db, {
+          category: "object",
+          action: "object.download",
+          actorType: "user",
+          actorId: currentUser.id,
+          actorName: currentUser.name,
+          actorEmail: currentUser.email,
+          connectionId,
+          connectionName: conn.name,
+          bucket,
+          key: zipActivityKey(selection),
+          ipAddress: c.get("clientIp"),
+          metadata,
+        });
+      }
+
+      return zipAttachmentResponse(
+        client,
+        bucket,
+        iterateZipEntries(client, bucket, selection, {
+          scope,
+          connectionId,
+          basePrefix,
+          limits: deps.zipLimits,
+          signal: c.req.raw.signal,
+        }),
+        filename,
+        { onFinish: release },
+      );
+    } catch (err) {
+      release();
+      throw err;
+    }
   });
 
   // Streaming Proxy Fallback Upload (for buckets where users cannot set CORS)

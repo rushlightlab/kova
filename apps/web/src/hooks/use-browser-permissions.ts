@@ -3,9 +3,17 @@ import type { ScopePermission } from "@kova/shared/rbac";
 import type { AuthUserDto } from "@/lib/api";
 import { permissionsQueryOptions } from "@/lib/queries";
 
-export type BrowserAction = "upload" | "delete" | "share" | "rename" | "edit" | "createFolder";
+export type BrowserAction =
+  | "read"
+  | "upload"
+  | "delete"
+  | "share"
+  | "rename"
+  | "edit"
+  | "createFolder";
 
 const ACTION_PERMISSIONS: Record<BrowserAction, readonly ScopePermission[]> = {
+  read: ["objects:read"],
   upload: ["objects:upload"],
   createFolder: ["objects:upload"],
   delete: ["objects:delete"],
@@ -15,6 +23,7 @@ const ACTION_PERMISSIONS: Record<BrowserAction, readonly ScopePermission[]> = {
 };
 
 const ACTION_REASONS: Record<BrowserAction, string> = {
+  read: "You don't have read access to this folder",
   upload: "You don't have upload access to this folder",
   createFolder: "You don't have upload access to this folder",
   delete: "You don't have delete access to this folder",

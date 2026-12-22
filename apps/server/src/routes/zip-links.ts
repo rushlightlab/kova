@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { getAuditPolicy } from "../audit/policy";
-import { recordActivity } from "../audit/writer";
+import { recordActivity, type AuditMetadata } from "../audit/writer";
 import { requireAuth, type AppVariables } from "../auth/middleware";
 import { loadScopeEvaluator } from "../auth/rbac-check";
 import type { KovaDb } from "../db/client";
@@ -10,10 +10,11 @@ import { connections } from "../db/schema";
 import type { S3ClientPool } from "../storage/client-pool";
 import { normalizeS3Error } from "../storage/errors";
 import {
-  checkZipKeys,
+  ActiveZipLimiter,
   checkZipSelection,
-  normalizeZipSelection,
-  resolveZipEntries,
+  iterateZipEntries,
+  preflightZipSelection,
+  zipActivityKey,
   zipAttachmentResponse,
   zipDownloadSchema,
   zipSelectionKind,
@@ -22,23 +23,37 @@ import {
 } from "../storage/zip-download";
 
 export const ZIP_LINK_TTL_MS = 60_000;
+export const DEFAULT_ZIP_LINK_MAX_TOTAL_KEYS = 50_000;
+export const DEFAULT_ZIP_LINK_MAX_PER_USER = 10;
 
 export interface ZipLinkGrant {
   userId: string;
   sessionId: string;
   connectionId: string;
   bucket: string;
+  /** Explicit user-selected keys (never expanded folder keys). */
   keys: string[];
+  /** Folder prefixes to stream recursively (`""` = whole bucket). */
+  prefixes?: string[];
+  /** Prefix stripped from entry paths inside the archive. */
+  basePrefix?: string;
   filename: string;
   expiresAt: number;
   /** What the user picked in the browser (for the activity log). */
   source?: ZipSelectionKind;
+  estimatedFiles?: number;
+  estimatedBytes?: number;
+  truncated?: boolean;
 }
 
 export interface ZipLinkStoreOptions {
   ttlMs?: number;
   /** Outstanding links kept at most; issuing beyond it fails until links expire. */
   maxEntries?: number;
+  /** Total explicit key strings stored across all outstanding grants. */
+  maxTotalKeys?: number;
+  /** Outstanding grants kept per user; issuing beyond it evicts the oldest one. */
+  maxPerUser?: number;
   now?: () => number;
 }
 
@@ -47,18 +62,24 @@ function hashToken(token: string): string {
 }
 
 /**
- * Short-lived, single-use download grants held in memory. Only token hashes are
- * stored; a grant is bound to the user and session that requested it.
+ * Short-lived, single-use download grants held in memory. Only token hashes and
+ * normalized selections (never expanded folder key lists) are stored; a grant is
+ * bound to the user and session that requested it.
  */
 export class ZipLinkStore {
   private readonly grants = new Map<string, ZipLinkGrant>();
   private readonly ttlMs: number;
   private readonly maxEntries: number;
+  private readonly maxTotalKeys: number;
+  private readonly maxPerUser: number;
   private readonly now: () => number;
+  private totalKeys = 0;
 
   constructor(options: ZipLinkStoreOptions = {}) {
     this.ttlMs = options.ttlMs ?? ZIP_LINK_TTL_MS;
     this.maxEntries = options.maxEntries ?? 1000;
+    this.maxTotalKeys = options.maxTotalKeys ?? DEFAULT_ZIP_LINK_MAX_TOTAL_KEYS;
+    this.maxPerUser = options.maxPerUser ?? DEFAULT_ZIP_LINK_MAX_PER_USER;
     this.now = options.now ?? Date.now;
   }
 
@@ -66,15 +87,26 @@ export class ZipLinkStore {
     return this.grants.size;
   }
 
-  /** Returns a new unguessable token, or `null` when too many links are outstanding. */
+  get storedKeyCount(): number {
+    return this.totalKeys;
+  }
+
+  /** Returns a new unguessable token, or `null` when too many links or keys are outstanding. */
   issue(grant: Omit<ZipLinkGrant, "expiresAt">): string | null {
     this.sweep();
 
+    if (grant.keys.length > this.maxTotalKeys) return null;
+
+    this.evictExcessForUser(grant.userId);
+
     if (this.grants.size >= this.maxEntries) return null;
+
+    if (this.totalKeys + grant.keys.length > this.maxTotalKeys) return null;
 
     const token = randomBytes(32).toString("base64url");
 
     this.grants.set(hashToken(token), { ...grant, expiresAt: this.now() + this.ttlMs });
+    this.totalKeys += grant.keys.length;
 
     return token;
   }
@@ -93,7 +125,7 @@ export class ZipLinkStore {
     if (!grant) return "expired";
 
     if (grant.expiresAt <= this.now()) {
-      this.grants.delete(hash);
+      this.deleteGrant(hash, grant);
 
       return "expired";
     }
@@ -102,33 +134,60 @@ export class ZipLinkStore {
       return "forbidden";
     }
 
-    this.grants.delete(hash);
+    this.deleteGrant(hash, grant);
 
     return grant;
+  }
+
+  private deleteGrant(hash: string, grant: ZipLinkGrant): void {
+    this.grants.delete(hash);
+    this.totalKeys = Math.max(0, this.totalKeys - grant.keys.length);
+  }
+
+  private evictExcessForUser(userId: string): void {
+    const userEntries: Array<[string, ZipLinkGrant]> = [];
+
+    for (const [hash, grant] of this.grants) {
+      if (grant.userId === userId) {
+        userEntries.push([hash, grant]);
+      }
+    }
+
+    while (userEntries.length >= this.maxPerUser) {
+      const oldest = userEntries.shift();
+
+      if (!oldest) break;
+
+      this.deleteGrant(oldest[0], oldest[1]);
+    }
   }
 
   private sweep(): void {
     const now = this.now();
 
     for (const [hash, grant] of this.grants) {
-      if (grant.expiresAt <= now) this.grants.delete(hash);
+      if (grant.expiresAt <= now) {
+        this.deleteGrant(hash, grant);
+      }
     }
   }
 }
 
 /**
- * Native multi-file ZIP downloads: `POST /` checks access and size and returns a
- * one-time URL; a plain `GET` on it (link or iframe navigation) streams the ZIP as an
- * attachment, so every browser saves it straight to disk.
+ * Native multi-file ZIP downloads: `POST /` validates access and returns a
+ * one-time URL; a plain `GET` on it (link or iframe navigation) streams the ZIP64
+ * archive lazily as an attachment, so every browser saves it straight to disk.
  */
 export function createZipLinkRoutes(deps: {
   db: KovaDb;
   clientPool: S3ClientPool;
   store?: ZipLinkStore;
   limits?: ZipLimits;
+  activeLimiter?: ActiveZipLimiter;
 }) {
   const { db, clientPool } = deps;
   const store = deps.store ?? new ZipLinkStore();
+  const activeLimiter = deps.activeLimiter ?? new ActiveZipLimiter();
   const app = new Hono<{ Variables: AppVariables }>();
 
   async function loadConnection(connectionId: string) {
@@ -147,48 +206,57 @@ export function createZipLinkRoutes(deps: {
     const parsed = zipDownloadSchema.safeParse(await c.req.json().catch(() => null));
 
     if (!parsed.success) {
-      return c.json({ error: "Invalid zip request", code: "VALIDATION_ERROR" }, 400);
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message ?? "Invalid zip request",
+          code: "VALIDATION_ERROR",
+        },
+        400,
+      );
     }
 
     if (!session) return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
 
-    const { connectionId, bucket, filename } = parsed.data;
-    const selection = normalizeZipSelection(parsed.data.keys, parsed.data.prefixes);
-    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
-    const selectionDenial = checkZipSelection(scope, parsed.data, selection);
-
-    if (selectionDenial) {
+    if (!activeLimiter.hasCapacity(currentUser.id)) {
       return c.json(
-        { error: selectionDenial.error, code: selectionDenial.code },
-        selectionDenial.status,
+        {
+          error: "Too many active ZIP downloads. Wait for one to finish and try again.",
+          code: "TOO_MANY_DOWNLOADS",
+        },
+        429,
       );
     }
 
+    const { connectionId, bucket, filename, basePrefix } = parsed.data;
+    const scope = await loadScopeEvaluator(db, currentUser, connectionId);
     const conn = await loadConnection(connectionId);
 
     if (!conn) return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
 
-    // Folders expand to their files now, so size/file limits and access are
-    // settled before the single-use link is issued.
-    let resolved;
+    let preflight;
 
     try {
-      resolved = await resolveZipEntries(clientPool.getClient(conn), bucket, selection, {
-        scope,
-        connectionId,
-        limits: deps.limits,
-        signal: c.req.raw.signal,
-      });
+      preflight = await preflightZipSelection(
+        clientPool.getClient(conn),
+        bucket,
+        { keys: parsed.data.keys, prefixes: parsed.data.prefixes },
+        {
+          scope,
+          connectionId,
+          limits: deps.limits,
+          signal: c.req.raw.signal,
+        },
+      );
     } catch (err) {
       const normalized = normalizeS3Error(err);
 
       return c.json({ error: normalized.message, code: normalized.code }, normalized.status);
     }
 
-    if (!resolved.ok) {
+    if (!preflight.ok) {
       return c.json(
-        { error: resolved.denial.error, code: resolved.denial.code },
-        resolved.denial.status,
+        { error: preflight.denial.error, code: preflight.denial.code },
+        preflight.denial.status,
       );
     }
 
@@ -197,9 +265,14 @@ export function createZipLinkRoutes(deps: {
       sessionId: session.id,
       connectionId,
       bucket,
-      keys: resolved.keys,
+      keys: preflight.selection.keys,
+      prefixes: preflight.selection.prefixes,
+      basePrefix,
       filename,
-      source: zipSelectionKind(selection),
+      source: zipSelectionKind(preflight.selection),
+      estimatedFiles: preflight.truncated ? undefined : preflight.files,
+      estimatedBytes: preflight.truncated ? undefined : preflight.bytes,
+      truncated: preflight.truncated,
     });
 
     if (!token) {
@@ -218,67 +291,127 @@ export function createZipLinkRoutes(deps: {
   app.get("/:token", requireAuth(), async (c) => {
     const currentUser = c.get("user")!;
     const session = c.get("session");
+    const release = activeLimiter.acquire(currentUser.id);
 
-    const grant = store.redeem(c.req.param("token"), {
-      userId: currentUser.id,
-      sessionId: session?.id ?? "",
-    });
-
-    if (grant === "expired") {
+    if (!release) {
       return c.json(
-        { error: "This download link has expired or was already used.", code: "ZIP_LINK_EXPIRED" },
-        410,
-      );
-    }
-
-    if (grant === "forbidden") {
-      return c.json(
-        { error: "This download link belongs to another session.", code: "FORBIDDEN" },
-        403,
-      );
-    }
-
-    // Access may have changed since the link was issued
-    const scope = await loadScopeEvaluator(db, currentUser, grant.connectionId);
-    const keyDenial = checkZipKeys(scope, grant, grant.keys);
-
-    if (keyDenial) {
-      return c.json({ error: keyDenial.error, code: keyDenial.code }, keyDenial.status);
-    }
-
-    const conn = await loadConnection(grant.connectionId);
-
-    if (!conn) return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
-
-    const policy = await getAuditPolicy(db);
-
-    if (policy.trackDirectDownloads) {
-      await recordActivity(db, {
-        category: "object",
-        action: "object.download",
-        actorType: "user",
-        actorId: currentUser.id,
-        actorName: currentUser.name,
-        actorEmail: currentUser.email,
-        connectionId: grant.connectionId,
-        connectionName: conn.name,
-        bucket: grant.bucket,
-        key: grant.keys[0] ?? null,
-        ipAddress: c.get("clientIp"),
-        metadata: {
-          mode: "zip",
-          keys_count: grant.keys.length,
-          selection: grant.source ?? "files",
+        {
+          error: "Too many active ZIP downloads. Wait for one to finish and try again.",
+          code: "TOO_MANY_DOWNLOADS",
         },
-      });
+        429,
+      );
     }
 
-    return zipAttachmentResponse(
-      clientPool.getClient(conn),
-      grant.bucket,
-      grant.keys,
-      grant.filename,
-    );
+    try {
+      const grant = store.redeem(c.req.param("token"), {
+        userId: currentUser.id,
+        sessionId: session?.id ?? "",
+      });
+
+      if (grant === "expired") {
+        release();
+
+        return c.json(
+          {
+            error: "This download link has expired or was already used.",
+            code: "ZIP_LINK_EXPIRED",
+          },
+          410,
+        );
+      }
+
+      if (grant === "forbidden") {
+        release();
+
+        return c.json(
+          { error: "This download link belongs to another session.", code: "FORBIDDEN" },
+          403,
+        );
+      }
+
+      const selection = { keys: grant.keys, prefixes: grant.prefixes ?? [] };
+
+      // Access may have changed since the link was issued
+      const scope = await loadScopeEvaluator(db, currentUser, grant.connectionId);
+      const selectionDenial = checkZipSelection(scope, grant, selection);
+
+      if (selectionDenial) {
+        release();
+
+        return c.json(
+          { error: selectionDenial.error, code: selectionDenial.code },
+          selectionDenial.status,
+        );
+      }
+
+      const conn = await loadConnection(grant.connectionId);
+
+      if (!conn) {
+        release();
+
+        return c.json({ error: "Connection not found", code: "NOT_FOUND" }, 404);
+      }
+
+      const policy = await getAuditPolicy(db);
+
+      if (policy.trackDirectDownloads) {
+        const metadata: AuditMetadata = {
+          mode: "zip",
+          selection: grant.source ?? zipSelectionKind(selection),
+        };
+
+        if (grant.estimatedFiles !== undefined) {
+          metadata.keys_count = grant.estimatedFiles;
+        }
+
+        if (grant.estimatedBytes !== undefined) {
+          metadata.size_bytes = grant.estimatedBytes;
+        }
+
+        if (selection.prefixes.length > 0) {
+          metadata.prefixes_count = selection.prefixes.length;
+        }
+
+        if (grant.truncated) {
+          metadata.truncated = true;
+        }
+
+        await recordActivity(db, {
+          category: "object",
+          action: "object.download",
+          actorType: "user",
+          actorId: currentUser.id,
+          actorName: currentUser.name,
+          actorEmail: currentUser.email,
+          connectionId: grant.connectionId,
+          connectionName: conn.name,
+          bucket: grant.bucket,
+          key: zipActivityKey(selection),
+          ipAddress: c.get("clientIp"),
+          metadata,
+        });
+      }
+
+      const client = clientPool.getClient(conn);
+
+      return zipAttachmentResponse(
+        client,
+        grant.bucket,
+        iterateZipEntries(client, grant.bucket, selection, {
+          scope,
+          connectionId: grant.connectionId,
+          basePrefix: grant.basePrefix,
+          limits: deps.limits,
+          signal: c.req.raw.signal,
+        }),
+        grant.filename,
+        { onFinish: release },
+      );
+    } catch (err) {
+      release();
+      throw err;
+    }
   });
 
   return app;

@@ -40,6 +40,7 @@ import {
 import { BrowserToolbar } from "@/components/browser/browser-toolbar";
 import { BulkRenameDialog } from "@/components/browser/bulk-rename-dialog";
 import { CopyToDialog, type CopySource } from "@/components/browser/copy-to-dialog";
+import { DownloadTray } from "@/components/browser/download-tray";
 import {
   compactFolderSummary,
   FolderSummaryBar,
@@ -64,6 +65,7 @@ import { useBrowserPermissions } from "@/hooks/use-browser-permissions";
 import { useBrowserLocation } from "@/hooks/use-browser-location";
 import { useBrowserSelection } from "@/hooks/use-browser-selection";
 import { useBrowserShortcuts } from "@/hooks/use-browser-shortcuts";
+import { useFolderDownloads } from "@/hooks/use-folder-downloads";
 import { useInspectorResize } from "@/hooks/use-inspector-resize";
 import { useIsDesktop, useIsMobile } from "@/hooks/use-mobile";
 import { useObjectJobs } from "@/hooks/use-object-jobs";
@@ -90,7 +92,9 @@ import {
   type SortColumn,
   type SortDirection,
 } from "@/lib/browser-rows";
+import { buildAwsS3SyncCommand, buildRcloneCopyCommand } from "@/lib/cli-commands";
 import { collectDroppedFiles } from "@/lib/drop-files";
+import { pickLocalDirectory, supportsDirectoryDownload } from "@/lib/folder-download";
 import { downloadZip } from "@/lib/zip-download";
 import { isFileDrag, moveDestination } from "@/lib/move-drag";
 import { describePreviewCount } from "@/lib/object-jobs";
@@ -103,6 +107,7 @@ import {
   indexStatusQueryOptions,
   meQueryOptions,
   objectsInfiniteQueryOptions,
+  permissionsQueryOptions,
   queryKeys,
   sharesQueryOptions,
 } from "@/lib/queries";
@@ -120,6 +125,12 @@ const LazyObjectInspector = lazy(() =>
 const LazyCommandPalette = lazy(() =>
   import("@/components/browser/command-palette").then((m) => ({ default: m.CommandPalette })),
 );
+
+interface SelectionDownloadTarget {
+  keys: string[];
+  prefixes: string[];
+  basePrefix: string;
+}
 
 interface PendingMove {
   target: string;
@@ -208,6 +219,11 @@ export function BrowserPage() {
   const [bulkRenameKeys, setBulkRenameKeys] = useState<string[] | null>(null);
   const [copySource, setCopySource] = useState<CopySource | null>(null);
   const [creatingZip, setCreatingZip] = useState(false);
+  const zipAbortRef = useRef<AbortController | null>(null);
+  const zipToastTimerRef = useRef<number | null>(null);
+  const zipToastIdRef = useRef<string | number | null>(null);
+  const folderDownloads = useFolderDownloads();
+  const supportsFolderSync = useMemo(() => supportsDirectoryDownload(), []);
   // A file opened any way (row click, ⌘K palette, `?f=` link) becomes the focused row,
   // so it is highlighted like a clicked row and scrolled into view once its row loads.
   const [focusFollowsFile, setFocusFollowsFile] = useState<string | null>(null);
@@ -315,6 +331,33 @@ export function BrowserPage() {
     enabled: isAuthed && Boolean(effectiveConnId && effectiveBucket),
     retry: activeConnection && activeBucket ? 1 : false,
   });
+
+  const rootPermissionsQuery = useQuery({
+    ...permissionsQueryOptions(activeConnection?.id ?? null, activeBucket, ""),
+    enabled: Boolean(
+      isAuthed &&
+      meQuery.data?.user.role !== "admin" &&
+      activeConnection &&
+      activeBucket &&
+      prefix !== "",
+    ),
+  });
+
+  useEffect(() => {
+    return () => {
+      zipAbortRef.current?.abort();
+
+      if (zipToastTimerRef.current !== null) {
+        window.clearTimeout(zipToastTimerRef.current);
+        zipToastTimerRef.current = null;
+      }
+
+      if (zipToastIdRef.current !== null) {
+        toast.dismiss(zipToastIdRef.current);
+        zipToastIdRef.current = null;
+      }
+    };
+  }, [activeConnection?.id, activeBucket]);
 
   useEffect(() => {
     if (activeConnection) writeStorageItem(LAST_CONN_STORAGE_KEY, activeConnection.id);
@@ -841,41 +884,105 @@ export function BrowserPage() {
 
   // Creates the ZIP link and starts the browser download; folders expand on the server.
   const requestZipDownload = async (
-    selection: { keys: string[]; prefixes: string[] },
+    zipSelection: { keys: string[]; prefixes: string[]; basePrefix?: string },
     filename: string,
   ) => {
     if (!activeConnection || !activeBucket || creatingZip) return;
 
-    if (selection.keys.length === 0 && selection.prefixes.length === 0) return;
+    if (zipSelection.keys.length === 0 && zipSelection.prefixes.length === 0) return;
 
+    const controller = new AbortController();
+    zipAbortRef.current = controller;
     setCreatingZip(true);
 
-    try {
-      await downloadZip({
-        connectionId: activeConnection.id,
-        bucket: activeBucket,
-        ...selection,
-        filename,
+    zipToastTimerRef.current = window.setTimeout(() => {
+      zipToastIdRef.current = toast.loading("Preparing ZIP download…", {
+        action: {
+          label: "Cancel",
+          onClick: () => controller.abort(),
+        },
       });
+    }, 600);
+
+    try {
+      await downloadZip(
+        {
+          connectionId: activeConnection.id,
+          bucket: activeBucket,
+          ...zipSelection,
+          filename,
+        },
+        window,
+        {
+          signal: controller.signal,
+          onStreamError: (msg) => toast.error(msg),
+        },
+      );
     } catch (err) {
+      if (controller.signal.aborted) {
+        toast.info("ZIP preparation cancelled");
+
+        return;
+      }
+
       toast.error(err instanceof Error ? err.message : "ZIP download failed");
     } finally {
+      if (zipToastTimerRef.current !== null) {
+        window.clearTimeout(zipToastTimerRef.current);
+        zipToastTimerRef.current = null;
+      }
+
+      if (zipToastIdRef.current !== null) {
+        toast.dismiss(zipToastIdRef.current);
+        zipToastIdRef.current = null;
+      }
+
+      if (zipAbortRef.current === controller) {
+        zipAbortRef.current = null;
+      }
+
       setCreatingZip(false);
     }
   };
 
-  const handleDownloadSelectionZip = async () => {
-    const selected = [...visibleSelectedKeys];
-    const keys = selected.filter((k) => !k.endsWith("/"));
-    const prefixes = selected.filter((k) => k.endsWith("/"));
+  const allUnfilteredRowsSelected =
+    rows.length > 0 &&
+    visibleSelectedKeys.size === rows.length &&
+    !quickFilter.trim() &&
+    typeFilter === "all" &&
+    !hasNextPage;
 
-    if (keys.length === 0 && prefixes.length === 0) {
+  const canDownloadBucket =
+    user.role === "admin" ||
+    (prefix === ""
+      ? permissions.can("read")
+      : !rootPermissionsQuery.data ||
+        rootPermissionsQuery.data.permissions.includes("objects:read"));
+
+  const buildSelectionTarget = (): SelectionDownloadTarget => {
+    if (allUnfilteredRowsSelected) {
+      return { keys: [], prefixes: [prefix], basePrefix: prefix };
+    }
+
+    const selected = [...visibleSelectedKeys];
+
+    return {
+      keys: selected.filter((k) => !k.endsWith("/")),
+      prefixes: selected.filter((k) => k.endsWith("/")),
+      basePrefix: prefix,
+    };
+  };
+
+  const handleDownloadSelectionZip = async () => {
+    const target = buildSelectionTarget();
+
+    if (target.keys.length === 0 && target.prefixes.length === 0) {
       toast.error("Select at least one file or folder to download as ZIP");
 
       return;
     }
 
-    await requestZipDownload({ keys, prefixes }, `${activeBucket}-selection.zip`);
+    await requestZipDownload(target, `${activeBucket}-selection.zip`);
   };
 
   const handleDownloadFolderZip = async (folderPrefix: string) => {
@@ -883,13 +990,88 @@ export function BrowserPage() {
 
     const folderName = folderPrefix.replace(/\/+$/, "").split("/").pop() || activeBucket;
 
-    await requestZipDownload({ keys: [], prefixes: [folderPrefix] }, `${folderName}.zip`);
+    await requestZipDownload(
+      { keys: [], prefixes: [folderPrefix], basePrefix: parentPrefixOf(folderPrefix) },
+      `${folderName}.zip`,
+    );
   };
 
   const handleDownloadBucketZip = async () => {
     if (!activeBucket) return;
 
-    await requestZipDownload({ keys: [], prefixes: [""] }, `${activeBucket}.zip`);
+    await requestZipDownload({ keys: [], prefixes: [""], basePrefix: "" }, `${activeBucket}.zip`);
+  };
+
+  const runFolderSync = async (
+    target: { keys: string[]; prefixes: string[]; basePrefix: string },
+    label: string,
+  ) => {
+    if (!activeConnection || !activeBucket) return;
+
+    const dirHandle = await pickLocalDirectory();
+
+    if (!dirHandle) return;
+
+    void folderDownloads.startFolderSync({
+      connection: activeConnection,
+      bucket: activeBucket,
+      ...target,
+      label,
+      dirHandle,
+      skipExisting: true,
+    });
+  };
+
+  const handleSyncSelectionToFolder = async () => {
+    if (!activeBucket) return;
+
+    const target = buildSelectionTarget();
+
+    if (target.keys.length === 0 && target.prefixes.length === 0) {
+      toast.error("Select at least one file or folder to sync");
+
+      return;
+    }
+
+    await runFolderSync(target, `${activeBucket} selection`);
+  };
+
+  const handleSyncFolderToFolder = async (folderPrefix: string) => {
+    if (!activeBucket) return;
+
+    const folderName = folderPrefix.replace(/\/+$/, "").split("/").pop() || activeBucket;
+
+    await runFolderSync(
+      { keys: [], prefixes: [folderPrefix], basePrefix: parentPrefixOf(folderPrefix) },
+      `${folderName}/`,
+    );
+  };
+
+  const handleSyncBucketToFolder = async () => {
+    if (!activeBucket) return;
+
+    await runFolderSync({ keys: [], prefixes: [""], basePrefix: "" }, activeBucket);
+  };
+
+  const copyCliCommand = async (command: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(command);
+      toast.success(`Copied ${label} command`);
+    } catch {
+      toast.error("Could not copy to the clipboard");
+    }
+  };
+
+  const handleCopyRcloneCommand = () => {
+    if (!activeConnection || !activeBucket) return;
+
+    void copyCliCommand(buildRcloneCopyCommand(activeConnection, activeBucket, prefix), "rclone");
+  };
+
+  const handleCopyAwsCliCommand = () => {
+    if (!activeConnection || !activeBucket) return;
+
+    void copyCliCommand(buildAwsS3SyncCommand(activeConnection, activeBucket, prefix), "AWS CLI");
   };
 
   const handleReindexBucket = async () => {
@@ -1307,8 +1489,15 @@ export function BrowserPage() {
                 currentFolderName={
                   prefix ? (prefix.replace(/\/+$/, "").split("/").pop() ?? null) : null
                 }
+                canDownloadBucket={canDownloadBucket}
                 onDownloadFolder={() => void handleDownloadFolderZip(prefix)}
                 onDownloadBucket={() => void handleDownloadBucketZip()}
+                supportsFolderSync={supportsFolderSync}
+                onSyncSelectionToFolder={() => void handleSyncSelectionToFolder()}
+                onSyncFolderToFolder={() => void handleSyncFolderToFolder(prefix)}
+                onSyncBucketToFolder={() => void handleSyncBucketToFolder()}
+                onCopyRcloneCommand={handleCopyRcloneCommand}
+                onCopyAwsCliCommand={handleCopyAwsCliCommand}
                 onDeleteSelected={() => setConfirmDeleteOpen(true)}
                 onRename={() => {
                   const keys = [...visibleSelectedKeys];
@@ -1422,6 +1611,7 @@ export function BrowserPage() {
                     onCheckboxClick={handleCheckboxClick}
                     onOpenItem={handleOpenItem}
                     onDownloadFile={(key) => void handleDownloadFile(key)}
+                    onDownloadFolder={(folderPrefix) => void handleDownloadFolderZip(folderPrefix)}
                     onShareFolder={permissions.can("share") ? setShareDialogPrefix : undefined}
                     getDragKeys={getDragKeys}
                     onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
@@ -1440,6 +1630,7 @@ export function BrowserPage() {
                     onCheckboxClick={handleCheckboxClick}
                     onOpenItem={handleOpenItem}
                     onDownloadFile={(key) => void handleDownloadFile(key)}
+                    onDownloadFolder={(folderPrefix) => void handleDownloadFolderZip(folderPrefix)}
                     onShareFolder={permissions.can("share") ? setShareDialogPrefix : undefined}
                     getDragKeys={getDragKeys}
                     onMoveDrop={getDragKeys ? handleMoveDrop : undefined}
@@ -1480,6 +1671,14 @@ export function BrowserPage() {
               )}
 
               <TrayStack>
+                <DownloadTray
+                  jobs={folderDownloads.jobs}
+                  onTogglePause={folderDownloads.togglePause}
+                  onCancel={folderDownloads.cancel}
+                  onRetryFailed={folderDownloads.retryFailed}
+                  onDismiss={folderDownloads.dismiss}
+                  onClearFinished={folderDownloads.clearFinished}
+                />
                 <JobsTray
                   jobs={objectJobs.jobs}
                   onCancel={(id) => {

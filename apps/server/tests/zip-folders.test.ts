@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { strFromU8, unzipSync } from "fflate";
+import { activityLogs } from "../src/db/schema";
+import { ZipLinkStore } from "../src/routes/zip-links";
+import { ActiveZipLimiter } from "../src/storage/zip-download";
 import { createOpsHarness, type JsonBody, type S3Handler } from "./ops-harness";
 import { readJson } from "./test-helpers";
 
@@ -389,5 +392,236 @@ describe("ZIP downloads for folders and whole buckets", () => {
 
     expect(res.status).toBe(413);
     expect((await readJson<{ error: string }>(res)).error).toContain("512 MiB");
+  });
+
+  it("allows unusual S3-listed keys inside an authorized prefix on both POST and GET zip-link", async () => {
+    const store = new Map<string, StoredObject>([
+      ["logs//app.log", text("double-slash")],
+      ["logs/ok.log", text("normal")],
+    ]);
+
+    const { h, connectionId } = await setup(store);
+
+    const issued = await issueLink(h, h.adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefixes: ["logs/"],
+    });
+
+    expect(issued.status).toBe(200);
+
+    const { url } = await readJson<{ url: string }>(issued);
+    const { res, files } = await downloadZip(h, url);
+
+    expect(res.headers.get("x-accel-buffering")).toBe("no");
+    expect(Object.keys(files).sort()).toEqual(["logs/app.log", "logs/ok.log"]);
+    expect(strFromU8(files["logs/app.log"]!)).toBe("double-slash");
+  });
+
+  it("strips basePrefix when requested and keeps full paths when omitted", async () => {
+    const store = new Map<string, StoredObject>([
+      ["a/b/docs/readme.txt", text("hi")],
+      ["a/b/docs/sub/more.txt", text("more")],
+    ]);
+
+    const { h, connectionId } = await setup(store);
+
+    const issued = await issueLink(h, h.adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefixes: ["a/b/docs/"],
+      basePrefix: "a/b/",
+      filename: "docs.zip",
+    });
+
+    expect(issued.status).toBe(200);
+
+    const { url } = await readJson<{ url: string }>(issued);
+    const { files } = await downloadZip(h, url);
+
+    expect(Object.keys(files).sort()).toEqual(["docs/readme.txt", "docs/sub/more.txt"]);
+  });
+
+  it("does not silently bypass KOVA_ZIP_MAX_BYTES when HeadObject fails", async () => {
+    const h = await createOpsHarness({
+      env: { KOVA_ZIP_MAX_BYTES: "100" },
+      s3Handler: async (name) => {
+        if (name === "HeadObjectCommand") {
+          throw Object.assign(new Error("SlowDown"), {
+            name: "SlowDown",
+            $metadata: { httpStatusCode: 503 },
+          });
+        }
+
+        return {};
+      },
+    });
+
+    const connectionId = await h.createConnection();
+
+    const res = await issueLink(h, h.adminCookie, {
+      connectionId,
+      bucket: "assets",
+      keys: ["a.bin"],
+    });
+
+    expect(res.status).toBe(503);
+  });
+
+  it("enforces ActiveZipLimiter without burning the link and bounds ZipLinkStore grants/keys", async () => {
+    const store = new Map<string, StoredObject>([["docs/a.txt", text("alpha")]]);
+    const h = await createOpsHarness({ s3Handler: storeHandler(store) });
+    const connectionId = await h.createConnection();
+
+    const zipStore = new ZipLinkStore({ maxPerUser: 2, maxTotalKeys: 4 });
+
+    const t1 = zipStore.issue({
+      userId: "u1",
+      sessionId: "s1",
+      connectionId,
+      bucket: "assets",
+      keys: ["k1", "k2"],
+      filename: "1.zip",
+    });
+
+    const t2 = zipStore.issue({
+      userId: "u1",
+      sessionId: "s1",
+      connectionId,
+      bucket: "assets",
+      keys: ["k3"],
+      filename: "2.zip",
+    });
+
+    const t3 = zipStore.issue({
+      userId: "u1",
+      sessionId: "s1",
+      connectionId,
+      bucket: "assets",
+      keys: ["k4"],
+      filename: "3.zip",
+    });
+
+    expect(t1).not.toBeNull();
+    expect(t2).not.toBeNull();
+    expect(t3).not.toBeNull();
+    expect(zipStore.size).toBe(2);
+    expect(zipStore.storedKeyCount).toBe(2);
+    expect(zipStore.redeem(t1!, { userId: "u1", sessionId: "s1" })).toBe("expired");
+
+    const limiter = new ActiveZipLimiter({ maxPerUser: 1, maxGlobal: 1 });
+    const release = limiter.acquire("u1");
+
+    expect(release).not.toBeNull();
+    expect(limiter.hasCapacity("u1")).toBe(false);
+    expect(limiter.acquire("u2")).toBeNull();
+    release?.();
+    release?.();
+    expect(limiter.hasCapacity("u1")).toBe(true);
+  });
+
+  it("supports GET /api/objects/recursive and POST /api/objects/presign-get-batch with RBAC", async () => {
+    const store = sampleStore();
+    const { h, connectionId } = await setup(store, { pageSize: 2 });
+
+    const member = await h.createMember("reader@example.com", [
+      { connectionId, bucket: "assets", prefix: "docs/", permissions: ["objects:read"] },
+    ]);
+
+    const page1Res = await h.app.request(
+      `/api/objects/recursive?connectionId=${connectionId}&bucket=assets&prefix=docs%2F`,
+      { headers: { cookie: member.cookie } },
+    );
+
+    expect(page1Res.status).toBe(200);
+
+    const page1 = await readJson<{
+      objects: Array<{ key: string }>;
+      isTruncated: boolean;
+      nextContinuationToken: string | null;
+    }>(page1Res);
+
+    expect(page1.objects.some((o) => o.key.endsWith("/"))).toBe(false);
+    expect(page1.objects.every((o) => o.key.startsWith("docs/"))).toBe(true);
+
+    const deniedList = await h.app.request(
+      `/api/objects/recursive?connectionId=${connectionId}&bucket=assets&prefix=`,
+      { headers: { cookie: member.cookie } },
+    );
+
+    expect(deniedList.status).toBe(403);
+
+    const batchRes = await h.jsonRequest("/api/objects/presign-get-batch", "POST", member.cookie, {
+      connectionId,
+      bucket: "assets",
+      keys: ["docs/a.txt", "docs/nested/b.txt"],
+      expiresIn: 3600,
+    });
+
+    expect(batchRes.status).toBe(200);
+
+    const batch = await readJson<{
+      urls: Array<{ key: string; url: string }>;
+      expiresIn: number;
+    }>(batchRes);
+
+    expect(batch.urls).toHaveLength(2);
+    expect(batch.urls.map((u) => u.key)).toEqual(["docs/a.txt", "docs/nested/b.txt"]);
+    expect(batch.expiresIn).toBe(3600);
+
+    const deniedBatch = await h.jsonRequest(
+      "/api/objects/presign-get-batch",
+      "POST",
+      member.cookie,
+      {
+        connectionId,
+        bucket: "assets",
+        keys: ["docs/a.txt", "private/secret.txt"],
+      },
+    );
+
+    expect(deniedBatch.status).toBe(403);
+  });
+
+  it("logs null key for whole-bucket ZIPs, folder prefix for single-folder ZIPs, and size_bytes", async () => {
+    const store = sampleStore();
+    const { h, connectionId } = await setup(store);
+
+    await h.jsonRequest("/api/settings/activity", "PATCH", h.adminCookie, {
+      retentionDays: 30,
+      trackDirectDownloads: true,
+      webhookUrl: null,
+    });
+
+    const bucketLink = await issueLink(h, h.adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefixes: [""],
+    });
+
+    const { url: bucketUrl } = await readJson<{ url: string }>(bucketLink);
+    await downloadZip(h, bucketUrl);
+
+    const folderLink = await issueLink(h, h.adminCookie, {
+      connectionId,
+      bucket: "assets",
+      prefixes: ["docs/"],
+    });
+
+    const { url: folderUrl } = await readJson<{ url: string }>(folderLink);
+    await downloadZip(h, folderUrl);
+
+    const logs = await h.dbHandle.db.select().from(activityLogs);
+    const downloads = logs.filter((l) => l.action === "object.download");
+
+    expect(downloads).toHaveLength(2);
+
+    const bucketLog = downloads.find((l) => String(l.metadata).includes('"bucket"'));
+    const folderLog = downloads.find((l) => String(l.metadata).includes('"folders"'));
+
+    expect(bucketLog?.key).toBeNull();
+    expect(String(bucketLog?.metadata)).toContain('"size_bytes":');
+    expect(folderLog?.key).toBe("docs/");
+    expect(String(folderLog?.metadata)).toContain('"size_bytes":');
   });
 });

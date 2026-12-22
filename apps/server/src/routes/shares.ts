@@ -1345,7 +1345,7 @@ export function createPublicSharesRoutes(deps: {
 
     const client = clientPool.getClient(conn);
     const zipRoot = `${folderBasePrefix(share)}${safeSub}`;
-    const entries: Array<{ key: string; name: string }> = [];
+    const entries: Array<{ key: string; name: string; size?: number; lastModified?: Date }> = [];
     let totalBytes = 0;
 
     try {
@@ -1364,7 +1364,12 @@ export function createPublicSharesRoutes(deps: {
         for (const obj of res.Contents ?? []) {
           if (!obj.Key || obj.Key.endsWith("/") || !obj.Key.startsWith(zipRoot)) continue;
 
-          entries.push({ key: obj.Key, name: obj.Key.slice(zipRoot.length) });
+          entries.push({
+            key: obj.Key,
+            name: obj.Key.slice(zipRoot.length),
+            size: obj.Size,
+            lastModified: obj.LastModified,
+          });
           totalBytes += obj.Size ?? 0;
         }
 
@@ -1412,6 +1417,7 @@ export function createPublicSharesRoutes(deps: {
         "Content-Disposition": `attachment; filename="${filename}"`,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "X-Accel-Buffering": "no",
       },
     });
   });

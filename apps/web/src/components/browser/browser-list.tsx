@@ -79,7 +79,7 @@ export function BrowserListHeader({ sort }: { sort: SortState }) {
       <SortHeaderButton column="name" sort={sort} className="min-w-0 flex-1 text-left" />
       <SortHeaderButton column="size" sort={sort} align="end" className="w-20" />
       <SortHeaderButton column="modified" sort={sort} align="end" className="hidden w-32 sm:flex" />
-      <div className="w-8 shrink-0" />
+      <div className="w-16 shrink-0" />
     </div>
   );
 }
@@ -276,7 +276,7 @@ function BrowserListRow({
       <div className="hidden w-32 text-right font-mono text-[10.5px] text-muted-foreground sm:block">
         {item.modifiedLabel ?? formatShortDate(item.lastModified)}
       </div>
-      <div className="w-8 text-right">
+      <div className="flex w-16 items-center justify-end gap-0.5">
         {item.kind === "file" ? (
           <HintTooltip content="Download">
             <button
@@ -289,18 +289,32 @@ function BrowserListRow({
             </button>
           </HintTooltip>
         ) : (
-          handlers.onShareFolder && (
-            <HintTooltip content={shared ? "Manage share & passcode" : "Share folder"}>
-              <button
-                type="button"
-                onClick={() => handlers.onShareFolder?.(item.key)}
-                aria-label={shared ? `Manage share for ${item.name}` : `Share ${item.name}`}
-                className="rounded p-1 text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
-              </button>
-            </HintTooltip>
-          )
+          <>
+            {handlers.onDownloadFolder && (
+              <HintTooltip content="Download folder as ZIP">
+                <button
+                  type="button"
+                  onClick={() => handlers.onDownloadFolder?.(item.key)}
+                  aria-label={`Download ${item.name} as ZIP`}
+                  className="rounded p-1 text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </button>
+              </HintTooltip>
+            )}
+            {handlers.onShareFolder && (
+              <HintTooltip content={shared ? "Manage share & passcode" : "Share folder"}>
+                <button
+                  type="button"
+                  onClick={() => handlers.onShareFolder?.(item.key)}
+                  aria-label={shared ? `Manage share for ${item.name}` : `Share ${item.name}`}
+                  className="rounded p-1 text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Link2 strokeWidth={1.5} className="h-3.5 w-3.5" />
+                </button>
+              </HintTooltip>
+            )}
+          </>
         )}
       </div>
     </div>

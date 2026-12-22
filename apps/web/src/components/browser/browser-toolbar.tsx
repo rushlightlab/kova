@@ -5,6 +5,7 @@ import {
   Download,
   FolderDown,
   FolderPlus,
+  FolderSync,
   LayoutGrid,
   Link2,
   List,
@@ -13,6 +14,7 @@ import {
   PencilLine,
   RefreshCw,
   Search,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -24,6 +26,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -46,12 +49,21 @@ export interface BrowserToolbarProps {
   permissions: BrowserPermissions;
   /** Download the selected files and folders (plus any folders recursively). */
   onDownloadSelection: () => void;
-  /** True while the server is expanding a selection and issuing the ZIP link. */
+  /** True while the server is preparing a ZIP link. */
   downloadingZip?: boolean;
   /** Current folder's name, or null at the bucket root. */
   currentFolderName: string | null;
+  /** Whether the user has read access at the bucket root (controls whole-bucket actions). */
+  canDownloadBucket?: boolean;
   onDownloadFolder: () => void;
   onDownloadBucket: () => void;
+  /** True when the browser supports File System Access API folder sync. */
+  supportsFolderSync?: boolean;
+  onSyncSelectionToFolder?: () => void;
+  onSyncFolderToFolder?: () => void;
+  onSyncBucketToFolder?: () => void;
+  onCopyRcloneCommand?: () => void;
+  onCopyAwsCliCommand?: () => void;
   onDeleteSelected: () => void;
   /** Rename/move the selection; disabled with this reason when not available. */
   onRename?: () => void;
@@ -77,6 +89,14 @@ export interface BrowserToolbarProps {
   onViewModeChange?: (mode: "list" | "grid") => void;
 }
 
+interface DownloadMenuEntry {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  onSelect: () => void;
+}
+
 export function BrowserToolbar({
   filterInputRef,
   filterText,
@@ -90,8 +110,15 @@ export function BrowserToolbar({
   onDownloadSelection,
   downloadingZip = false,
   currentFolderName,
+  canDownloadBucket = true,
   onDownloadFolder,
   onDownloadBucket,
+  supportsFolderSync = false,
+  onSyncSelectionToFolder,
+  onSyncFolderToFolder,
+  onSyncBucketToFolder,
+  onCopyRcloneCommand,
+  onCopyAwsCliCommand,
   onDeleteSelected,
   onRename,
   renameDisabledReason = null,
@@ -110,58 +137,128 @@ export function BrowserToolbar({
   viewMode = "list",
   onViewModeChange,
 }: BrowserToolbarProps) {
-  // One Download control for every scope: the selection (when any), the
-  // current folder, and the whole bucket. With nothing selected at the bucket
-  // root there is only one scope, so the button downloads directly.
-  const downloadEntries: Array<{
-    key: string;
-    label: string;
-    icon: ReactNode;
-    onSelect: () => void;
-  }> = [];
+  const canReadCurrent = permissions.can("read");
+  const zipEntries: DownloadMenuEntry[] = [];
 
   if (selectedCount > 0) {
-    downloadEntries.push({
-      key: "selection",
+    zipEntries.push({
+      key: "zip-selection",
       label: "Download selected as ZIP",
       icon: <Download strokeWidth={1.5} className="h-3.5 w-3.5" />,
+      disabled: downloadingZip || !canReadCurrent,
       onSelect: onDownloadSelection,
     });
   }
 
-  downloadEntries.push({
-    key: "current",
-    label: currentFolderName ? "Download this folder as ZIP" : "Download bucket as ZIP",
-    icon: <FolderDown strokeWidth={1.5} className="h-3.5 w-3.5" />,
-    onSelect: currentFolderName ? onDownloadFolder : onDownloadBucket,
-  });
-
   if (currentFolderName) {
-    downloadEntries.push({
-      key: "bucket",
-      label: "Download whole bucket as ZIP",
-      icon: <Archive strokeWidth={1.5} className="h-3.5 w-3.5" />,
-      onSelect: onDownloadBucket,
+    zipEntries.push({
+      key: "zip-folder",
+      label: "Download this folder as ZIP",
+      icon: <FolderDown strokeWidth={1.5} className="h-3.5 w-3.5" />,
+      disabled: downloadingZip || !canReadCurrent,
+      onSelect: onDownloadFolder,
     });
   }
 
-  const downloadButtonContent = (
+  zipEntries.push({
+    key: "zip-bucket",
+    label: currentFolderName ? "Download whole bucket as ZIP" : "Download bucket as ZIP",
+    icon: <Archive strokeWidth={1.5} className="h-3.5 w-3.5" />,
+    disabled: downloadingZip || !canDownloadBucket,
+    onSelect: onDownloadBucket,
+  });
+
+  const syncEntries: DownloadMenuEntry[] = [];
+
+  if (supportsFolderSync) {
+    if (selectedCount > 0 && onSyncSelectionToFolder) {
+      syncEntries.push({
+        key: "sync-selection",
+        label: "Sync selected to folder…",
+        icon: <FolderSync strokeWidth={1.5} className="h-3.5 w-3.5" />,
+        disabled: !canReadCurrent,
+        onSelect: onSyncSelectionToFolder,
+      });
+    }
+
+    if (currentFolderName && onSyncFolderToFolder) {
+      syncEntries.push({
+        key: "sync-folder",
+        label: "Sync this folder to folder…",
+        icon: <FolderSync strokeWidth={1.5} className="h-3.5 w-3.5" />,
+        disabled: !canReadCurrent,
+        onSelect: onSyncFolderToFolder,
+      });
+    }
+
+    if (onSyncBucketToFolder) {
+      syncEntries.push({
+        key: "sync-bucket",
+        label: currentFolderName ? "Sync whole bucket to folder…" : "Sync bucket to folder…",
+        icon: <FolderSync strokeWidth={1.5} className="h-3.5 w-3.5" />,
+        disabled: !canDownloadBucket,
+        onSelect: onSyncBucketToFolder,
+      });
+    }
+  }
+
+  const cliEntries: DownloadMenuEntry[] = [];
+
+  if (onCopyRcloneCommand) {
+    cliEntries.push({
+      key: "cli-rclone",
+      label: "Copy rclone command",
+      icon: <Terminal strokeWidth={1.5} className="h-3.5 w-3.5" />,
+      onSelect: onCopyRcloneCommand,
+    });
+  }
+
+  if (onCopyAwsCliCommand) {
+    cliEntries.push({
+      key: "cli-aws",
+      label: "Copy aws s3 sync command",
+      icon: <Terminal strokeWidth={1.5} className="h-3.5 w-3.5" />,
+      onSelect: onCopyAwsCliCommand,
+    });
+  }
+
+  const renderMenuEntries = (entries: readonly DownloadMenuEntry[]) =>
+    entries.map((entry) => (
+      <DropdownMenuItem key={entry.key} disabled={entry.disabled} onSelect={entry.onSelect}>
+        {entry.icon}
+        <span>{entry.label}</span>
+      </DropdownMenuItem>
+    ));
+
+  const downloadDisabled = downloadingZip || (!canReadCurrent && !canDownloadBucket);
+  const downloadLabel = selectedCount > 0 ? `Download (${selectedCount})` : "Download";
+
+  const downloadMenuContent = (
     <>
-      {downloadingZip ? (
-        <Loader2 strokeWidth={1.5} className="h-3.5 w-3.5 animate-spin" />
-      ) : (
-        <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+      <DropdownMenuLabel className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+        ZIP archive
+      </DropdownMenuLabel>
+      {renderMenuEntries(zipEntries)}
+      {syncEntries.length > 0 && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+            Sync to local folder
+          </DropdownMenuLabel>
+          {renderMenuEntries(syncEntries)}
+        </>
       )}
-      <span className="hidden sm:inline">Download</span>
+      {cliEntries.length > 0 && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+            CLI
+          </DropdownMenuLabel>
+          {renderMenuEntries(cliEntries)}
+        </>
+      )}
     </>
   );
-
-  const downloadMenuItems = downloadEntries.map((entry) => (
-    <DropdownMenuItem key={entry.key} disabled={downloadingZip} onSelect={entry.onSelect}>
-      {entry.icon}
-      <span>{entry.label}</span>
-    </DropdownMenuItem>
-  ));
 
   return (
     <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-3.5">
@@ -266,11 +363,21 @@ export function BrowserToolbar({
       {mobile ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="icon-xs" className="h-7 w-7" aria-label="More actions">
-              <MoreHorizontal strokeWidth={1.5} className="h-3.5 w-3.5" />
+            <Button
+              variant="outline"
+              size="icon-xs"
+              className="h-7 w-7"
+              aria-label="More actions"
+              aria-busy={downloadingZip || undefined}
+            >
+              {downloadingZip ? (
+                <Loader2 strokeWidth={1.5} className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MoreHorizontal strokeWidth={1.5} className="h-3.5 w-3.5" />
+              )}
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuContent align="end" className="w-60">
             <DropdownMenuItem disabled={!permissions.can("createFolder")} onSelect={onNewFolder}>
               <FolderPlus className="h-3.5 w-3.5" />
               <span>New folder</span>
@@ -279,18 +386,22 @@ export function BrowserToolbar({
               <Link2 className="h-3.5 w-3.5" />
               <span>{folderShared ? "Manage folder share" : "Share folder"}</span>
             </DropdownMenuItem>
-            {downloadMenuItems}
+            <DropdownMenuSeparator />
+            {downloadMenuContent}
             {onViewModeChange && (
-              <DropdownMenuItem
-                onSelect={() => onViewModeChange(viewMode === "list" ? "grid" : "list")}
-              >
-                {viewMode === "list" ? (
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                ) : (
-                  <List className="h-3.5 w-3.5" />
-                )}
-                <span>{viewMode === "list" ? "Grid view" : "List view"}</span>
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => onViewModeChange(viewMode === "list" ? "grid" : "list")}
+                >
+                  {viewMode === "list" ? (
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  ) : (
+                    <List className="h-3.5 w-3.5" />
+                  )}
+                  <span>{viewMode === "list" ? "Grid view" : "List view"}</span>
+                </DropdownMenuItem>
+              </>
             )}
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={refreshing} onSelect={onRefresh}>
@@ -312,22 +423,11 @@ export function BrowserToolbar({
       ) : (
         <div className="flex shrink-0 items-center gap-1.5">
           {filters && <div className="hidden min-w-0 @5xl:flex">{filters}</div>}
-          {downloadEntries.length === 1 ? (
-            <HintTooltip content={downloadEntries[0]!.label} wrapDisabled={downloadingZip}>
-              <Button
-                variant="outline"
-                size="xs"
-                className="h-7 px-2.5"
-                aria-label={downloadEntries[0]!.label}
-                aria-busy={downloadingZip || undefined}
-                disabled={downloadingZip}
-                onClick={downloadEntries[0]!.onSelect}
-              >
-                {downloadButtonContent}
-              </Button>
-            </HintTooltip>
-          ) : (
-            <DropdownMenu>
+          <DropdownMenu>
+            <HintTooltip
+              content={!canReadCurrent && !canDownloadBucket ? permissions.reason("read") : null}
+              wrapDisabled={downloadDisabled}
+            >
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="outline"
@@ -335,17 +435,22 @@ export function BrowserToolbar({
                   className="h-7 px-2.5"
                   aria-label="Download"
                   aria-busy={downloadingZip || undefined}
-                  disabled={downloadingZip}
+                  disabled={downloadDisabled}
                 >
-                  {downloadButtonContent}
+                  {downloadingZip ? (
+                    <Loader2 strokeWidth={1.5} className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download strokeWidth={1.5} className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{downloadLabel}</span>
                   <ChevronDown strokeWidth={1.5} className="h-3 w-3 opacity-80" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
-                {downloadMenuItems}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+            </HintTooltip>
+            <DropdownMenuContent align="end" className="w-64">
+              {downloadMenuContent}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <HintTooltip
             content={permissions.reason("createFolder")}
             wrapDisabled={!permissions.can("createFolder")}

@@ -554,6 +554,45 @@ export const objectsApi = {
 
     return apiFetch<ObjectPageDto>(`/api/objects?${qs.toString()}`);
   },
+  listRecursive: (params: {
+    connectionId: string;
+    bucket: string;
+    prefix?: string;
+    continuationToken?: string;
+    signal?: AbortSignal;
+  }) => {
+    const qs = new URLSearchParams({
+      connectionId: params.connectionId,
+      bucket: params.bucket,
+    });
+
+    if (params.prefix) qs.set("prefix", params.prefix);
+
+    if (params.continuationToken) qs.set("continuationToken", params.continuationToken);
+
+    return apiFetch<{
+      objects: ObjectItemDto[];
+      nextContinuationToken: string | null;
+      isTruncated: boolean;
+    }>(`/api/objects/recursive?${qs.toString()}`, { signal: params.signal });
+  },
+  presignGetBatch: (
+    body: {
+      connectionId: string;
+      bucket: string;
+      keys: string[];
+      expiresIn?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
+    apiFetch<{ urls: Array<{ key: string; url: string }>; expiresIn: number }>(
+      "/api/objects/presign-get-batch",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        signal,
+      },
+    ),
   presignGet: (body: {
     connectionId: string;
     bucket: string;

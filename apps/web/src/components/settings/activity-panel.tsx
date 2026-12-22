@@ -146,6 +146,18 @@ const ACTIVITY_CATEGORY_LABELS = new Map<string, string>([
 function targetedActionLabel(action: string, metadata?: ActivityMetadataDto): string | undefined {
   const folderJob = metadata?.mode === "folder-job";
 
+  if (action === "object.download" && metadata?.mode === "zip") {
+    if (metadata.selection === "bucket") return "Bucket downloaded (ZIP)";
+
+    if (metadata.selection === "folders") return "Folder downloaded (ZIP)";
+
+    return "Files downloaded (ZIP)";
+  }
+
+  if (action === "object.download" && metadata?.mode === "folder-sync") {
+    return "Folder synced";
+  }
+
   if (action === "object.move" && folderJob) return "Folder moved";
 
   if (action === "object.delete" && (folderJob || Number(metadata?.prefixes_count) > 0)) {

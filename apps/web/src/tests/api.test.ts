@@ -143,4 +143,49 @@ describe("ZIP download", () => {
     await expect(downloadZip(request)).rejects.toThrow("512 MiB");
     expect(document.querySelector("iframe")).toBeNull();
   });
+
+  it("forwards AbortSignal and surfaces JSON errors returned inside the hidden iframe", async () => {
+    let seenSignal: AbortSignal | undefined;
+
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+
+      return new Response(JSON.stringify({ url: "/api/objects/zip-link/tok_err", expiresIn: 60 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const controller = new AbortController();
+    const errors: string[] = [];
+
+    await downloadZip(request, window, {
+      signal: controller.signal,
+      onStreamError: (msg) => errors.push(msg),
+    });
+
+    expect(seenSignal).toBe(controller.signal);
+
+    const frame = document.querySelector<HTMLIFrameElement>("iframe[data-kova-download]");
+
+    expect(frame).not.toBeNull();
+
+    // Simulate a same-origin JSON error response loaded into the hidden iframe.
+    Object.defineProperty(frame!, "contentDocument", {
+      configurable: true,
+      value: {
+        body: {
+          textContent: JSON.stringify({
+            error: "This download link has expired or was already used.",
+            code: "ZIP_LINK_EXPIRED",
+          }),
+        },
+      },
+    });
+
+    frame?.dispatchEvent(new Event("load"));
+
+    expect(errors).toEqual(["This download link has expired or was already used."]);
+    expect(document.querySelector("iframe[data-kova-download]")).toBeNull();
+  });
 });

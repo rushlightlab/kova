@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { formatActivityAction } from "@/components/settings/activity-panel";
 import { ThemeProvider } from "@/lib/theme";
 import { validateBrowserSearch } from "@/router";
 import { BrowserPage } from "@/routes/browser";
@@ -478,6 +479,7 @@ describe("browser page", () => {
       bucket: "media",
       keys: ["a.png"],
       prefixes: ["docs/"],
+      basePrefix: "",
       filename: "media-selection.zip",
     });
     expect(document.querySelector("iframe[data-kova-download]")?.getAttribute("src")).toBe(
@@ -485,13 +487,16 @@ describe("browser page", () => {
     );
   });
 
-  it("downloads the whole bucket directly when nothing is selected at the root", async () => {
+  it("downloads the whole bucket from the Download menu when nothing is selected at the root", async () => {
     const requests = installFakeApi(undefined, zipRoutes());
     renderBrowser();
 
     await screen.findByRole("button", { name: "a.png" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Download bucket as ZIP" }));
+    const trigger = screen.getByRole("button", { name: "Download" });
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Download bucket as ZIP" }));
 
     await waitFor(() =>
       expect(requests.some((r) => r.path === "/api/objects/zip-link")).toBe(true),
@@ -502,6 +507,7 @@ describe("browser page", () => {
       bucket: "media",
       keys: [],
       prefixes: [""],
+      basePrefix: "",
       filename: "media.zip",
     });
   });
@@ -540,6 +546,7 @@ describe("browser page", () => {
     expect(zipPayload(requests, 0)).toMatchObject({
       keys: [],
       prefixes: ["docs/"],
+      basePrefix: "",
       filename: "docs.zip",
     });
 
@@ -550,8 +557,178 @@ describe("browser page", () => {
     expect(zipPayload(requests, 1)).toMatchObject({
       keys: [],
       prefixes: [""],
+      basePrefix: "",
       filename: "media.zip",
     });
+  });
+
+  it("downloads a folder directly from its row icon and shows selection count on Download", async () => {
+    const requests = installFakeApi(undefined, zipRoutes());
+    renderBrowser();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Download docs as ZIP" }));
+
+    await waitFor(() =>
+      expect(requests.filter((r) => r.path === "/api/objects/zip-link")).toHaveLength(1),
+    );
+    expect(zipPayload(requests, 0)).toMatchObject({
+      keys: [],
+      prefixes: ["docs/"],
+      basePrefix: "",
+      filename: "docs.zip",
+    });
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select a.png" }));
+    expect(screen.getByText("Download (1)")).toBeInTheDocument();
+  });
+
+  it("copies CLI commands and formats ZIP/sync activity labels", async () => {
+    const copied: string[] = [];
+
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+
+    installFakeApi(undefined, zipRoutes());
+    renderBrowser();
+
+    await screen.findByRole("button", { name: "a.png" });
+
+    const trigger = screen.getByRole("button", { name: "Download" });
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy rclone command" }));
+
+    await waitFor(() => expect(copied).toHaveLength(1));
+    expect(copied[0]).toContain("rclone copy");
+    expect(copied[0]).toContain("media/");
+
+    expect(formatActivityAction("object.download", { mode: "zip", selection: "bucket" })).toBe(
+      "Bucket downloaded (ZIP)",
+    );
+    expect(formatActivityAction("object.download", { mode: "zip", selection: "folders" })).toBe(
+      "Folder downloaded (ZIP)",
+    );
+    expect(formatActivityAction("object.download", { mode: "zip", selection: "files" })).toBe(
+      "Files downloaded (ZIP)",
+    );
+    expect(formatActivityAction("object.download", { mode: "folder-sync" })).toBe("Folder synced");
+  });
+
+  it("disables whole-bucket download for a prefix-scoped member inside a folder", async () => {
+    installFakeApi(
+      () =>
+        json({
+          prefixes: [],
+          objects: [{ key: "docs/a.png", size: 100, etag: '"a"', lastModified: null }],
+          nextContinuationToken: null,
+          isTruncated: false,
+        }),
+      {
+        "/api/auth/me": () =>
+          json({
+            user: {
+              id: "m1",
+              name: "Member",
+              email: "member@example.com",
+              role: "member",
+              mustChangePassword: false,
+            },
+          }),
+        "/api/permissions": (url) =>
+          json({
+            role: "member",
+            permissions: url.searchParams.get("prefix") === "docs/" ? ["objects:read"] : [],
+          }),
+      },
+    );
+
+    renderBrowser("/?c=c1&b=media&p=docs%2F");
+    await screen.findByRole("button", { name: "a.png" });
+
+    const trigger = screen.getByRole("button", { name: "Download" });
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+
+    const bucketItem = await screen.findByRole("menuitem", {
+      name: "Download whole bucket as ZIP",
+    });
+
+    const folderItem = screen.getByRole("menuitem", { name: "Download this folder as ZIP" });
+
+    expect(bucketItem).toHaveAttribute("data-disabled");
+    expect(folderItem).not.toHaveAttribute("data-disabled");
+  });
+
+  it("syncs a bucket directly to a local folder when showDirectoryPicker is available", async () => {
+    const written = new Map<string, string>();
+    const decoder = new TextDecoder();
+
+    const makeDir = () => ({
+      name: "local-media",
+      getDirectoryHandle: async () => makeDir(),
+      getFileHandle: async (fileName: string) => ({
+        getFile: async () => ({ size: 0 }),
+        createWritable: async () => {
+          const chunks: Uint8Array[] = [];
+
+          return {
+            write: async (chunk: Uint8Array) => void chunks.push(chunk),
+            close: async () => {
+              written.set(fileName, decoder.decode(chunks[0] ?? new Uint8Array(0)));
+            },
+            abort: async () => {},
+          };
+        },
+      }),
+    });
+
+    Object.defineProperty(window, "showDirectoryPicker", {
+      configurable: true,
+      value: async () => makeDir(),
+    });
+
+    const requests = installFakeApi(undefined, {
+      "/api/objects/recursive": () =>
+        json({
+          objects: [{ key: "hello.txt", size: 5, etag: null, lastModified: null }],
+          nextContinuationToken: null,
+          isTruncated: false,
+        }),
+      "/api/objects/presign-get-batch": () =>
+        json({
+          urls: [{ key: "hello.txt", url: "https://storage.test/hello.txt" }],
+          expiresIn: 900,
+        }),
+    });
+
+    const baseFetch = globalThis.fetch;
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "https://storage.test/hello.txt") {
+        return new Response("world", { status: 200 });
+      }
+
+      return baseFetch(input, init);
+    });
+
+    try {
+      renderBrowser();
+      await screen.findByRole("button", { name: "a.png" });
+
+      const trigger = screen.getByRole("button", { name: "Download" });
+
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Sync bucket to folder…" }));
+
+      await waitFor(() => expect(written.get("hello.txt")).toBe("world"));
+      expect(requests.some((r) => r.path === "/api/objects/recursive")).toBe(true);
+      expect(requests.some((r) => r.path === "/api/objects/presign-get-batch")).toBe(true);
+      expect(await screen.findByRole("region", { name: "Folder downloads" })).toBeInTheDocument();
+    } finally {
+      Reflect.deleteProperty(window, "showDirectoryPicker");
+    }
   });
 
   it("loads the next page with the continuation token near the end of the list", async () => {
